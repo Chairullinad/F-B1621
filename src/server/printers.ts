@@ -84,7 +84,8 @@ async function requirePrinterManager(): Promise<AuthenticatedStaff> {
 
   const canManage =
     staff.role === "owner" ||
-    hasUserPermission(staff.role, staff.customPermissions, "pengaturan");
+    hasUserPermission(staff.role, staff.customPermissions, "pengaturan") ||
+    hasUserPermission(staff.role, staff.customPermissions, "kasir");
 
   if (!canManage) {
     redirect(getDefaultRouteForUser(staff.role, staff.customPermissions));
@@ -139,7 +140,8 @@ export async function getPrinterSettingsPageData(params?: {
   const isOwner = staff.role === "owner";
   const canManageStations =
     isOwner ||
-    hasUserPermission(staff.role, staff.customPermissions, "pengaturan");
+    hasUserPermission(staff.role, staff.customPermissions, "pengaturan") ||
+    hasUserPermission(staff.role, staff.customPermissions, "kasir");
 
   const outletsBase = admin
     .from("outlets")

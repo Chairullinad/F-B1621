@@ -1,0 +1,202 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildOutletAccountOptions,
+  filterTransactionsByAccount,
+  filterVoidRecordsByAccount,
+  summarizeTransactionsSummary,
+  type TransactionSummaryInput,
+} from "../transactions.ts";
+
+const SAMPLE_TRANSACTIONS: TransactionSummaryInput[] = [
+  {
+    id: "ord-1",
+    status: "paid",
+    total: 233000,
+    discount: 0,
+    cashierId: "kasir-1",
+    paymentMethod: "cash",
+    paidAt: "2026-12-01T10:16:00.000Z",
+    refund: null,
+  },
+  {
+    id: "ord-2",
+    status: "served",
+    total: 120000,
+    discount: 10000,
+    cashierId: "kasir-1",
+    paymentMethod: "qris",
+    paidAt: "2026-12-01T11:00:00.000Z",
+    refund: null,
+  },
+  {
+    id: "ord-3",
+    status: "cancelled",
+    total: 50000,
+    discount: 0,
+    cashierId: "kasir-1",
+    paymentMethod: "cash",
+    paidAt: "2026-12-01T11:15:00.000Z",
+    refund: { amount: 50000 },
+  },
+  {
+    id: "ord-4",
+    status: "paid",
+    total: 90000,
+    discount: 5000,
+    cashierId: "kasir-2",
+    paymentMethod: "qris",
+    paidAt: "2026-12-01T12:00:00.000Z",
+    refund: null,
+  },
+  {
+    id: "ord-5",
+    status: "pending",
+    total: 40000,
+    discount: 0,
+    cashierId: null,
+    paymentMethod: null,
+    paidAt: null,
+    refund: null,
+  },
+];
+
+describe("src/lib/transactions.ts", () => {
+  it("menghitung ringkasan penjualan seluruh outlet dan per akun kasir untuk cocokan", () => {
+    const allSummary = summarizeTransactionsSummary(
+      SAMPLE_TRANSACTIONS,
+      "Hari Ini (WIB)"
+    );
+    assert.deepEqual(allSummary, {
+      periodLabel: "Hari Ini (WIB)",
+      totalOrdersCount: 5,
+      paidOrdersCount: 4,
+      cancelledOrdersCount: 1,
+      grossSales: 493000,
+      totalDiscount: 15000,
+      totalRefund: 50000,
+      netSales: 443000,
+      cashGrossSales: 283000,
+      qrisGrossSales: 210000,
+    });
+
+    const kasir1Rows = filterTransactionsByAccount(SAMPLE_TRANSACTIONS, "kasir-1");
+    assert.equal(kasir1Rows.length, 3);
+    const kasir1Summary = summarizeTransactionsSummary(
+      kasir1Rows,
+      "Hari Ini (WIB)"
+    );
+    assert.deepEqual(kasir1Summary, {
+      periodLabel: "Hari Ini (WIB)",
+      totalOrdersCount: 3,
+      paidOrdersCount: 3,
+      cancelledOrdersCount: 1,
+      grossSales: 403000,
+      totalDiscount: 10000,
+      totalRefund: 50000,
+      netSales: 353000,
+      cashGrossSales: 283000,
+      qrisGrossSales: 120000,
+    });
+  });
+
+  it("menyaring catatan pembatalan/void sesuai pelaku atau pemroses pembayaran order", () => {
+    const orderCashierMap = new Map<string, string | null>([
+      ["ord-3", "kasir-1"],
+      ["ord-4", "kasir-2"],
+    ]);
+    const voids = [
+      { id: "v-1", orderId: "ord-3", actorUserId: "owner-1" },
+      { id: "v-2", orderId: "ord-4", actorUserId: "kasir-2" },
+    ];
+
+    assert.equal(filterVoidRecordsByAccount(voids, "all", orderCashierMap).length, 2);
+    assert.deepEqual(
+      filterVoidRecordsByAccount(voids, "kasir-1", orderCashierMap).map(
+        (v) => v.id
+      ),
+      ["v-1"]
+    );
+    assert.deepEqual(
+      filterVoidRecordsByAccount(voids, "owner-1", orderCashierMap).map(
+        (v) => v.id
+      ),
+      ["v-1"]
+    );
+  });
+
+  it("hanya menyertakan akun milik outlet terpilih pada dropdown cocokan kasir", () => {
+    const profiles = [
+      {
+        id: "k-a2",
+        fullName: "Kasir Zeta",
+        role: "cashier",
+        outletId: "outlet-a",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "k-a1",
+        fullName: "Kasir Alpha",
+        role: "cashier",
+        outletId: "outlet-a",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "w-a1",
+        fullName: "Pelayan Outlet A",
+        role: "waiter",
+        outletId: "outlet-a",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "k-inactive",
+        fullName: "Kasir Nonaktif",
+        role: "cashier",
+        outletId: "outlet-a",
+        isActive: false,
+        deletedAt: null,
+      },
+      {
+        id: "k-b1",
+        fullName: "Kasir Outlet B",
+        role: "cashier",
+        outletId: "outlet-b",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "owner-holding",
+        fullName: "Fauzi Owner",
+        role: "owner",
+        outletId: null,
+        isActive: true,
+        deletedAt: null,
+      },
+    ];
+
+    // Tanpa transaksi owner di Outlet A, dropdown Outlet A hanya berisi akun aktif Outlet A
+    const outletAOnly = buildOutletAccountOptions({
+      profiles,
+      selectedOutletId: "outlet-a",
+      transactionActorIds: new Set(["k-a1"]),
+    });
+    assert.deepEqual(
+      outletAOnly.map((o) => o.id),
+      ["k-a1", "k-a2", "w-a1"]
+    );
+
+    // Jika owner tercatat memproses order/void di Outlet A, owner ikut tampil agar bisa dicocokkan
+    const outletAWithOwner = buildOutletAccountOptions({
+      profiles,
+      selectedOutletId: "outlet-a",
+      transactionActorIds: new Set(["k-a1", "owner-holding"]),
+    });
+    assert.deepEqual(
+      outletAWithOwner.map((o) => o.id),
+      ["k-a1", "k-a2", "owner-holding", "w-a1"]
+    );
+  });
+});

@@ -13,9 +13,9 @@ export const dynamic = "force-dynamic";
 export default async function KasirPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; orderId?: string }>;
 }) {
-  const [{ tab }, staff] = await Promise.all([
+  const [{ tab, orderId }, staff] = await Promise.all([
     searchParams,
     requireStaffRole(["owner", "cashier"], "kasir"),
   ]);
@@ -54,6 +54,7 @@ export default async function KasirPage({
       waiterData={waiterData}
       shiftData={shiftData}
       initialTab={initialTab}
+      initialOrderId={orderId ?? null}
     />
   );
 }

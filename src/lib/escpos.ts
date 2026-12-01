@@ -1,6 +1,9 @@
 import { formatDateTimeWIB } from "./datetime.ts";
 import { formatRupiah } from "./money.ts";
-import type { ShiftCashAdjustmentItem } from "./shift-closing.ts";
+import {
+  summarizeShiftExpensesByCategory,
+  type ShiftCashAdjustmentItem,
+} from "./shift-closing.ts";
 import type {
   PrinterPrintTemplate,
   PrinterStationRole,
@@ -22,7 +25,6 @@ const CMD_BOLD_ON = [0x1b, 0x45, 0x01] as const;
 const CMD_BOLD_OFF = [0x1b, 0x45, 0x00] as const;
 const CMD_SIZE_NORMAL = [0x1d, 0x21, 0x00] as const;
 const CMD_SIZE_DOUBLE_HEIGHT = [0x1d, 0x21, 0x01] as const;
-const CMD_SIZE_DOUBLE_BOTH = [0x1d, 0x21, 0x11] as const;
 const CMD_FEED_AND_CUT = [
   0x1b, 0x64, 0x03, // ESC d 3 (feed 3 baris aman untuk printer non-cutter)
   0x1d, 0x56, 0x42, 0x00, // GS V B 0 (cut bila didukung printer)
@@ -573,15 +575,12 @@ export function buildOrderReceiptEscPosBytes(
     builder
       .appendBytes(CMD_ALIGN_CENTER)
       .appendBytes(CMD_BOLD_ON)
-      .appendBytes(CMD_SIZE_DOUBLE_BOTH);
+      .appendBytes(CMD_SIZE_DOUBLE_HEIGHT);
     const tableBanner =
       receipt.orderType === "takeaway"
         ? "TAKEAWAY"
         : receipt.tableName.toUpperCase();
-    for (const line of wrapEscPosText(
-      tableBanner,
-      Math.max(12, Math.floor(width / 2))
-    )) {
+    for (const line of wrapEscPosText(tableBanner, width)) {
       builder.appendAsciiLine(line);
     }
     builder.appendBytes(CMD_SIZE_NORMAL);
@@ -598,20 +597,19 @@ export function buildOrderReceiptEscPosBytes(
     });
     builder.appendDivider("=", width);
 
-    const kitchenItemWidth = Math.max(12, Math.floor(width / 2));
     for (const item of receipt.items) {
       builder
         .appendBytes(CMD_ALIGN_LEFT)
         .appendBytes(CMD_BOLD_ON)
-        .appendBytes(CMD_SIZE_DOUBLE_BOTH);
+        .appendBytes(CMD_SIZE_NORMAL);
       for (const line of wrapEscPosText(
         `[ ] ${item.qty}x ${item.productName}`,
-        kitchenItemWidth
+        width
       )) {
         builder.appendAsciiLine(line);
       }
       if (item.note) {
-        builder.appendBytes(CMD_SIZE_DOUBLE_HEIGHT);
+        builder.appendBytes(CMD_BOLD_OFF).appendBytes(CMD_SIZE_NORMAL);
         for (const noteLine of wrapEscPosText(
           `  CATATAN: ${item.note}`,
           width
@@ -806,7 +804,21 @@ export function buildShiftClosingEscPosBytes(
         `-${formatRupiah(exp.amount)}`,
         width
       );
+      if (exp.category?.trim()) {
+        builder.appendWrappedLines(`   [${exp.category.trim()}]`, width);
+      }
     });
+    const categorySummaries = summarizeShiftExpensesByCategory(input.expenses);
+    if (categorySummaries.length > 0) {
+      builder.appendWrappedLines("Rekap Kategori:", width, { bold: true });
+      categorySummaries.forEach((cat) => {
+        builder.appendColumns(
+          `- ${cat.category} (${cat.count}x)`,
+          formatRupiah(cat.totalAmount),
+          width
+        );
+      });
+    }
   }
 
   if (input.closingNotes.trim()) {

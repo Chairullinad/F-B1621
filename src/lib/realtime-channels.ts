@@ -2,6 +2,8 @@ export const ORDER_REALTIME_EVENT = "orders_changed";
 
 export type OrderRealtimeBroadcastEventType =
   | "order.created"
+  | "order.open_bill_created"
+  | "order.open_bill_appended"
   | "order.qris_claimed"
   | "order.paid"
   | "order.updated"

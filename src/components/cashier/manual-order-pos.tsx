@@ -10,8 +10,10 @@ import {
   CheckCircle2,
   Maximize2,
   Package,
+  PlusCircle,
   Printer,
   QrCode,
+  ReceiptText,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -30,6 +32,7 @@ import {
   calculateOrderTotals,
   formatRupiah,
 } from "@/lib/money";
+import { formatOrderDestinationLabel } from "@/lib/order-display";
 import { generateQrSvgString } from "@/lib/qrcode";
 import { DEFAULT_FALLBACK_STATIC_QRIS } from "@/lib/qris";
 import type {
@@ -39,7 +42,9 @@ import type {
   ProductRow,
 } from "@/lib/types/database";
 import {
+  appendItemsToOpenBillAction,
   createManualCashierOrderAction,
+  createOpenBillOrderAction,
   type ManualOrderWorkspaceData,
 } from "@/server/manual-order-and-transactions";
 import { ProductAddonPickerModal } from "../shared/product-addon-picker-modal";
@@ -61,9 +66,14 @@ export function ManualOrderPos({
   initialData: ManualOrderWorkspaceData;
 }) {
   const router = useRouter();
-  const [orderType, setOrderType] = useState<OrderType>("dine_in");
-  const [selectedTableId, setSelectedTableId] = useState<string>(
-    initialData.tables[0]?.id ?? ""
+  const activeOpenBill = initialData.activeOpenBill;
+  const isAppendMode = Boolean(activeOpenBill);
+
+  const [orderType, setOrderType] = useState<OrderType>(
+    activeOpenBill?.orderType ?? "dine_in"
+  );
+  const [customerName, setCustomerName] = useState<string>(
+    activeOpenBill?.customerName ?? ""
   );
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -88,6 +98,7 @@ export function ManualOrderPos({
     orderId: string;
     orderNo: string;
     message: string;
+    isOpenBill?: boolean;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [paymentResultModal, setPaymentResultModal] = useState<{
@@ -96,6 +107,7 @@ export function ManualOrderPos({
     message: string;
     orderId?: string;
     orderNo?: string;
+    isOpenBill?: boolean;
   } | null>(null);
 
   const filteredProducts = useMemo(() => {
@@ -156,9 +168,15 @@ export function ManualOrderPos({
       ? Math.max(0, parsedCashReceived - totalsPreview.total)
       : 0;
 
-  const selectedTableObj = useMemo(
-    () => initialData.tables.find((t) => t.id === selectedTableId) ?? null,
-    [initialData.tables, selectedTableId]
+  const destinationLabel = useMemo(
+    () =>
+      activeOpenBill?.destinationLabel ??
+      formatOrderDestinationLabel({
+        orderType,
+        customerName: customerName.trim() || null,
+        fallbackNoTable: "Atas Nama belum diisi",
+      }),
+    [activeOpenBill, orderType, customerName]
   );
 
   const qrisRenderData = useMemo(() => {
@@ -182,17 +200,13 @@ export function ManualOrderPos({
       uploadedImageUrl: isUploadedImage ? rawPayload : null,
       svg,
       merchantName: initialData.outlet.qrisMerchantName || initialData.outlet.name,
-      label:
-        orderType === "dine_in" && selectedTableObj
-          ? `MEJA-${String(selectedTableObj.table_no).padStart(2, "0")} (${selectedTableObj.name})`
-          : "TAKEAWAY",
+      label: destinationLabel,
     };
   }, [
     initialData.outlet.qrisRawPayload,
     initialData.outlet.qrisMerchantName,
     initialData.outlet.name,
-    orderType,
-    selectedTableObj,
+    destinationLabel,
   ]);
 
   function addConfiguredItem(params: {
@@ -267,8 +281,49 @@ export function ManualOrderPos({
     });
   }
 
+  function resetOrderComposer() {
+    setShowQrisModal(false);
+    setCart([]);
+    setCustomerName("");
+    setDiscountType("none");
+    setDiscountValueInput("");
+    setDiscountReason("");
+    setCashReceivedInput("");
+    setIdempotencyKey(
+      `manual-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+    );
+  }
+
+  function validateCustomerNameOrNotify(): string | null {
+    const trimmed = customerName.trim();
+    if (trimmed.length < 2) {
+      const msg =
+        "Isi kolom Atas Nama pelanggan terlebih dahulu (minimal 2 karakter).";
+      setErrorMsg(msg);
+      setPaymentResultModal({
+        status: "error",
+        title: "Atas Nama Wajib Diisi",
+        message: msg,
+      });
+      return null;
+    }
+    return trimmed;
+  }
+
+  function buildOrderPayloadItems() {
+    return cart.map((i) => ({
+      productId: i.productId,
+      qty: i.qty,
+      note: i.note.trim() || null,
+      addonOptionIds: i.selectedOptionIds,
+    }));
+  }
+
   async function handleSubmitOrder() {
     if (cart.length === 0) return;
+    const cleanCustomerName = validateCustomerNameOrNotify();
+    if (!cleanCustomerName) return;
+
     setIsSubmitting(true);
     setErrorMsg(null);
     try {
@@ -276,13 +331,9 @@ export function ManualOrderPos({
         Number(discountValueInput.replace(/[^\d.]/g, "")) || 0;
       const res = await createManualCashierOrderAction({
         orderType,
-        tableId: orderType === "dine_in" ? selectedTableId : null,
-        items: cart.map((i) => ({
-          productId: i.productId,
-          qty: i.qty,
-          note: i.note.trim() || null,
-          addonOptionIds: i.selectedOptionIds,
-        })),
+        customerName: cleanCustomerName,
+        tableId: null,
+        items: buildOrderPayloadItems(),
         discountType,
         discountValue: rawDiscountVal,
         discountReason,
@@ -306,6 +357,7 @@ export function ManualOrderPos({
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
         message: res.message,
+        isOpenBill: false,
       });
       setPaymentResultModal({
         status: "success",
@@ -313,16 +365,9 @@ export function ManualOrderPos({
         message: res.message,
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
+        isOpenBill: false,
       });
-      setShowQrisModal(false);
-      setCart([]);
-      setDiscountType("none");
-      setDiscountValueInput("");
-      setDiscountReason("");
-      setCashReceivedInput("");
-      setIdempotencyKey(
-        `manual-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-      );
+      resetOrderComposer();
       router.refresh();
     } catch (err) {
       const fallbackMessage =
@@ -340,9 +385,113 @@ export function ManualOrderPos({
     }
   }
 
+  async function handleCreateOpenBill() {
+    if (cart.length === 0) return;
+    const cleanCustomerName = validateCustomerNameOrNotify();
+    if (!cleanCustomerName) return;
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const rawDiscountVal =
+        Number(discountValueInput.replace(/[^\d.]/g, "")) || 0;
+      const res = await createOpenBillOrderAction({
+        orderType,
+        customerName: cleanCustomerName,
+        tableId: null,
+        items: buildOrderPayloadItems(),
+        discountType,
+        discountValue: rawDiscountVal,
+        discountReason,
+        idempotencyKey,
+      });
+
+      if (!res.ok) {
+        setErrorMsg(res.message);
+        setPaymentResultModal({
+          status: "error",
+          title: "Gagal Membuat Open Bill",
+          message: res.message,
+        });
+        return;
+      }
+
+      setCompletedOrder({
+        orderId: res.orderId ?? "",
+        orderNo: res.orderNo ?? "",
+        message: res.message,
+        isOpenBill: true,
+      });
+      setPaymentResultModal({
+        status: "success",
+        title: "Open Bill Berhasil Dibuat",
+        message: res.message,
+        orderId: res.orderId ?? "",
+        orderNo: res.orderNo ?? "",
+        isOpenBill: true,
+      });
+      resetOrderComposer();
+      router.refresh();
+    } catch (err) {
+      const fallbackMessage =
+        err instanceof Error && err.message
+          ? err.message
+          : "Terjadi kesalahan jaringan saat membuat Open Bill.";
+      setErrorMsg(fallbackMessage);
+      setPaymentResultModal({
+        status: "error",
+        title: "Gagal Membuat Open Bill",
+        message: fallbackMessage,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleAppendToOpenBill() {
+    if (!activeOpenBill || cart.length === 0) return;
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await appendItemsToOpenBillAction({
+        orderId: activeOpenBill.orderId,
+        expectedVersion: activeOpenBill.version,
+        items: buildOrderPayloadItems(),
+      });
+
+      if (!res.ok) {
+        setErrorMsg(res.message);
+        setPaymentResultModal({
+          status: "error",
+          title: "Gagal Menambah Pesanan",
+          message: res.message,
+        });
+        return;
+      }
+
+      setCart([]);
+      router.push(`/kasir?orderId=${encodeURIComponent(activeOpenBill.orderId)}`);
+      router.refresh();
+    } catch (err) {
+      const fallbackMessage =
+        err instanceof Error && err.message
+          ? err.message
+          : "Terjadi kesalahan jaringan saat menambah pesanan Open Bill.";
+      setErrorMsg(fallbackMessage);
+      setPaymentResultModal({
+        status: "error",
+        title: "Gagal Menambah Pesanan",
+        message: fallbackMessage,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
-      {/* Banner Sukses Pembuatan Order Manual */}
+      {/* Banner Sukses Pembuatan Order Manual / Open Bill */}
       {completedOrder && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-500 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-emerald-950 dark:text-emerald-200 shadow-sm">
           <div>
@@ -351,24 +500,34 @@ export function ManualOrderPos({
               {completedOrder.message}
             </p>
             <p className="text-xs text-emerald-800 dark:text-emerald-300">
-              Pesanan sudah masuk ke Layar Dapur secara real-time.
+              {completedOrder.isOpenBill
+                ? "Open Bill tampil di Layar Kasir (kartu hijau) dan pesanan sudah dikirim ke Layar Dapur."
+                : "Pesanan sudah masuk ke Layar Dapur secara real-time."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {completedOrder.orderId && (
-              <>
-                <Link href={`/struk/${completedOrder.orderId}?autoprint=1`}>
-                  <Button type="button" size="sm">
-                    <Printer className="mr-1.5 h-4 w-4" />
-                    Cetak Struk (#{completedOrder.orderNo})
-                  </Button>
-                </Link>
-                <Link href={`/struk/${completedOrder.orderId}`}>
-                  <Button type="button" size="sm" variant="outline">
-                    Lihat Struk
-                  </Button>
-                </Link>
-              </>
+            {completedOrder.isOpenBill && completedOrder.orderId ? (
+              <Link href={`/kasir?orderId=${encodeURIComponent(completedOrder.orderId)}`}>
+                <Button type="button" size="sm">
+                  Lihat Open Bill di Kasir (#{completedOrder.orderNo})
+                </Button>
+              </Link>
+            ) : (
+              completedOrder.orderId && (
+                <>
+                  <Link href={`/struk/${completedOrder.orderId}?autoprint=1`}>
+                    <Button type="button" size="sm">
+                      <Printer className="mr-1.5 h-4 w-4" />
+                      Cetak Struk (#{completedOrder.orderNo})
+                    </Button>
+                  </Link>
+                  <Link href={`/struk/${completedOrder.orderId}`}>
+                    <Button type="button" size="sm" variant="outline">
+                      Lihat Struk
+                    </Button>
+                  </Link>
+                </>
+              )
             )}
             <Button
               type="button"
@@ -382,6 +541,31 @@ export function ManualOrderPos({
         </div>
       )}
 
+      {isAppendMode && activeOpenBill && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 p-4 text-emerald-950 dark:text-emerald-100 shadow-sm">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge className="bg-emerald-700 text-white">OPEN BILL AKTIF</Badge>
+              <span className="font-mono text-sm font-extrabold">
+                #{activeOpenBill.orderNo}
+              </span>
+              <span className="text-sm font-bold">
+                • {activeOpenBill.destinationLabel}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-emerald-800 dark:text-emerald-300">
+              Pilih menu tambahan di bawah. Item tambahan akan digabung ke bill ini dan langsung dikirim ke Layar Dapur.
+            </p>
+          </div>
+          <Link href={`/kasir?orderId=${encodeURIComponent(activeOpenBill.orderId)}`}>
+            <Button type="button" variant="outline" size="sm">
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Kembali ke Open Bill
+            </Button>
+          </Link>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm font-medium text-red-900 dark:text-red-200">
           {errorMsg}
@@ -389,19 +573,30 @@ export function ManualOrderPos({
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Kolom Kiri: Pilihan Meja/Tipe & Katalog Produk */}
+        {/* Kolom Kiri: Pilihan Tipe/Atas Nama & Katalog Produk */}
         <div className="space-y-4 lg:col-span-7">
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <CardTitle>Buat Order Manual di Kasir</CardTitle>
+                  <CardTitle>
+                    {isAppendMode && activeOpenBill
+                      ? `Tambah Pesanan — Open Bill #${activeOpenBill.orderNo}`
+                      : "Buat Order Manual di Kasir"}
+                  </CardTitle>
                   <CardDescription>
-                    Pilih tipe pesanan, meja, lalu klik produk untuk memasukkan
-                    ke keranjang.
+                    {isAppendMode
+                      ? "Klik produk di bawah untuk menambah pesanan ke Open Bill ini."
+                      : "Pilih tipe pesanan, isi Atas Nama pelanggan, lalu klik produk untuk memasukkan ke keranjang."}
                   </CardDescription>
                 </div>
-                <Link href="/kasir">
+                <Link
+                  href={
+                    activeOpenBill
+                      ? `/kasir?orderId=${encodeURIComponent(activeOpenBill.orderId)}`
+                      : "/kasir"
+                  }
+                >
                   <Button type="button" variant="outline" size="sm">
                     <ArrowLeft className="mr-1.5 h-4 w-4" />
                     Kembali ke Antrean Kasir
@@ -411,46 +606,46 @@ export function ManualOrderPos({
             </CardHeader>
 
             <CardContent className="space-y-4">
-              {/* Pilihan Dine-in vs Takeaway */}
-              <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    className="min-h-11 flex-1 sm:flex-initial"
-                    variant={orderType === "dine_in" ? "default" : "outline"}
-                    onClick={() => setOrderType("dine_in")}
-                  >
-                    <UtensilsCrossed className="mr-1.5 h-4 w-4" />
-                    Makan di Tempat
-                  </Button>
-                  <Button
-                    type="button"
-                    className="min-h-11 flex-1 sm:flex-initial"
-                    variant={orderType === "takeaway" ? "default" : "outline"}
-                    onClick={() => setOrderType("takeaway")}
-                  >
-                    <Package className="mr-1.5 h-4 w-4" />
-                    Takeaway
-                  </Button>
-                </div>
-
-                {orderType === "dine_in" && (
-                  <div className="min-w-[180px] flex-1">
-                    <select
-                      aria-label="Pilih Meja Pelanggan"
-                      value={selectedTableId}
-                      onChange={(e) => setSelectedTableId(e.target.value)}
-                      className="h-11 w-full rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-semibold text-zinc-900 dark:text-slate-100"
+              {/* Pilihan Dine-in vs Takeaway & Input Atas Nama (Tanpa Default No. Meja) */}
+              {!isAppendMode && (
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      className="min-h-11 flex-1 sm:flex-initial"
+                      variant={orderType === "dine_in" ? "default" : "outline"}
+                      onClick={() => setOrderType("dine_in")}
                     >
-                      {initialData.tables.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} (Nomor {t.table_no})
-                        </option>
-                      ))}
-                    </select>
+                      <UtensilsCrossed className="mr-1.5 h-4 w-4" />
+                      Makan di Tempat
+                    </Button>
+                    <Button
+                      type="button"
+                      className="min-h-11 flex-1 sm:flex-initial"
+                      variant={orderType === "takeaway" ? "default" : "outline"}
+                      onClick={() => setOrderType("takeaway")}
+                    >
+                      <Package className="mr-1.5 h-4 w-4" />
+                      Takeaway
+                    </Button>
                   </div>
-                )}
-              </div>
+
+                  <div className="min-w-[200px] flex-1">
+                    <Input
+                      type="text"
+                      aria-label="Atas Nama Pelanggan"
+                      placeholder="Atas Nama pelanggan (wajib, cth: Kak Budi)..."
+                      value={customerName}
+                      maxLength={80}
+                      onChange={(e) => {
+                        setCustomerName(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      className="h-11 font-semibold"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Filter Kategori & Pencarian Menu */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 dark:border-slate-800 pt-3">
@@ -558,24 +753,45 @@ export function ManualOrderPos({
           </Card>
         </div>
 
-        {/* Kolom Kanan: Keranjang, Diskon, & Pembayaran */}
+        {/* Kolom Kanan: Keranjang, Diskon, & Pembayaran / Open Bill */}
         <div className="lg:col-span-5">
           <Card>
             <CardHeader className="border-b border-zinc-100 dark:border-slate-800 pb-3">
               <CardTitle className="text-lg">
-                Rincian Order &amp; Pembayaran
+                {isAppendMode && activeOpenBill
+                  ? `Tambah ke Open Bill #${activeOpenBill.orderNo}`
+                  : "Rincian Order & Pembayaran"}
               </CardTitle>
               <CardDescription>
-                {orderType === "takeaway"
-                  ? "Tipe: Takeaway"
-                  : `Tipe: Makan di Tempat (${
-                      initialData.tables.find((t) => t.id === selectedTableId)
-                        ?.name ?? "-"
-                    })`}
+                {orderType === "takeaway" ? "Tipe: Takeaway" : "Tipe: Makan di Tempat"} •{" "}
+                {destinationLabel}
               </CardDescription>
             </CardHeader>
 
             <CardContent className="space-y-4 pt-4">
+              {isAppendMode && activeOpenBill && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 text-xs">
+                  <div className="mb-1.5 flex items-center justify-between font-bold text-emerald-900 dark:text-emerald-200">
+                    <span>
+                      Pesanan Sebelumnya ({activeOpenBill.existingItems.length} item)
+                    </span>
+                    <span>{formatRupiah(activeOpenBill.total)}</span>
+                  </div>
+                  <div className="max-h-32 space-y-1 overflow-y-auto text-emerald-950/90 dark:text-emerald-200/90">
+                    {activeOpenBill.existingItems.map((it) => (
+                      <div key={it.id} className="flex justify-between gap-2">
+                        <span className="truncate">
+                          {it.qty}x {it.productName}
+                        </span>
+                        <span className="shrink-0 font-semibold">
+                          {formatRupiah(it.lineTotal)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {cart.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-zinc-300 dark:border-slate-700 py-10 text-center text-sm text-zinc-500 dark:text-slate-400">
                   Keranjang masih kosong. Klik menu di sebelah kiri untuk
@@ -652,6 +868,44 @@ export function ManualOrderPos({
                 </div>
               )}
 
+              {isAppendMode && activeOpenBill ? (
+                <div className="space-y-3">
+                  <div className="space-y-1.5 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 text-sm">
+                    <div className="flex justify-between text-zinc-600 dark:text-slate-400">
+                      <span>Tagihan Sebelumnya</span>
+                      <span>{formatRupiah(activeOpenBill.total)}</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-semibold">
+                      <span>Subtotal Tambahan Baru</span>
+                      <span>+ {formatRupiah(totalsPreview.subtotal)}</span>
+                    </div>
+                    <div className="flex justify-between border-t border-zinc-200 dark:border-slate-800 pt-2 text-base font-extrabold text-zinc-900 dark:text-slate-100">
+                      <span>Perkiraan Total Tagihan</span>
+                      <span>
+                        {formatRupiah(
+                          activeOpenBill.total + totalsPreview.subtotal
+                        )}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-slate-400">
+                      Pajak/service charge dan diskon bill dihitung otomatis di server saat disimpan.
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    disabled={isSubmitting || cart.length === 0}
+                    onClick={handleAppendToOpenBill}
+                    className="min-h-12 w-full bg-emerald-700 text-base font-bold text-white hover:bg-emerald-800"
+                  >
+                    <PlusCircle className="mr-2 h-5 w-5" />
+                    {isSubmitting
+                      ? "Menambahkan ke Open Bill..."
+                      : `Tambahkan ke Open Bill & Kirim ke Dapur (${formatRupiah(totalsPreview.subtotal)})`}
+                  </Button>
+                </div>
+              ) : (
+                <>
               {/* Pengaturan Diskon (Opsional) */}
               <div className="rounded-xl border border-zinc-200 dark:border-slate-800 bg-zinc-50/60 dark:bg-slate-800/50 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -879,44 +1133,62 @@ export function ManualOrderPos({
                 )}
               </div>
 
-              {paymentMethod === "qris" ? (
-                <div className="space-y-2">
+              <div className="space-y-2.5">
+                {paymentMethod === "qris" ? (
+                  <>
+                    <Button
+                      type="button"
+                      disabled={isSubmitting || cart.length === 0}
+                      onClick={handleSubmitOrder}
+                      className="min-h-12 w-full bg-emerald-700 text-base font-bold text-white hover:bg-emerald-800"
+                    >
+                      <CheckCircle2 className="mr-2 h-5 w-5" />
+                      {isSubmitting
+                        ? "Memproses Order..."
+                        : `Simpan Bayar QRIS Manual & Buat Order (${formatRupiah(totalsPreview.total)})`}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isSubmitting || cart.length === 0}
+                      onClick={() => setShowQrisModal(true)}
+                      className="min-h-11 w-full border-sky-300 text-sm font-semibold text-sky-900 hover:bg-sky-50 dark:border-sky-700 dark:text-sky-300 dark:hover:bg-sky-950/60"
+                    >
+                      <QrCode className="mr-2 h-4 w-4" />
+                      Tampilkan Popup QRIS untuk Pelanggan
+                    </Button>
+                  </>
+                ) : (
                   <Button
                     type="button"
-                    disabled={isSubmitting || cart.length === 0}
+                    disabled={
+                      isSubmitting || cart.length === 0 || cashShortfall > 0
+                    }
                     onClick={handleSubmitOrder}
                     className="min-h-12 w-full bg-emerald-700 text-base font-bold text-white hover:bg-emerald-800"
                   >
                     <CheckCircle2 className="mr-2 h-5 w-5" />
                     {isSubmitting
                       ? "Memproses Order..."
-                      : `Simpan Bayar QRIS Manual & Buat Order (${formatRupiah(totalsPreview.total)})`}
+                      : `Terima Pembayaran & Buat Order (${formatRupiah(totalsPreview.total)})`}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={isSubmitting || cart.length === 0}
-                    onClick={() => setShowQrisModal(true)}
-                    className="min-h-11 w-full border-sky-300 text-sm font-semibold text-sky-900 hover:bg-sky-50 dark:border-sky-700 dark:text-sky-300 dark:hover:bg-sky-950/60"
-                  >
-                    <QrCode className="mr-2 h-4 w-4" />
-                    Tampilkan Popup QRIS untuk Pelanggan
-                  </Button>
-                </div>
-              ) : (
+                )}
+
+                {/* Pilihan Open Bill di bawah tombol Terima Pembayaran */}
                 <Button
                   type="button"
-                  disabled={
-                    isSubmitting || cart.length === 0 || cashShortfall > 0
-                  }
-                  onClick={handleSubmitOrder}
-                  className="min-h-12 w-full bg-emerald-700 text-base font-bold text-white hover:bg-emerald-800"
+                  disabled={isSubmitting || cart.length === 0}
+                  onClick={handleCreateOpenBill}
+                  variant="outline"
+                  className="min-h-12 w-full border-2 border-emerald-600 bg-emerald-50 text-base font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-950/80"
                 >
-                  <CheckCircle2 className="mr-2 h-5 w-5" />
+                  <ReceiptText className="mr-2 h-5 w-5 shrink-0" />
                   {isSubmitting
-                    ? "Memproses Order..."
-                    : `Terima Pembayaran & Buat Order (${formatRupiah(totalsPreview.total)})`}
+                    ? "Menyimpan Open Bill..."
+                    : `Open Bill — Bayar Nanti (${formatRupiah(totalsPreview.total)})`}
                 </Button>
+              </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -1077,8 +1349,19 @@ export function ManualOrderPos({
 
               {paymentResultModal.status === "success" && (
                 <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  Pilih <strong>Lanjut</strong> untuk masuk ke Pesanan Layar Kasir, atau{" "}
-                  <strong>Kembali</strong> untuk tetap di Order Manual.
+                  {paymentResultModal.isOpenBill ? (
+                    <>
+                      Pilih <strong>Lihat di Antrean Kasir</strong> untuk melihat
+                      card Open Bill (hijau), atau <strong>Kembali</strong>{" "}
+                      untuk membuat order baru.
+                    </>
+                  ) : (
+                    <>
+                      Pilih <strong>Lanjut</strong> untuk masuk ke Pesanan Layar
+                      Kasir, atau <strong>Kembali</strong> untuk tetap di Order
+                      Manual.
+                    </>
+                  )}
                 </p>
               )}
             </div>
@@ -1097,12 +1380,19 @@ export function ManualOrderPos({
                   <Button
                     type="button"
                     onClick={() => {
+                      const targetUrl =
+                        paymentResultModal.isOpenBill &&
+                        paymentResultModal.orderId
+                          ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
+                          : "/kasir?tab=kitchen";
                       setPaymentResultModal(null);
-                      router.push("/kasir?tab=kitchen");
+                      router.push(targetUrl);
                     }}
                     className="min-h-11 flex-1 bg-emerald-700 font-bold text-white hover:bg-emerald-800"
                   >
-                    Lanjut
+                    {paymentResultModal.isOpenBill
+                      ? "Lihat di Antrean Kasir"
+                      : "Lanjut"}
                   </Button>
                 </div>
               ) : (

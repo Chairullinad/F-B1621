@@ -67,8 +67,8 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "menu_kedai",
     module: "Menu & Kedai",
-    label: "Kelola Menu, Kategori, Meja QR & Landing Page",
-    description: "Mengedit daftar produk, harga, kategori, QR meja & banner landing.",
+    label: "Daftar Menu, Kategori & Add-On",
+    description: "Mengelola daftar menu, harga, kategori, status habis/tersedia, dan add-on cabang.",
   },
   {
     key: "inventory",
@@ -91,8 +91,8 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "pengaturan",
     module: "Pengaturan",
-    label: "Pengaturan Pajak, QRIS, Cabang & Notifikasi",
-    description: "Mengubah profil cabang, pajak/service, QRIS, & notifikasi email.",
+    label: "Pengaturan Pajak, QRIS, Meja QR, Cabang & Notifikasi",
+    description: "Mengubah profil cabang, meja QR, landing page, pajak/service, QRIS, & notifikasi email.",
   },
   {
     key: "staf_audit",
@@ -127,12 +127,12 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   cashier: {
     dashboard: false,
     keuangan: false,
-    transaksi: false,
+    transaksi: true,
     kasir: true,
     order_manual: true,
     dapur: false,
     antar: false,
-    menu_kedai: false,
+    menu_kedai: true,
     inventory: true,
     opname_waste: false,
     supplier_po: true,
@@ -270,11 +270,7 @@ export function getRequiredPermissionForPathname(
     normalized === "/dashboard/produk" ||
     normalized.startsWith("/dashboard/produk/") ||
     normalized === "/dashboard/kategori" ||
-    normalized.startsWith("/dashboard/kategori/") ||
-    normalized === "/dashboard/meja" ||
-    normalized.startsWith("/dashboard/meja/") ||
-    normalized === "/dashboard/landing-page" ||
-    normalized.startsWith("/dashboard/landing-page/")
+    normalized.startsWith("/dashboard/kategori/")
   ) {
     return "menu_kedai";
   }
@@ -305,6 +301,10 @@ export function getRequiredPermissionForPathname(
     normalized.startsWith("/dashboard/cabang/") ||
     normalized === "/dashboard/printer" ||
     normalized.startsWith("/dashboard/printer/") ||
+    normalized === "/dashboard/meja" ||
+    normalized.startsWith("/dashboard/meja/") ||
+    normalized === "/dashboard/landing-page" ||
+    normalized.startsWith("/dashboard/landing-page/") ||
     normalized === "/dashboard/pengaturan" ||
     normalized.startsWith("/dashboard/pengaturan/") ||
     normalized === "/dashboard/pengaturan-utama" ||
@@ -357,6 +357,12 @@ export const STAFF_NAV_ITEMS: ReadonlyArray<StaffNavItem> = [
     label: "Dashboard",
     icon: "📊",
     allowedRoles: ["owner"],
+  },
+  {
+    href: "/dashboard/transaksi",
+    label: "Laporan Penjualan & Struk",
+    icon: "🧾",
+    allowedRoles: ["owner", "cashier"],
   },
   {
     href: "/dashboard/keuangan",
@@ -421,6 +427,12 @@ export const STAFF_NAV_ITEMS: ReadonlyArray<StaffNavItem> = [
     label: "Supplier & PO",
     icon: "🏭",
     allowedRoles: ["owner", "warehouse", "cashier"],
+  },
+  {
+    href: "/dashboard/produk",
+    label: "Daftar Menu & Kategori",
+    icon: "🍽️",
+    allowedRoles: ["owner", "cashier"],
   },
 ];
 

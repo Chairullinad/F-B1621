@@ -22,13 +22,18 @@ interface UseDebouncedOrdersRealtimeOptions {
 
 /**
  * Memfilter event Realtime `orders` agar layar Dapur/Antar tidak me-refresh
- * saat order baru masuk masih `pending` atau baru kedaluwarsa (`expired`).
+ * saat order self-order meja masih `pending` atau baru kedaluwarsa (`expired`).
+ * Khusus Open Bill (`is_open_bill = true`), perubahan saat `pending` tetap diteruskan
+ * agar pesanan langsung tampil di layar Dapur / Antar ketika dibuat.
  */
 export function isOperationalOrderRealtimeEvent(
   payload: RealtimePostgresChangesPayload<Record<string, unknown>>
 ): boolean {
   const newRow = payload.new as Record<string, unknown> | undefined;
   const nextStatus = newRow?.status;
+  if (Boolean(newRow?.is_open_bill) && nextStatus === "pending") {
+    return true;
+  }
   return nextStatus !== "pending" && nextStatus !== "expired";
 }
 

@@ -1,8 +1,73 @@
+export const SHIFT_EXPENSE_CATEGORIES = [
+  "Operasional Bahan Kitchen",
+  "Operasional Bahan Bar",
+  "Operasional Floor/Kasir",
+  "Operasional Cafe",
+  "Operasional Perfom/Event",
+  "Transportasi",
+  "Gaji Staff",
+] as const;
+
+export type ShiftExpenseCategory = (typeof SHIFT_EXPENSE_CATEGORIES)[number];
+
+const SHIFT_EXPENSE_CATEGORY_SET = new Set<string>(SHIFT_EXPENSE_CATEGORIES);
+
+/**
+ * Mengecek apakah string kategori termasuk salah satu kategori pengeluaran kas shift resmi.
+ */
+export function isValidShiftExpenseCategory(
+  value: string | null | undefined
+): value is ShiftExpenseCategory {
+  return typeof value === "string" && SHIFT_EXPENSE_CATEGORY_SET.has(value);
+}
+
 export interface ShiftCashAdjustmentItem {
   id: string;
+  category?: string;
   itemName: string;
   qtyLabel: string;
   amount: number;
+}
+
+export interface ShiftExpenseCategorySummary {
+  category: string;
+  count: number;
+  totalAmount: number;
+}
+
+/**
+ * Mengelompokkan dan menjumlahkan pengeluaran kas shift per kategori
+ * mengikuti urutan kategori resmi lalu kategori historis lain (jika ada).
+ */
+export function summarizeShiftExpensesByCategory(
+  expenses: ReadonlyArray<Pick<ShiftCashAdjustmentItem, "category" | "amount">>
+): ShiftExpenseCategorySummary[] {
+  const totals = new Map<string, { count: number; totalAmount: number }>();
+
+  for (const exp of expenses) {
+    const label =
+      typeof exp.category === "string" && exp.category.trim().length > 0
+        ? exp.category.trim()
+        : "Tanpa Kategori";
+    const existing = totals.get(label) ?? { count: 0, totalAmount: 0 };
+    totals.set(label, {
+      count: existing.count + 1,
+      totalAmount: existing.totalAmount + exp.amount,
+    });
+  }
+
+  const ordered: ShiftExpenseCategorySummary[] = [];
+  for (const category of SHIFT_EXPENSE_CATEGORIES) {
+    const bucket = totals.get(category);
+    if (bucket) {
+      ordered.push({ category, ...bucket });
+      totals.delete(category);
+    }
+  }
+  for (const [category, bucket] of totals.entries()) {
+    ordered.push({ category, ...bucket });
+  }
+  return ordered;
 }
 
 export interface ShiftCashSummaryInput {
@@ -55,5 +120,144 @@ export function calculateShiftCashSummary(
     expectedClosingCash,
     actualClosingCash,
     cashDifference,
+  };
+}
+
+export interface ShiftOrderFinancialRow {
+  status: "pending" | "paid" | "ready" | "served" | "cancelled" | "expired";
+  source: "customer_qr" | "cashier";
+  paidAt: string | null;
+  hasRecordedPayment: boolean;
+  paymentMethod: "cash" | "qris";
+  subtotal: number;
+  discount: number;
+  serviceAmount: number;
+  taxAmount: number;
+  total: number;
+  refundAmount: number;
+}
+
+export interface ShiftOrderFinancialSummary {
+  grossSales: number;
+  totalDiscount: number;
+  totalService: number;
+  totalTax: number;
+  netSales: number;
+  cashRevenue: number;
+  qrisRevenue: number;
+  cashOrderCount: number;
+  qrisOrderCount: number;
+  cashRefundTotal: number;
+  selfOrderCount: number;
+  selfOrderTotal: number;
+  selfOrderQrisTotal: number;
+  selfOrderCashTotal: number;
+  manualOrderCount: number;
+  manualOrderTotal: number;
+  manualOrderQrisTotal: number;
+  manualOrderCashTotal: number;
+}
+
+/**
+ * Menghitung ringkasan penjualan kotor, kas masuk, refund tunai, dan omzet bersih shift.
+ * Order yang dibatalkan/di-refund namun sempat dibayar tetap dihitung ke kas masuk kotor
+ * sesuai metode pembayaran awalnya lalu dikurangi refund agar kas laci tidak terpotong ganda.
+ */
+export function summarizeShiftOrderFinancials(
+  orders: ReadonlyArray<ShiftOrderFinancialRow>
+): ShiftOrderFinancialSummary {
+  let grossSales = 0;
+  let totalDiscount = 0;
+  let totalService = 0;
+  let totalTax = 0;
+  let netSales = 0;
+
+  let cashRevenue = 0;
+  let qrisRevenue = 0;
+  let cashOrderCount = 0;
+  let qrisOrderCount = 0;
+  let cashRefundTotal = 0;
+
+  let selfOrderCount = 0;
+  let selfOrderTotal = 0;
+  let selfOrderQrisTotal = 0;
+  let selfOrderCashTotal = 0;
+  let manualOrderCount = 0;
+  let manualOrderTotal = 0;
+  let manualOrderQrisTotal = 0;
+  let manualOrderCashTotal = 0;
+
+  for (const ord of orders) {
+    const isActivePaid =
+      ord.status === "paid" ||
+      ord.status === "ready" ||
+      ord.status === "served";
+    const wasPaid =
+      isActivePaid || Boolean(ord.paidAt) || ord.hasRecordedPayment;
+
+    if (wasPaid) {
+      grossSales += ord.subtotal;
+      totalDiscount += ord.discount;
+      totalService += ord.serviceAmount;
+      totalTax += ord.taxAmount;
+      netSales += ord.total;
+
+      if (ord.paymentMethod === "cash") {
+        cashRevenue += ord.total;
+        cashOrderCount += 1;
+      } else {
+        qrisRevenue += ord.total;
+        qrisOrderCount += 1;
+      }
+    }
+
+    if (isActivePaid) {
+      if (ord.source === "customer_qr") {
+        selfOrderCount += 1;
+        selfOrderTotal += ord.total;
+        if (ord.paymentMethod === "qris") {
+          selfOrderQrisTotal += ord.total;
+        } else {
+          selfOrderCashTotal += ord.total;
+        }
+      } else {
+        manualOrderCount += 1;
+        manualOrderTotal += ord.total;
+        if (ord.paymentMethod === "qris") {
+          manualOrderQrisTotal += ord.total;
+        } else {
+          manualOrderCashTotal += ord.total;
+        }
+      }
+    }
+
+    if (
+      (ord.status === "cancelled" || ord.status === "expired") &&
+      ord.refundAmount > 0
+    ) {
+      cashRefundTotal += ord.refundAmount;
+      netSales -= ord.refundAmount;
+    }
+  }
+
+  return {
+    grossSales,
+    totalDiscount,
+    totalService,
+    totalTax,
+    netSales,
+    cashRevenue,
+    qrisRevenue,
+    cashOrderCount,
+    qrisOrderCount,
+    cashRefundTotal,
+    selfOrderCount,
+    selfOrderTotal,
+    selfOrderQrisTotal,
+    selfOrderCashTotal,
+    manualOrderCount,
+    manualOrderTotal,
+    manualOrderQrisTotal,
+    manualOrderCashTotal,
   };
 }

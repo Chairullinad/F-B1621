@@ -16,7 +16,17 @@ import {
   formatRupiah,
   type TaxAndServiceConfig,
 } from "@/lib/money";
+import {
+  formatOrderDestinationLabel,
+  type OpenBillKitchenStatus,
+} from "@/lib/order-display";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  buildOutletAccountOptions,
+  filterTransactionsByAccount,
+  summarizeTransactionsSummary,
+  type TransactionsSummary,
+} from "@/lib/transactions";
 import type {
   CategoryRow,
   OrderItemRow,
@@ -33,59 +43,88 @@ import {
   insertOrderItemsWithAddonFallback,
   loadOutletAddonCatalog,
   resolveServerOrderItemsWithAddons,
+  type ServerNormalizedOrderItem,
 } from "@/server/addon-helpers";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
 import type { CashierOrderItemView } from "@/server/cashier";
 import { recordOrderPaidInventoryAndAccounting } from "@/server/inventory";
 import { getCachedOutletMenuCatalog } from "@/server/outlet-catalog-cache";
-import { isUniqueOrderNoViolation } from "@/server/query-helpers";
+import {
+  fetchAllPaginated,
+  isUniqueOrderNoViolation,
+} from "@/server/query-helpers";
 import { broadcastOutletOrderChange } from "@/server/realtime-broadcast";
 
 // ============================================================================
 // ZOD SCHEMAS (Validasi Server sesuai AGENTS.md)
 // ============================================================================
 
-const createManualOrderSchema = z
-  .object({
-    orderType: z.enum(["dine_in", "takeaway"]),
-    tableId: z.string().uuid("ID meja tidak valid.").nullable().optional(),
-    items: z
-      .array(
-        z.object({
-          productId: z.string().uuid("ID produk tidak valid."),
-          qty: z.number().int().min(1).max(100),
-          note: z.string().trim().max(160).nullable().optional(),
-          addonOptionIds: z
-            .array(z.string().uuid("ID opsi add-on tidak valid."))
-            .max(40)
-            .optional(),
-        })
-      )
-      .min(1, "Pilih minimal 1 item menu.")
-      .max(40, "Maksimal 40 jenis item per order."),
-    discountType: z.enum(["none", "amount", "percent"]).default("none"),
-    discountValue: z.number().min(0).default(0),
-    discountReason: z.string().trim().max(200).optional().default(""),
-    paymentMethod: z.enum(["cash", "qris"]),
-    amountReceived: z
-      .number()
-      .int("Nominal uang diterima harus bilangan bulat Rupiah.")
-      .min(0),
-    idempotencyKey: z.string().trim().min(8).max(100),
-  })
-  .refine(
-    (val) =>
-      val.orderType === "takeaway" ||
-      (typeof val.tableId === "string" && val.tableId.length > 0),
-    {
-      message: "Order Makan di Tempat (Dine-in) wajib memilih Nomor Meja.",
-      path: ["tableId"],
-    }
-  );
+const manualOrderItemInputSchema = z.object({
+  productId: z.string().uuid("ID produk tidak valid."),
+  qty: z.number().int().min(1).max(100),
+  note: z.string().trim().max(160).nullable().optional(),
+  addonOptionIds: z
+    .array(z.string().uuid("ID opsi add-on tidak valid."))
+    .max(40)
+    .optional(),
+});
+
+const baseManualOrderSchema = z.object({
+  orderType: z.enum(["dine_in", "takeaway"]),
+  customerName: z
+    .string()
+    .trim()
+    .min(2, "Atas Nama pelanggan wajib diisi (minimal 2 karakter).")
+    .max(80, "Atas Nama pelanggan maksimal 80 karakter."),
+  tableId: z.string().uuid("ID meja tidak valid.").nullable().optional(),
+  items: z
+    .array(manualOrderItemInputSchema)
+    .min(1, "Pilih minimal 1 item menu.")
+    .max(40, "Maksimal 40 jenis item per order."),
+  discountType: z.enum(["none", "amount", "percent"]).default("none"),
+  discountValue: z.number().min(0).default(0),
+  discountReason: z.string().trim().max(200).optional().default(""),
+  idempotencyKey: z.string().trim().min(8).max(100),
+});
+
+const createManualOrderSchema = baseManualOrderSchema.extend({
+  paymentMethod: z.enum(["cash", "qris"]),
+  amountReceived: z
+    .number()
+    .int("Nominal uang diterima harus bilangan bulat Rupiah.")
+    .min(0),
+});
+
+const createOpenBillSchema = baseManualOrderSchema;
+
+const appendOpenBillSchema = z.object({
+  orderId: z.string().uuid("ID Open Bill tidak valid."),
+  expectedVersion: z.number().int().min(1),
+  items: z
+    .array(manualOrderItemInputSchema)
+    .min(1, "Pilih minimal 1 item tambahan.")
+    .max(40, "Maksimal 40 jenis item per kiriman."),
+});
 
 // ============================================================================
 // TYPES UNTUK ORDER MANUAL & RIWAYAT TRANSAKSI
 // ============================================================================
+
+export interface ActiveOpenBillTarget {
+  orderId: string;
+  orderNo: string;
+  orderType: OrderType;
+  customerName: string;
+  destinationLabel: string;
+  version: number;
+  currentKitchenBatch: number;
+  kitchenStatus: OpenBillKitchenStatus | null;
+  subtotal: number;
+  discount: number;
+  discountReason: string | null;
+  total: number;
+  existingItems: CashierOrderItemView[];
+}
 
 export interface ManualOrderWorkspaceData {
   staff: {
@@ -108,6 +147,7 @@ export interface ManualOrderWorkspaceData {
   products: ProductRow[];
   addonsByProduct: Record<string, ProductAddonGroupWithOptions[]>;
   tables: Array<Pick<TableRow, "id" | "table_no" | "name" | "is_active">>;
+  activeOpenBill: ActiveOpenBillTarget | null;
 }
 
 export interface TransactionRowView {
@@ -149,18 +189,7 @@ export interface TransactionRowView {
   } | null;
 }
 
-export interface FinancialSummaryMetrics {
-  periodLabel: string;
-  totalOrdersCount: number;
-  paidOrdersCount: number;
-  cancelledOrdersCount: number;
-  grossSales: number;
-  totalDiscount: number;
-  totalRefund: number;
-  netSales: number;
-  cashGrossSales: number;
-  qrisGrossSales: number;
-}
+export type FinancialSummaryMetrics = TransactionsSummary;
 
 export interface OrderVoidRecordView {
   id: string;
@@ -249,11 +278,18 @@ function getWibDayBoundsIso(daysLookback: number): {
 /**
  * Mengambil seluruh data untuk halaman Buat Order Manual (/order-manual).
  */
-export async function getManualOrderWorkspaceData(): Promise<ManualOrderWorkspaceData> {
+export async function getManualOrderWorkspaceData(
+  rawOpenBillId?: string
+): Promise<ManualOrderWorkspaceData> {
   const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
   const admin = createSupabaseAdminClient();
 
-  const [outletRes, menuCatalog, tablesRes] = await Promise.all([
+  const parsedOpenBillId =
+    rawOpenBillId && z.string().uuid().safeParse(rawOpenBillId).success
+      ? rawOpenBillId
+      : null;
+
+  const [outletRes, menuCatalog, tablesRes, openBillRes] = await Promise.all([
     admin
       .from("outlets")
       .select(
@@ -269,7 +305,68 @@ export async function getManualOrderWorkspaceData(): Promise<ManualOrderWorkspac
       .eq("is_active", true)
       .is("deleted_at", null)
       .order("table_no", { ascending: true }),
+    parsedOpenBillId
+      ? admin
+          .from("orders")
+          .select(
+            "id, order_no, order_type, table_id, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch, status, version, subtotal, discount, discount_reason, total"
+          )
+          .eq("id", parsedOpenBillId)
+          .eq("outlet_id", staff.outletId)
+          .eq("status", "pending")
+          .eq("is_open_bill", true)
+          .is("deleted_at", null)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
   ]);
+
+  let activeOpenBill: ActiveOpenBillTarget | null = null;
+  const rawBill = openBillRes.data as Record<string, unknown> | null;
+  if (rawBill) {
+    const billId = String(rawBill.id);
+    const { data: billItems } = await admin
+      .from("order_items")
+      .select("id, product_id, product_name, unit_price, qty, note, line_total")
+      .eq("order_id", billId)
+      .order("created_at", { ascending: true });
+
+    const matchedTable =
+      rawBill.table_id && tablesRes.data
+        ? tablesRes.data.find((t) => String(t.id) === String(rawBill.table_id))
+        : null;
+    const customerName = String(rawBill.customer_name ?? "").trim();
+    const orderType = (rawBill.order_type as OrderType) ?? "dine_in";
+
+    activeOpenBill = {
+      orderId: billId,
+      orderNo: String(rawBill.order_no),
+      orderType,
+      customerName: customerName || "Pelanggan",
+      destinationLabel: formatOrderDestinationLabel({
+        orderType,
+        tableName: matchedTable ? String(matchedTable.name) : null,
+        customerName,
+      }),
+      version: Number(rawBill.version ?? 1),
+      currentKitchenBatch: Number(rawBill.current_kitchen_batch ?? 1),
+      kitchenStatus:
+        (rawBill.open_bill_kitchen_status as OpenBillKitchenStatus | null) ??
+        "new",
+      subtotal: Number(rawBill.subtotal ?? 0),
+      discount: Number(rawBill.discount ?? 0),
+      discountReason: (rawBill.discount_reason as string | null) ?? null,
+      total: Number(rawBill.total ?? 0),
+      existingItems: ((billItems ?? []) as OrderItemRow[]).map((row) => ({
+        id: row.id,
+        productId: row.product_id,
+        productName: row.product_name,
+        unitPrice: Number(row.unit_price),
+        qty: Number(row.qty),
+        note: row.note ?? null,
+        lineTotal: Number(row.line_total),
+      })),
+    };
+  }
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
 
@@ -321,94 +418,47 @@ export async function getManualOrderWorkspaceData(): Promise<ManualOrderWorkspac
     tables: (tablesRes.data ?? []) as Array<
       Pick<TableRow, "id" | "table_no" | "name" | "is_active">
     >,
+    activeOpenBill,
   };
 }
 
-/**
- * Server Action: Membuat Order Manual oleh Kasir (Dine-in atau Takeaway)
- * sekaligus menerima pembayarannya (Tunai / QRIS) sehingga langsung berstatus PAID
- * dan masuk ke Layar Dapur (/dapur).
- */
-export async function createManualCashierOrderAction(rawInput: {
-  orderType: OrderType;
-  tableId?: string | null;
-  items: Array<{
-    productId: string;
-    qty: number;
-    note?: string | null;
-    addonOptionIds?: string[];
-  }>;
-  discountType?: "none" | "amount" | "percent";
-  discountValue?: number;
-  discountReason?: string;
-  paymentMethod: PaymentMethod;
-  amountReceived: number;
-  idempotencyKey: string;
-}): Promise<ActionResult & { orderId?: string; orderNo?: string; changeAmount?: number }> {
-  const parsed = createManualOrderSchema.safeParse(rawInput);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      message:
-        parsed.error.issues[0]?.message ?? "Data order manual tidak valid.",
-    };
-  }
+interface PreparedManualOrderDraft {
+  resolvedTableId: string | null;
+  verifiedItems: ServerNormalizedOrderItem[];
+  totals: ReturnType<typeof calculateOrderTotals>;
+  discountReasonClean: string | null;
+}
 
+async function prepareManualOrderDraft(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  staffRole: UserRole;
+  tableId?: string | null;
+  items: z.infer<typeof manualOrderItemInputSchema>[];
+  discountType: "none" | "amount" | "percent";
+  discountValue: number;
+  discountReason: string;
+}): Promise<
+  { ok: true; draft: PreparedManualOrderDraft } | { ok: false; message: string }
+> {
   const {
-    orderType,
+    admin,
+    outletId,
+    staffRole,
     tableId,
     items,
     discountType,
     discountValue,
     discountReason,
-    paymentMethod,
-    amountReceived,
-    idempotencyKey,
-  } = parsed.data;
+  } = params;
 
-  const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
-  const hdrs = await headers();
-  const forwardedFor = hdrs.get("x-forwarded-for");
-  const ip =
-    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
-    hdrs.get("x-real-ip") ??
-    "127.0.0.1";
-  const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
-
-  const admin = createSupabaseAdminClient();
-  await admin.rpc("set_audit_context", {
-    p_user_id: staff.userId,
-    p_role: staff.role,
-    p_device: device,
-    p_ip: ip,
-    p_reason: "Pembuatan order manual langsung di kasir",
-  });
-
-  // 1. Cek idempotency key agar klik ganda tidak membuat 2 order
-  const { data: existingOrder } = await admin
-    .from("orders")
-    .select("id, order_no")
-    .eq("idempotency_key", idempotencyKey)
-    .maybeSingle();
-
-  if (existingOrder) {
-    return {
-      ok: true,
-      orderId: String(existingOrder.id),
-      orderNo: String(existingOrder.order_no),
-      changeAmount: 0,
-      message: `Order #${existingOrder.order_no} sudah berhasil dibuat.`,
-    };
-  }
-
-  // 2. Validasi meja jika dine_in
   let resolvedTableId: string | null = null;
-  if (orderType === "dine_in") {
+  if (tableId) {
     const { data: tbl } = await admin
       .from("tables")
       .select("id, is_active, deleted_at")
-      .eq("id", tableId ?? "")
-      .eq("outlet_id", staff.outletId)
+      .eq("id", tableId)
+      .eq("outlet_id", outletId)
       .maybeSingle();
 
     if (!tbl || !tbl.is_active || tbl.deleted_at !== null) {
@@ -420,23 +470,23 @@ export async function createManualCashierOrderAction(rawInput: {
     resolvedTableId = String(tbl.id);
   }
 
-  // 3. Ambil produk dan katalog add-on dari DB untuk harga snapshot yang sah
   const productIds = Array.from(new Set(items.map((i) => i.productId)));
-  const [{ data: dbProducts }, { data: outletRow }, addonCatalog] = await Promise.all([
-    admin
-      .from("products")
-      .select("id, name, price, is_available, is_active, deleted_at")
-      .eq("outlet_id", staff.outletId)
-      .in("id", productIds),
-    admin
-      .from("outlets")
-      .select(
-        "id, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount"
-      )
-      .eq("id", staff.outletId)
-      .single(),
-    loadOutletAddonCatalog(staff.outletId),
-  ]);
+  const [{ data: dbProducts }, { data: outletRow }, addonCatalog] =
+    await Promise.all([
+      admin
+        .from("products")
+        .select("id, name, price, is_available, is_active, deleted_at")
+        .eq("outlet_id", outletId)
+        .in("id", productIds),
+      admin
+        .from("outlets")
+        .select(
+          "id, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount"
+        )
+        .eq("id", outletId)
+        .single(),
+      loadOutletAddonCatalog(outletId),
+    ]);
 
   const prodMap = new Map<
     string,
@@ -466,10 +516,8 @@ export async function createManualCashierOrderAction(rawInput: {
   }
 
   const verifiedItems = resolvedOrderItems.items;
-
   const subtotal = verifiedItems.reduce((acc, i) => acc + i.lineTotal, 0);
 
-  // 4. Validasi & hitung diskon
   let computedDiscount = 0;
   try {
     computedDiscount = calculateDiscountAmount(
@@ -493,15 +541,15 @@ export async function createManualCashierOrderAction(rawInput: {
   }
 
   const rawOutlet = (outletRow ?? {}) as Record<string, unknown>;
-  if (staff.role === "cashier" && computedDiscount > 0) {
+  if (staffRole === "cashier" && computedDiscount > 0) {
     const maxPct =
       rawOutlet.max_cashier_discount_percent !== null &&
-        rawOutlet.max_cashier_discount_percent !== undefined
+      rawOutlet.max_cashier_discount_percent !== undefined
         ? Number(rawOutlet.max_cashier_discount_percent)
         : null;
     const maxAmt =
       rawOutlet.max_cashier_discount_amount !== null &&
-        rawOutlet.max_cashier_discount_amount !== undefined
+      rawOutlet.max_cashier_discount_amount !== undefined
         ? Number(rawOutlet.max_cashier_discount_amount)
         : null;
 
@@ -522,7 +570,6 @@ export async function createManualCashierOrderAction(rawInput: {
     }
   }
 
-  // 5. Hitung total & pajak menggunakan satu-satunya helper src/lib/money.ts
   const taxConfig: TaxAndServiceConfig = {
     taxEnabled: Boolean(rawOutlet.tax_enabled),
     taxPercent:
@@ -532,7 +579,7 @@ export async function createManualCashierOrderAction(rawInput: {
     serviceEnabled: Boolean(rawOutlet.service_enabled),
     servicePercent:
       rawOutlet.service_percent !== null &&
-        rawOutlet.service_percent !== undefined
+      rawOutlet.service_percent !== undefined
         ? Number(rawOutlet.service_percent)
         : null,
     priceIncludesTax: Boolean(rawOutlet.price_includes_tax),
@@ -550,24 +597,59 @@ export async function createManualCashierOrderAction(rawInput: {
     config: taxConfig,
   });
 
-  const effectiveReceived =
-    paymentMethod === "qris" ? totals.total : amountReceived;
-  let changeAmount = 0;
-  try {
-    changeAmount = calculateCashChange(totals.total, effectiveReceived);
-  } catch (err) {
-    return {
-      ok: false,
-      message:
-        err instanceof Error
-          ? err.message
-          : "Nominal uang diterima kurang dari total tagihan.",
-    };
-  }
+  return {
+    ok: true,
+    draft: {
+      resolvedTableId,
+      verifiedItems,
+      totals,
+      discountReasonClean: totals.discount > 0 ? discountReason.trim() : null,
+    },
+  };
+}
 
-  // 6. Buat baris order (status awal 'pending' agar trigger order_items mengizinkan insert item,
-  //    lalu langsung dikunci menjadi 'paid' dalam alur yang sama)
-  let createdOrder: { id: string; order_no: string; version: number } | null = null;
+function formatOpenBillMigrationHint(rawMessage?: string | null): string {
+  const msg = rawMessage ?? "Unknown error";
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes("is_open_bill") ||
+    lower.includes("customer_name") ||
+    lower.includes("open_bill_kitchen_status") ||
+    lower.includes("orders_dine_in_requires_table") ||
+    lower.includes("kitchen_batch")
+  ) {
+    return `${msg} — Pastikan migrasi supabase/migrations/20261202000018_open_bill_and_customer_name.sql sudah dijalankan pada database.`;
+  }
+  return msg;
+}
+
+async function createBaseManualOrderRecord(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  orderType: OrderType;
+  customerName: string;
+  resolvedTableId: string | null;
+  draft: PreparedManualOrderDraft;
+  idempotencyKey: string;
+  isOpenBill: boolean;
+}): Promise<
+  | { ok: true; orderId: string; orderNo: string }
+  | { ok: false; message: string }
+> {
+  const {
+    admin,
+    outletId,
+    orderType,
+    customerName,
+    resolvedTableId,
+    draft,
+    idempotencyKey,
+    isOpenBill,
+  } = params;
+  const { totals, discountReasonClean, verifiedItems } = draft;
+
+  let createdOrder: { id: string; order_no: string; version: number } | null =
+    null;
   let createErr: { message: string; code?: string } | null = null;
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -576,15 +658,20 @@ export async function createManualCashierOrderAction(rawInput: {
     const insertRes = await admin
       .from("orders")
       .insert({
-        outlet_id: staff.outletId,
+        outlet_id: outletId,
         order_no: orderNo,
         source: "cashier",
         order_type: orderType,
         table_id: resolvedTableId,
+        customer_name: customerName,
+        is_open_bill: isOpenBill,
+        open_bill_kitchen_status: isOpenBill ? "new" : null,
+        current_kitchen_batch: 1,
+        expires_at: null,
         status: "pending",
         subtotal: totals.subtotal,
         discount: totals.discount,
-        discount_reason: totals.discount > 0 ? discountReason.trim() : null,
+        discount_reason: discountReasonClean,
         service_rate: totals.serviceRate,
         service_amount: totals.serviceAmount,
         tax_rate: totals.taxRate,
@@ -611,27 +698,161 @@ export async function createManualCashierOrderAction(rawInput: {
   if (createErr || !createdOrder) {
     return {
       ok: false,
-      message: `Gagal membuat order manual: ${createErr?.message ?? "Unknown error"}`,
+      message: `Gagal membuat order: ${formatOpenBillMigrationHint(createErr?.message)}`,
     };
   }
 
   const orderId = String(createdOrder.id);
   const orderNo = String(createdOrder.order_no);
 
-  // 7. Simpan snapshot order_items + add-on
   const { error: itemsErr } = await insertOrderItemsWithAddonFallback(
     orderId,
-    verifiedItems
+    verifiedItems,
+    { kitchenBatch: 1 }
   );
 
   if (itemsErr) {
     return {
       ok: false,
-      message: `Gagal menyimpan item order manual: ${itemsErr.message}`,
+      message: `Gagal menyimpan item order: ${formatOpenBillMigrationHint(itemsErr.message)}`,
     };
   }
 
-  // 8. Ubah status menjadi PAID dan catat pembayaran sah
+  return { ok: true, orderId, orderNo };
+}
+
+/**
+ * Server Action: Membuat Order Manual oleh Kasir (Makan di Tempat a.n. Pelanggan atau Takeaway)
+ * sekaligus menerima pembayarannya (Tunai / QRIS) sehingga langsung berstatus PAID
+ * dan masuk ke Layar Dapur (/dapur).
+ */
+export async function createManualCashierOrderAction(rawInput: {
+  orderType: OrderType;
+  customerName: string;
+  tableId?: string | null;
+  items: Array<{
+    productId: string;
+    qty: number;
+    note?: string | null;
+    addonOptionIds?: string[];
+  }>;
+  discountType?: "none" | "amount" | "percent";
+  discountValue?: number;
+  discountReason?: string;
+  paymentMethod: PaymentMethod;
+  amountReceived: number;
+  idempotencyKey: string;
+}): Promise<
+  ActionResult & { orderId?: string; orderNo?: string; changeAmount?: number }
+> {
+  const parsed = createManualOrderSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data order manual tidak valid.",
+    };
+  }
+
+  const {
+    orderType,
+    customerName,
+    tableId,
+    items,
+    discountType,
+    discountValue,
+    discountReason,
+    paymentMethod,
+    amountReceived,
+    idempotencyKey,
+  } = parsed.data;
+
+  const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
+
+  const admin = createSupabaseAdminClient();
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Pembuatan order manual di kasir (a.n. ${customerName})`,
+  });
+
+  // 1. Cek idempotency key agar klik ganda tidak membuat 2 order
+  const { data: existingOrder } = await admin
+    .from("orders")
+    .select("id, order_no")
+    .eq("idempotency_key", idempotencyKey)
+    .maybeSingle();
+
+  if (existingOrder) {
+    return {
+      ok: true,
+      orderId: String(existingOrder.id),
+      orderNo: String(existingOrder.order_no),
+      changeAmount: 0,
+      message: `Order #${existingOrder.order_no} sudah berhasil dibuat.`,
+    };
+  }
+
+  // 2. Siapkan & validasi item, diskon, serta pajak
+  const draftRes = await prepareManualOrderDraft({
+    admin,
+    outletId: staff.outletId,
+    staffRole: staff.role,
+    tableId,
+    items,
+    discountType,
+    discountValue,
+    discountReason,
+  });
+
+  if (!draftRes.ok) {
+    return { ok: false, message: draftRes.message };
+  }
+
+  const { totals } = draftRes.draft;
+  const effectiveReceived =
+    paymentMethod === "qris" ? totals.total : amountReceived;
+  let changeAmount = 0;
+  try {
+    changeAmount = calculateCashChange(totals.total, effectiveReceived);
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? err.message
+          : "Nominal uang diterima kurang dari total tagihan.",
+    };
+  }
+
+  // 3. Buat order & simpan items
+  const createdRes = await createBaseManualOrderRecord({
+    admin,
+    outletId: staff.outletId,
+    orderType,
+    customerName,
+    resolvedTableId: draftRes.draft.resolvedTableId,
+    draft: draftRes.draft,
+    idempotencyKey,
+    isOpenBill: false,
+  });
+
+  if (!createdRes.ok) {
+    return { ok: false, message: createdRes.message };
+  }
+
+  const { orderId, orderNo } = createdRes;
+
+  // 4. Ubah status menjadi PAID dan catat pembayaran sah
   const paidAtIso = new Date().toISOString();
   const { error: paidErr } = await admin
     .from("orders")
@@ -692,7 +913,7 @@ export async function createManualCashierOrderAction(rawInput: {
         amount_received: effectiveReceived,
         verified_by: staff.fullName,
       },
-      reason: `Order manual kasir #${orderNo} dibayar via QRIS (${formatRupiah(totals.total)})`,
+      reason: `Order manual kasir #${orderNo} (a.n. ${customerName}) dibayar via QRIS (${formatRupiah(totals.total)})`,
       prev_hash: "",
       hash: "",
     });
@@ -733,8 +954,418 @@ export async function createManualCashierOrderAction(rawInput: {
     changeAmount,
     message:
       paymentMethod === "qris"
-        ? `Order Manual #${orderNo} (${formatRupiah(totals.total)} via QRIS) berhasil dibuat dan langsung masuk ke Layar Dapur!`
-        : `Order Manual #${orderNo} (${formatRupiah(totals.total)} Tunai, Kembalian: ${formatRupiah(changeAmount)}) berhasil dibuat dan masuk ke Layar Dapur!`,
+        ? `Order Manual #${orderNo} (a.n. ${customerName} • ${formatRupiah(totals.total)} via QRIS) berhasil dibuat dan langsung masuk ke Layar Dapur!`
+        : `Order Manual #${orderNo} (a.n. ${customerName} • ${formatRupiah(totals.total)} Tunai, Kembalian: ${formatRupiah(changeAmount)}) berhasil dibuat dan masuk ke Layar Dapur!`,
+  };
+}
+
+/**
+ * Server Action: Membuat Open Bill di Kasir (status PENDING / Menunggu Pembayaran,
+ * tanpa batas waktu kedaluwarsa 15 menit, memakai Atas Nama pelanggan, dan langsung
+ * mengirim tiket pesanan ke Layar Dapur agar bisa dimasak sambil tamu masih di kafe).
+ */
+export async function createOpenBillOrderAction(rawInput: {
+  orderType: OrderType;
+  customerName: string;
+  tableId?: string | null;
+  items: Array<{
+    productId: string;
+    qty: number;
+    note?: string | null;
+    addonOptionIds?: string[];
+  }>;
+  discountType?: "none" | "amount" | "percent";
+  discountValue?: number;
+  discountReason?: string;
+  idempotencyKey: string;
+}): Promise<ActionResult & { orderId?: string; orderNo?: string }> {
+  const parsed = createOpenBillSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data Open Bill tidak valid.",
+    };
+  }
+
+  const {
+    orderType,
+    customerName,
+    tableId,
+    items,
+    discountType,
+    discountValue,
+    discountReason,
+    idempotencyKey,
+  } = parsed.data;
+
+  const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
+
+  const admin = createSupabaseAdminClient();
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Pembuatan Open Bill kasir atas nama ${customerName}`,
+  });
+
+  const { data: existingOrder } = await admin
+    .from("orders")
+    .select("id, order_no")
+    .eq("idempotency_key", idempotencyKey)
+    .maybeSingle();
+
+  if (existingOrder) {
+    return {
+      ok: true,
+      orderId: String(existingOrder.id),
+      orderNo: String(existingOrder.order_no),
+      message: `Open Bill #${existingOrder.order_no} sudah berhasil dibuat.`,
+    };
+  }
+
+  const draftRes = await prepareManualOrderDraft({
+    admin,
+    outletId: staff.outletId,
+    staffRole: staff.role,
+    tableId,
+    items,
+    discountType,
+    discountValue,
+    discountReason,
+  });
+
+  if (!draftRes.ok) {
+    return { ok: false, message: draftRes.message };
+  }
+
+  const createdRes = await createBaseManualOrderRecord({
+    admin,
+    outletId: staff.outletId,
+    orderType,
+    customerName,
+    resolvedTableId: draftRes.draft.resolvedTableId,
+    draft: draftRes.draft,
+    idempotencyKey,
+    isOpenBill: true,
+  });
+
+  if (!createdRes.ok) {
+    return { ok: false, message: createdRes.message };
+  }
+
+  const { orderId, orderNo } = createdRes;
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "order.open_bill_created",
+    entity: "orders",
+    entity_id: orderId,
+    before: null,
+    after: {
+      order_no: orderNo,
+      customer_name: customerName,
+      is_open_bill: true,
+      status: "pending",
+      open_bill_kitchen_status: "new",
+      total: draftRes.draft.totals.total,
+      items_count: draftRes.draft.verifiedItems.length,
+    },
+    reason: `Open Bill #${orderNo} (a.n. ${customerName}) sebesar ${formatRupiah(draftRes.draft.totals.total)} dibuka oleh ${staff.fullName} dan langsung dikirim ke Dapur.`,
+    prev_hash: "",
+    hash: "",
+  });
+
+  await broadcastOutletOrderChange({
+    outletId: staff.outletId,
+    orderId,
+    eventType: "order.open_bill_created",
+    source: "cashier",
+    status: "pending",
+  });
+
+  revalidatePath("/order-manual");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/dashboard/transaksi");
+
+  return {
+    ok: true,
+    orderId,
+    orderNo,
+    message: `Open Bill #${orderNo} (a.n. ${customerName} • ${formatRupiah(draftRes.draft.totals.total)}) berhasil dibuat, masuk antrean Menunggu Pembayaran & langsung dikirim ke Layar Dapur!`,
+  };
+}
+
+/**
+ * Server Action: Menambahkan item baru (+ add-on) ke Open Bill yang masih terbuka (`pending`),
+ * menghitung ulang total dengan snapshot harga existing + item baru, menaikkan batch dapur,
+ * dan langsung memunculkan pesanan tambahan pada Layar Dapur.
+ */
+export async function appendItemsToOpenBillAction(rawInput: {
+  orderId: string;
+  expectedVersion: number;
+  items: Array<{
+    productId: string;
+    qty: number;
+    note?: string | null;
+    addonOptionIds?: string[];
+  }>;
+}): Promise<
+  ActionResult & { orderId?: string; orderNo?: string; newTotal?: number }
+> {
+  const parsed = appendOpenBillSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data tambahan Open Bill tidak valid.",
+    };
+  }
+
+  const { orderId, expectedVersion, items } = parsed.data;
+  const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
+
+  const admin = createSupabaseAdminClient();
+  const { data: orderRow, error: ordErr } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (ordErr || !orderRow) {
+    return { ok: false, message: "Open Bill tidak ditemukan." };
+  }
+
+  if (orderRow.status !== "pending") {
+    return {
+      ok: false,
+      message: `Open Bill tidak dapat ditambah pesanan karena statusnya sudah ${String(orderRow.status).toUpperCase()}.`,
+    };
+  }
+
+  if (!orderRow.is_open_bill) {
+    return {
+      ok: false,
+      message: "Order ini bukan Open Bill. Gunakan tab Revisi Item pada Layar Kasir.",
+    };
+  }
+
+  if (Number(orderRow.version) !== expectedVersion) {
+    return {
+      ok: false,
+      message:
+        "Open Bill ini baru saja diubah atau dibayar oleh perangkat lain. Silakan muat ulang.",
+    };
+  }
+
+  const customerLabel = String(orderRow.customer_name ?? "").trim() || "Pelanggan";
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Tambah pesanan ke Open Bill #${orderRow.order_no} (a.n. ${customerLabel})`,
+  });
+
+  const productIds = Array.from(new Set(items.map((i) => i.productId)));
+  const [{ data: dbProducts }, addonCatalog, { data: existingItemRows }] =
+    await Promise.all([
+      admin
+        .from("products")
+        .select("id, name, price, is_available, is_active, deleted_at")
+        .eq("outlet_id", staff.outletId)
+        .in("id", productIds),
+      loadOutletAddonCatalog(staff.outletId),
+      admin
+        .from("order_items")
+        .select("unit_price, qty, product_name, line_total")
+        .eq("order_id", orderId),
+    ]);
+
+  const prodMap = new Map<
+    string,
+    { name: string; price: number; isAvailable: boolean }
+  >();
+  for (const p of dbProducts ?? []) {
+    if (p.is_active && p.deleted_at === null) {
+      prodMap.set(String(p.id), {
+        name: String(p.name),
+        price: Number(p.price),
+        isAvailable: Boolean(p.is_available),
+      });
+    }
+  }
+
+  const resolvedNewItems = resolveServerOrderItemsWithAddons({
+    items,
+    productMap: prodMap,
+    addonsByProduct: addonCatalog.addonsByProduct,
+  });
+
+  if (!resolvedNewItems.ok) {
+    return { ok: false, message: resolvedNewItems.message };
+  }
+
+  const nextBatch = Number(orderRow.current_kitchen_batch ?? 1) + 1;
+
+  const existingItemsForTotals = (
+    (existingItemRows ?? []) as Array<{ unit_price: number; qty: number }>
+  ).map((row) => ({
+    unitPrice: Number(row.unit_price),
+    qty: Number(row.qty),
+  }));
+
+  const combinedItemsForTotals = [
+    ...existingItemsForTotals,
+    ...resolvedNewItems.items.map((i) => ({
+      unitPrice: i.unitPrice,
+      qty: i.qty,
+    })),
+  ];
+
+  const newSubtotal = combinedItemsForTotals.reduce(
+    (sum, item) => sum + item.unitPrice * item.qty,
+    0
+  );
+  const existingDiscount = Math.min(
+    Number(orderRow.discount ?? 0),
+    newSubtotal
+  );
+
+  const orderTaxConfig: TaxAndServiceConfig = {
+    taxEnabled: orderRow.tax_rate !== null && Number(orderRow.tax_rate) > 0,
+    taxPercent:
+      orderRow.tax_rate !== null ? Number(orderRow.tax_rate) : null,
+    serviceEnabled:
+      orderRow.service_rate !== null && Number(orderRow.service_rate) > 0,
+    servicePercent:
+      orderRow.service_rate !== null ? Number(orderRow.service_rate) : null,
+    priceIncludesTax: Boolean(orderRow.price_includes_tax),
+  };
+
+  const totals = calculateOrderTotals({
+    items: combinedItemsForTotals,
+    discount:
+      existingDiscount > 0
+        ? { type: "amount", value: existingDiscount }
+        : { type: "none" },
+    config: orderTaxConfig,
+  });
+
+  const { data: updatedOrder, error: updErr } = await admin
+    .from("orders")
+    .update({
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      discount_reason:
+        totals.discount > 0 ? orderRow.discount_reason : null,
+      service_amount: totals.serviceAmount,
+      tax_amount: totals.taxAmount,
+      total: totals.total,
+      current_kitchen_batch: nextBatch,
+      open_bill_kitchen_status: "new",
+      cooking_started_at: null,
+      ready_at: null,
+      served_at: null,
+    })
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", "pending")
+    .eq("version", expectedVersion)
+    .select("id, order_no, total")
+    .maybeSingle();
+
+  if (updErr || !updatedOrder) {
+    return {
+      ok: false,
+      message: updErr
+        ? `Gagal memperbarui Open Bill: ${formatOpenBillMigrationHint(updErr.message)}`
+        : "Open Bill baru saja berubah di perangkat lain. Silakan muat ulang.",
+    };
+  }
+
+  const { error: insErr } = await insertOrderItemsWithAddonFallback(
+    orderId,
+    resolvedNewItems.items,
+    { kitchenBatch: nextBatch }
+  );
+
+  if (insErr) {
+    return {
+      ok: false,
+      message: `Tagihan diperbarui, namun gagal menyimpan item tambahan: ${insErr.message}`,
+    };
+  }
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "order.open_bill_items_appended",
+    entity: "orders",
+    entity_id: orderId,
+    before: {
+      total: Number(orderRow.total ?? 0),
+      kitchen_batch: Number(orderRow.current_kitchen_batch ?? 1),
+    },
+    after: {
+      added_items: resolvedNewItems.items.map((i) => ({
+        name: i.productName,
+        qty: i.qty,
+        line_total: i.lineTotal,
+      })),
+      kitchen_batch: nextBatch,
+      total: totals.total,
+    },
+    reason: `Menambahkan ${resolvedNewItems.items.length} jenis menu (Batch #${nextBatch}) ke Open Bill #${orderRow.order_no} (a.n. ${customerLabel}). Total baru: ${formatRupiah(totals.total)}.`,
+    prev_hash: "",
+    hash: "",
+  });
+
+  await broadcastOutletOrderChange({
+    outletId: staff.outletId,
+    orderId,
+    eventType: "order.open_bill_appended",
+    source: "cashier",
+    status: "pending",
+  });
+
+  revalidatePath("/order-manual");
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/antar");
+  revalidatePath("/dashboard/transaksi");
+
+  return {
+    ok: true,
+    orderId,
+    orderNo: String(updatedOrder.order_no),
+    newTotal: totals.total,
+    message: `Pesanan tambahan berhasil masuk ke Open Bill #${updatedOrder.order_no} (a.n. ${customerLabel}) dan langsung dikirim ke Layar Dapur! Total tagihan sekarang: ${formatRupiah(totals.total)}.`,
   };
 }
 
@@ -742,6 +1373,88 @@ export async function createManualCashierOrderAction(rawInput: {
  * Mengambil data Riwayat Transaksi & Ringkasan Harian (Penjualan Kotor, Refund, Penjualan Bersih)
  * untuk halaman /dashboard/transaksi dan /dashboard.
  */
+async function fetchOrderRelatedChunks<TRow>(
+  orderIds: readonly string[],
+  fetchChunk: (
+    chunkIds: string[],
+    from: number,
+    to: number
+  ) => PromiseLike<{
+    data: unknown[] | null;
+    error: { message?: string | null; code?: string | null } | null;
+  }>
+): Promise<TRow[]> {
+  if (orderIds.length === 0) return [];
+  const allRows: TRow[] = [];
+  const chunkSize = 150;
+  for (let i = 0; i < orderIds.length; i += chunkSize) {
+    const chunk = orderIds.slice(i, i + chunkSize);
+    const chunkRows = await fetchAllPaginated<TRow>(
+      async (from, to) => {
+        const res = await fetchChunk(chunk, from, to);
+        return {
+          data: (res.data as TRow[] | null) ?? null,
+          error: res.error,
+        };
+      },
+      1000,
+      20
+    );
+    allRows.push(...chunkRows);
+  }
+  return allRows;
+}
+
+async function fetchVoidRecordsSafe(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  selectedOutletId: string;
+  bounds: { startIso: string; endIso: string } | null;
+}): Promise<{ rows: Array<Record<string, unknown>>; tableMissing: boolean }> {
+  const { admin, selectedOutletId, bounds } = params;
+  const rows: Array<Record<string, unknown>> = [];
+  const pageSize = 1000;
+
+  for (let page = 0; page < 10; page += 1) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    let query = admin
+      .from("order_void_records")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (selectedOutletId !== "ALL") {
+      query = query.eq("outlet_id", selectedOutletId);
+    }
+    if (bounds) {
+      query = query
+        .gte("created_at", bounds.startIso)
+        .lte("created_at", bounds.endIso);
+    }
+
+    const res = await query;
+    if (res.error) {
+      const msg = res.error.message.toLowerCase();
+      const tableMissing =
+        msg.includes("order_void_records") ||
+        msg.includes("schema cache") ||
+        msg.includes("relation");
+      if (tableMissing) {
+        return { rows: [], tableMissing: true };
+      }
+      throw new Error(res.error.message);
+    }
+
+    const batch = (res.data ?? []) as Array<Record<string, unknown>>;
+    rows.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
+  }
+
+  return { rows, tableMissing: false };
+}
+
 export async function getTransactionsDashboardData(rawFilters?: {
   period?: "today" | "7d" | "30d" | "all";
   startDate?: string;
@@ -754,6 +1467,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
   const admin = createSupabaseAdminClient();
 
   let outlets: Array<{ id: string; name: string }> = [];
+  const outletNameMap = new Map<string, string>();
   if (staff.role === "owner") {
     const outletsRes = await admin
       .from("outlets")
@@ -764,6 +1478,19 @@ export async function getTransactionsDashboardData(rawFilters?: {
       id: String(o.id),
       name: String(o.name),
     }));
+    for (const o of outlets) {
+      outletNameMap.set(o.id, o.name);
+    }
+  } else {
+    const outletRes = await admin
+      .from("outlets")
+      .select("id, name")
+      .eq("id", staff.outletId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (outletRes.data) {
+      outletNameMap.set(String(outletRes.data.id), String(outletRes.data.name));
+    }
   }
 
   const isHoldingMode = staff.role === "owner" && !staff.selectedOutletId;
@@ -783,7 +1510,6 @@ export async function getTransactionsDashboardData(rawFilters?: {
           : (staff.selectedOutletId ?? "ALL")
       : staff.outletId;
 
-  const outletNameMap = new Map(outlets.map((o) => [o.id, o.name]));
   const scopeLabel =
     selectedOutletId === "ALL"
       ? "Semua Outlet (Konsolidasi)"
@@ -805,70 +1531,78 @@ export async function getTransactionsDashboardData(rawFilters?: {
           ? getWibDayBoundsIso(29)
           : null;
 
-  let ordersQuery = admin
-    .from("orders")
-    .select("*")
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false })
-    .limit(200);
-
-  if (selectedOutletId !== "ALL") {
-    ordersQuery = ordersQuery.eq("outlet_id", selectedOutletId);
-  }
-
-  if (bounds) {
-    ordersQuery = ordersQuery
-      .gte("created_at", bounds.startIso)
-      .lte("created_at", bounds.endIso);
-  }
-
-  let profilesQuery = admin
+  const profilesQuery = admin
     .from("profiles")
-    .select("id, full_name, role")
-    .is("deleted_at", null);
-  if (selectedOutletId !== "ALL") {
-    profilesQuery = profilesQuery.eq("outlet_id", selectedOutletId);
-  }
+    .select("id, full_name, role, outlet_id, is_active, deleted_at");
 
   let tablesQuery = admin.from("tables").select("id, name");
   if (selectedOutletId !== "ALL") {
     tablesQuery = tablesQuery.eq("outlet_id", selectedOutletId);
   }
 
-  let voidRecordsQuery = admin
-    .from("order_void_records")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(500);
-  if (selectedOutletId !== "ALL") {
-    voidRecordsQuery = voidRecordsQuery.eq("outlet_id", selectedOutletId);
-  }
-  if (bounds) {
-    voidRecordsQuery = voidRecordsQuery
-      .gte("created_at", bounds.startIso)
-      .lte("created_at", bounds.endIso);
-  }
+  const [rawOrders, profilesRes, tablesRes, voidResult] = await Promise.all([
+    fetchAllPaginated<Record<string, unknown>>(
+      async (from, to) => {
+        let query = admin
+          .from("orders")
+          .select("*")
+          .is("deleted_at", null)
+          .order("created_at", { ascending: false })
+          .range(from, to);
 
-  const [ordersRes, profilesRes, tablesRes, voidRes] = await Promise.all([
-    ordersQuery,
+        if (selectedOutletId !== "ALL") {
+          query = query.eq("outlet_id", selectedOutletId);
+        }
+
+        if (bounds) {
+          query = query
+            .gte("created_at", bounds.startIso)
+            .lte("created_at", bounds.endIso);
+        }
+
+        const res = await query;
+        return {
+          data: (res.data as Record<string, unknown>[] | null) ?? null,
+          error: res.error,
+        };
+      },
+      1000,
+      20
+    ),
     profilesQuery,
     tablesQuery,
-    voidRecordsQuery,
+    fetchVoidRecordsSafe({
+      admin,
+      selectedOutletId,
+      bounds,
+    }),
   ]);
 
   const profileMap = new Map<string, { fullName: string; role: UserRole }>();
-  const cashiers: Array<{ id: string; fullName: string; role: UserRole }> = [];
-  for (const p of profilesRes.data ?? []) {
+  const profileCandidates: Array<{
+    id: string;
+    fullName: string;
+    role: UserRole;
+    outletId: string | null;
+    isActive: boolean;
+    deletedAt: string | null;
+  }> = [];
+
+  for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
     const role = p.role as UserRole;
-    const entry = {
+    const candidate = {
       id: String(p.id),
       fullName: String(p.full_name),
       role,
+      outletId: p.outlet_id ? String(p.outlet_id) : null,
+      isActive: p.is_active !== false,
+      deletedAt: (p.deleted_at as string | null) ?? null,
     };
-    profileMap.set(entry.id, { fullName: entry.fullName, role: entry.role });
-    if (role === "cashier" || role === "owner") {
-      cashiers.push(entry);
-    }
+    profileMap.set(candidate.id, {
+      fullName: candidate.fullName,
+      role: candidate.role,
+    });
+    profileCandidates.push(candidate);
   }
 
   const tableMap = new Map<string, string>();
@@ -876,41 +1610,47 @@ export async function getTransactionsDashboardData(rawFilters?: {
     tableMap.set(String(t.id), String(t.name));
   }
 
-  const rawOrders = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
   const orderIds = rawOrders.map((o) => String(o.id));
 
-  const [itemsRes, paymentsRes, refundsRes, qrisAuditsRes] =
-    orderIds.length > 0
-      ? await Promise.all([
+  const [itemRows, paymentRows, refundRows, qrisAuditRows] =
+    await Promise.all([
+      fetchOrderRelatedChunks<OrderItemRow>(orderIds, (chunk, from, to) =>
         admin
           .from("order_items")
           .select("*")
-          .in("order_id", orderIds)
-          .order("created_at", { ascending: true }),
-        admin.from("payments").select("*").in("order_id", orderIds),
-        admin.from("refunds").select("*").in("order_id", orderIds),
-        admin
-          .from("audit_logs")
-          .select("entity_id")
-          .eq("entity", "orders")
-          .in("entity_id", orderIds)
-          .eq("action", "payment.qris_verified"),
-      ])
-      : [
-        { data: [] },
-        { data: [] },
-        { data: [] },
-        { data: [] },
-      ];
+          .in("order_id", chunk)
+          .order("created_at", { ascending: true })
+          .range(from, to)
+      ),
+      fetchOrderRelatedChunks<Record<string, unknown>>(
+        orderIds,
+        (chunk, from, to) =>
+          admin.from("payments").select("*").in("order_id", chunk).range(from, to)
+      ),
+      fetchOrderRelatedChunks<Record<string, unknown>>(
+        orderIds,
+        (chunk, from, to) =>
+          admin.from("refunds").select("*").in("order_id", chunk).range(from, to)
+      ),
+      fetchOrderRelatedChunks<{ entity_id: string }>(
+        orderIds,
+        (chunk, from, to) =>
+          admin
+            .from("audit_logs")
+            .select("entity_id")
+            .eq("entity", "orders")
+            .in("entity_id", chunk)
+            .eq("action", "payment.qris_verified")
+            .range(from, to)
+      ),
+    ]);
 
   const qrisOrderIds = new Set<string>(
-    ((qrisAuditsRes.data ?? []) as Array<{ entity_id: string }>).map((a) =>
-      String(a.entity_id)
-    )
+    qrisAuditRows.map((a) => String(a.entity_id))
   );
 
   const itemsByOrder = new Map<string, CashierOrderItemView[]>();
-  for (const row of (itemsRes.data ?? []) as OrderItemRow[]) {
+  for (const row of itemRows) {
     const list = itemsByOrder.get(row.order_id) ?? [];
     list.push({
       id: row.id,
@@ -932,7 +1672,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
       changeAmount: number;
     }
   >();
-  for (const p of (paymentsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const p of paymentRows) {
     const ordId = String(p.order_id);
     const rawMethod = (p.method as PaymentMethod) ?? "cash";
     paymentByOrder.set(ordId, {
@@ -946,7 +1686,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
     string,
     TransactionRowView["refund"]
   >();
-  for (const r of (refundsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const r of refundRows) {
     const ordId = String(r.order_id);
     refundByOrder.set(ordId, {
       id: String(r.id),
@@ -961,6 +1701,8 @@ export async function getTransactionsDashboardData(rawFilters?: {
     const id = String(raw.id);
     const tableId = (raw.table_id as string | null) ?? null;
     const paidBy = (raw.paid_by as string | null) ?? null;
+    const cancelledBy = (raw.cancelled_by as string | null) ?? null;
+    const actorId = paidBy ?? cancelledBy;
     const pay = paymentByOrder.get(id) ?? null;
     const ref = refundByOrder.get(id) ?? null;
 
@@ -972,9 +1714,12 @@ export async function getTransactionsDashboardData(rawFilters?: {
       orderNo: String(raw.order_no),
       source: (raw.source as OrderSource) ?? "customer_qr",
       orderType: (raw.order_type as OrderType) ?? "dine_in",
-      tableName:
-        (tableId ? tableMap.get(tableId) : undefined) ??
-        (raw.order_type === "takeaway" ? "Takeaway / Bungkus" : "-"),
+      tableName: formatOrderDestinationLabel({
+        orderType: (raw.order_type as OrderType) ?? "dine_in",
+        tableName: tableId ? tableMap.get(tableId) : null,
+        customerName: (raw.customer_name as string | null) ?? null,
+        fallbackNoTable: "-",
+      }),
       status: raw.status as OrderStatus,
       version: Number(raw.version ?? 1),
       subtotal: Number(raw.subtotal ?? 0),
@@ -992,9 +1737,9 @@ export async function getTransactionsDashboardData(rawFilters?: {
       taxAmount: Number(raw.tax_amount ?? 0),
       priceIncludesTax: Boolean(raw.price_includes_tax),
       total: Number(raw.total ?? 0),
-      cashierId: paidBy,
-      cashierName: paidBy
-        ? profileMap.get(paidBy)?.fullName ?? "Staf Kasir"
+      cashierId: actorId,
+      cashierName: actorId
+        ? profileMap.get(actorId)?.fullName ?? "Staf Kasir"
         : "-",
       paymentMethod: pay?.method ?? null,
       amountReceived: pay?.amountReceived ?? null,
@@ -1009,67 +1754,21 @@ export async function getTransactionsDashboardData(rawFilters?: {
     };
   });
 
-  // Hitung Ringkasan Keuangan (Kotor, Refund, Bersih) dari transaksi periode ini
-  let paidOrdersCount = 0;
-  let cancelledOrdersCount = 0;
-  let grossSales = 0;
-  let totalDiscount = 0;
-  let totalRefund = 0;
-  let cashGrossSales = 0;
-  let qrisGrossSales = 0;
+  const periodLabel = bounds?.label ?? "Semua Periode";
+  const summary = summarizeTransactionsSummary(allTransactions, periodLabel);
 
-  for (const tx of allTransactions) {
-    if (tx.status === "cancelled") {
-      cancelledOrdersCount += 1;
-    }
-    // Order yang pernah dibayar (memiliki paidAt atau payment) dihitung dalam Penjualan Kotor
-    if (tx.paidAt !== null || tx.paymentMethod !== null) {
-      paidOrdersCount += 1;
-      grossSales += tx.total;
-      totalDiscount += tx.discount;
-      if (tx.paymentMethod === "qris") {
-        qrisGrossSales += tx.total;
-      } else {
-        cashGrossSales += tx.total;
-      }
-    }
-    if (tx.refund) {
-      totalRefund += tx.refund.amount;
-    }
-  }
-
-  const netSales = grossSales - totalRefund;
-
-  // Terapkan filter status & kasir untuk tabel tampilan
-  const filteredTransactions = allTransactions.filter((tx) => {
-    if (
-      rawFilters?.status &&
-      rawFilters.status !== "all" &&
-      tx.status !== rawFilters.status
-    ) {
-      return false;
-    }
-    if (
-      rawFilters?.cashierId &&
-      rawFilters.cashierId !== "all" &&
-      tx.cashierId !== rawFilters.cashierId
-    ) {
-      return false;
-    }
-    return true;
-  });
-
-  // Susun daftar pembatalan pesanan & void item (dengan fallback aman bila migrasi 0014 belum dijalankan)
-  const voidTableMissing = Boolean(
-    voidRes.error &&
-    (voidRes.error.message.toLowerCase().includes("order_void_records") ||
-      voidRes.error.message.toLowerCase().includes("schema cache") ||
-      voidRes.error.message.toLowerCase().includes("relation"))
+  const statusScopedTransactions =
+    rawFilters?.status && rawFilters.status !== "all"
+      ? allTransactions.filter((tx) => tx.status === rawFilters.status)
+      : allTransactions;
+  const filteredTransactions = filterTransactionsByAccount(
+    statusScopedTransactions,
+    rawFilters?.cashierId
   );
-  const voidTableReady = !voidTableMissing;
 
+  const voidTableReady = !voidResult.tableMissing;
   const voidRecords: OrderVoidRecordView[] = voidTableReady
-    ? ((voidRes.data ?? []) as Array<Record<string, unknown>>).map((row) => {
+    ? voidResult.rows.map((row) => {
       const rowOutletId = String(row.outlet_id ?? "");
       const rawScope = String(row.void_scope ?? "full_order");
       return {
@@ -1132,6 +1831,20 @@ export async function getTransactionsDashboardData(rawFilters?: {
         };
       });
 
+  const transactionActorIds = new Set<string>();
+  for (const tx of allTransactions) {
+    if (tx.cashierId) transactionActorIds.add(tx.cashierId);
+  }
+  for (const rec of voidRecords) {
+    if (rec.actorUserId) transactionActorIds.add(rec.actorUserId);
+  }
+
+  const cashiers = buildOutletAccountOptions<UserRole>({
+    profiles: profileCandidates,
+    selectedOutletId,
+    transactionActorIds,
+  });
+
   return {
     staff: {
       userId: staff.userId,
@@ -1147,18 +1860,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
     activeStartDate: customRange?.startDateWib ?? null,
     activeEndDate: customRange?.endDateWib ?? null,
     isCustomRange: Boolean(customRange),
-    summary: {
-      periodLabel: bounds?.label ?? "Semua Periode",
-      totalOrdersCount: allTransactions.length,
-      paidOrdersCount,
-      cancelledOrdersCount,
-      grossSales,
-      totalDiscount,
-      totalRefund,
-      netSales,
-      cashGrossSales,
-      qrisGrossSales,
-    },
+    summary,
     transactions: filteredTransactions,
     voidRecords,
     voidTableReady,

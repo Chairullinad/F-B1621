@@ -9,6 +9,7 @@ export type Json =
 export type UserRole = "owner" | "cashier" | "warehouse" | "kitchen" | "waiter";
 export type OrderSource = "customer_qr" | "cashier";
 export type OrderType = "dine_in" | "takeaway";
+export type OpenBillKitchenStatus = "new" | "cooking" | "ready" | "served";
 export type OrderStatus =
   | "pending"
   | "paid"
@@ -157,6 +158,10 @@ export interface OrderRow {
   source: OrderSource;
   order_type: OrderType;
   table_id: string | null;
+  customer_name?: string | null;
+  is_open_bill?: boolean;
+  open_bill_kitchen_status?: OpenBillKitchenStatus | null;
+  current_kitchen_batch?: number;
   payment_choice: PaymentMethod;
   status: OrderStatus;
   subtotal: number;
@@ -242,6 +247,7 @@ export interface OrderItemRow {
   qty: number;
   note: string | null;
   addons_snapshot?: OrderItemAddonSnapshot[] | null;
+  kitchen_batch?: number;
   line_total: number;
   created_at: string;
   updated_at: string;

@@ -131,8 +131,10 @@ const notificationSettingsSchema = z.object({
 // ============================================================================
 // HELPER AUDIT CONTEXT
 // ============================================================================
-async function applyOwnerAuditContext(reason: string) {
-  const owner = await requireStaffRole(["owner"]);
+async function bindMasterDataAuditContext(
+  staff: Awaited<ReturnType<typeof requireStaffRole>>,
+  reason: string
+) {
   const hdrs = await headers();
   const forwardedFor = hdrs.get("x-forwarded-for");
   const ip =
@@ -143,27 +145,39 @@ async function applyOwnerAuditContext(reason: string) {
 
   const admin = createSupabaseAdminClient();
   await admin.rpc("set_audit_context", {
-    p_user_id: owner.userId,
-    p_role: owner.role,
+    p_user_id: staff.userId,
+    p_role: staff.role,
     p_device: device,
     p_ip: ip,
     p_reason: reason,
   });
 
+  return admin;
+}
+
+async function applyOwnerAuditContext(reason: string) {
+  const owner = await requireStaffRole(["owner"]);
+  const admin = await bindMasterDataAuditContext(owner, reason);
   return { owner, admin };
+}
+
+async function applyMenuKedaiAuditContext(reason: string) {
+  const staff = await requireStaffRole(["owner", "cashier"], "menu_kedai");
+  const admin = await bindMasterDataAuditContext(staff, reason);
+  return { staff, admin };
 }
 
 // ============================================================================
 // 1. MASTER KATEGORI
 // ============================================================================
 export async function listCategoriesForOwner(): Promise<CategoryRow[]> {
-  const owner = await requireStaffRole(["owner"], "menu_kedai");
+  const staff = await requireStaffRole(["owner", "cashier"], "menu_kedai");
   const admin = createSupabaseAdminClient();
 
   const { data, error } = await admin
     .from("categories")
     .select("*")
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .is("deleted_at", null)
     .order("sort_order", { ascending: true })
     .order("name", { ascending: true });
@@ -187,14 +201,14 @@ export async function createCategoryAction(rawInput: {
     };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext(
+  const { staff, admin } = await applyMenuKedaiAuditContext(
     `Tambah kategori: ${parsed.data.name}`
   );
 
   const { data: created, error } = await admin
     .from("categories")
     .insert({
-      outlet_id: owner.outletId,
+      outlet_id: staff.outletId,
       name: parsed.data.name,
       sort_order: parsed.data.sortOrder,
       is_active: true,
@@ -206,7 +220,7 @@ export async function createCategoryAction(rawInput: {
     return { ok: false, message: `Gagal menambah kategori: ${error?.message}` };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/kategori");
   revalidatePath("/dashboard/produk");
   revalidatePath("/dashboard/stok-menu");
@@ -231,7 +245,7 @@ export async function updateCategoryAction(rawInput: {
     };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext(
+  const { staff, admin } = await applyMenuKedaiAuditContext(
     `Perbarui kategori: ${parsed.data.name}`
   );
 
@@ -243,7 +257,7 @@ export async function updateCategoryAction(rawInput: {
       is_active: parsed.data.isActive,
     })
     .eq("id", parsed.data.id)
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .is("deleted_at", null);
 
   if (error) {
@@ -253,7 +267,7 @@ export async function updateCategoryAction(rawInput: {
     };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/kategori");
   revalidatePath("/dashboard/produk");
   return { ok: true, message: "Kategori berhasil diperbarui." };
@@ -268,12 +282,12 @@ export async function deleteCategoryAction(rawInput: {
     return { ok: false, message: "ID kategori tidak valid." };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext("Soft delete kategori");
+  const { staff, admin } = await applyMenuKedaiAuditContext("Soft delete kategori");
 
   const { count: activeProductsCount } = await admin
     .from("products")
     .select("id", { count: "exact", head: true })
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .eq("category_id", parsedId.data)
     .is("deleted_at", null);
 
@@ -291,14 +305,15 @@ export async function deleteCategoryAction(rawInput: {
       deleted_at: new Date().toISOString(),
     })
     .eq("id", parsedId.data)
-    .eq("outlet_id", owner.outletId);
+    .eq("outlet_id", staff.outletId);
 
   if (error) {
     return { ok: false, message: `Gagal menghapus kategori: ${error.message}` };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/kategori");
+  revalidatePath("/dashboard/produk");
   return { ok: true, message: "Kategori berhasil dihapus." };
 }
 
@@ -306,13 +321,13 @@ export async function deleteCategoryAction(rawInput: {
 // 2. MASTER PRODUK
 // ============================================================================
 export async function listProductsForOwner(): Promise<ProductRow[]> {
-  const owner = await requireStaffRole(["owner"], "menu_kedai");
+  const staff = await requireStaffRole(["owner", "cashier"], "menu_kedai");
   const admin = createSupabaseAdminClient();
 
   const { data, error } = await admin
     .from("products")
     .select("*")
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .is("deleted_at", null)
     .order("name", { ascending: true });
 
@@ -339,14 +354,29 @@ export async function createProductAction(rawInput: {
     };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext(
+  const { staff, admin } = await applyMenuKedaiAuditContext(
     `Tambah produk baru: ${parsed.data.name}`
   );
+
+  const { data: catExists } = await admin
+    .from("categories")
+    .select("id")
+    .eq("id", parsed.data.categoryId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!catExists) {
+    return {
+      ok: false,
+      message: "Kategori tidak ditemukan di outlet aktif Anda.",
+    };
+  }
 
   const { data: created, error } = await admin
     .from("products")
     .insert({
-      outlet_id: owner.outletId,
+      outlet_id: staff.outletId,
       category_id: parsed.data.categoryId,
       name: parsed.data.name,
       price: parsed.data.price,
@@ -364,7 +394,7 @@ export async function createProductAction(rawInput: {
     return { ok: false, message: `Gagal menambah produk: ${error?.message}` };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/produk");
   revalidatePath("/dashboard/stok-menu");
   revalidatePath("/order-manual");
@@ -392,9 +422,24 @@ export async function updateProductAction(rawInput: {
     };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext(
+  const { staff, admin } = await applyMenuKedaiAuditContext(
     `Perbarui produk: ${parsed.data.name}`
   );
+
+  const { data: catExists } = await admin
+    .from("categories")
+    .select("id")
+    .eq("id", parsed.data.categoryId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!catExists) {
+    return {
+      ok: false,
+      message: "Kategori tidak ditemukan di outlet aktif Anda.",
+    };
+  }
 
   const { error } = await admin
     .from("products")
@@ -410,7 +455,7 @@ export async function updateProductAction(rawInput: {
       is_active: parsed.data.isActive,
     })
     .eq("id", parsed.data.id)
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .is("deleted_at", null);
 
   if (error) {
@@ -421,11 +466,11 @@ export async function updateProductAction(rawInput: {
   }
 
   await dispatchSensitiveEventAlert({
-    outletId: owner.outletId,
+    outletId: staff.outletId,
     eventType: "price_or_setting_change",
     subject: `Perubahan Produk / Harga: ${parsed.data.name} (${formatRupiah(parsed.data.price)})`,
-    summaryText: `Produk "${parsed.data.name}" diperbarui oleh ${owner.fullName} dengan harga ${formatRupiah(parsed.data.price)}.`,
-    actorName: `${owner.fullName} (${owner.role})`,
+    summaryText: `Produk "${parsed.data.name}" diperbarui oleh ${staff.fullName} dengan harga ${formatRupiah(parsed.data.price)}.`,
+    actorName: `${staff.fullName} (${staff.role})`,
     entityId: parsed.data.id,
     details: {
       product_id: parsed.data.id,
@@ -434,7 +479,7 @@ export async function updateProductAction(rawInput: {
     },
   });
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/produk");
   return { ok: true, message: "Data produk berhasil diperbarui." };
 }
@@ -452,7 +497,7 @@ export async function toggleProductAvailabilityAction(rawInput: {
     return { ok: false, message: "Data produk tidak valid." };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext(
+  const { staff, admin } = await applyMenuKedaiAuditContext(
     parsed.data.isAvailable
       ? "Toggle produk menjadi Tersedia"
       : "Toggle produk menjadi Habis"
@@ -462,7 +507,7 @@ export async function toggleProductAvailabilityAction(rawInput: {
     .from("products")
     .update({ is_available: parsed.data.isAvailable })
     .eq("id", parsed.data.id)
-    .eq("outlet_id", owner.outletId)
+    .eq("outlet_id", staff.outletId)
     .is("deleted_at", null);
 
   if (error) {
@@ -472,7 +517,7 @@ export async function toggleProductAvailabilityAction(rawInput: {
     };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/produk");
   return {
     ok: true,
@@ -490,7 +535,7 @@ export async function deleteProductAction(rawInput: {
     return { ok: false, message: "ID produk tidak valid." };
   }
 
-  const { owner, admin } = await applyOwnerAuditContext("Soft delete produk");
+  const { staff, admin } = await applyMenuKedaiAuditContext("Soft delete produk");
 
   const { error } = await admin
     .from("products")
@@ -500,13 +545,13 @@ export async function deleteProductAction(rawInput: {
       deleted_at: new Date().toISOString(),
     })
     .eq("id", parsedId.data)
-    .eq("outlet_id", owner.outletId);
+    .eq("outlet_id", staff.outletId);
 
   if (error) {
     return { ok: false, message: `Gagal menghapus produk: ${error.message}` };
   }
 
-  revalidateOutletCatalogCache(owner.outletId);
+  revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/produk");
   return { ok: true, message: "Produk berhasil dihapus." };
 }
@@ -515,7 +560,7 @@ export async function deleteProductAction(rawInput: {
 // 3. MASTER MEJA & QR (100 Meja)
 // ============================================================================
 export async function listTablesForOwner(): Promise<TableRow[]> {
-  const owner = await requireStaffRole(["owner"], "menu_kedai");
+  const owner = await requireStaffRole(["owner"], "pengaturan");
   const admin = createSupabaseAdminClient();
 
   const { data, error } = await admin
@@ -541,7 +586,7 @@ export async function getOutletBrandSummaryForOwner(): Promise<{
   logoUrl: string;
   themeColor: string;
 }> {
-  const owner = await requireStaffRole(["owner"], "menu_kedai");
+  const owner = await requireStaffRole(["owner"], "pengaturan");
   const admin = createSupabaseAdminClient();
 
   const { data, error } = await admin

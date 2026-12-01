@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Eye,
   Maximize2,
+  PlusCircle,
   Printer,
   QrCode,
   RefreshCw,
@@ -49,6 +50,7 @@ import {
   type IncomingOrderAlertItem,
 } from "@/lib/cashier-alerts";
 import { formatRupiah } from "@/lib/money";
+import { getOpenBillKitchenStatusLabel } from "@/lib/order-display";
 import { generateQrSvgString } from "@/lib/qrcode";
 import { DEFAULT_FALLBACK_STATIC_QRIS } from "@/lib/qris";
 import {
@@ -195,11 +197,13 @@ function writeAckIdSet(
 
 export function CashierWorkspace({
   initialData: propData,
+  initialOrderId = null,
   isActiveTab = true,
   onSwitchToKasirTab,
   onPendingCountChange,
 }: {
   initialData: CashierWorkspaceData;
+  initialOrderId?: string | null;
   isActiveTab?: boolean;
   onSwitchToKasirTab?: () => void;
   onPendingCountChange?: (count: number) => void;
@@ -220,13 +224,39 @@ export function CashierWorkspace({
     onPendingCountChangeRef.current?.(initialData.pendingOrders.length);
   }, [initialData.pendingOrders.length]);
 
-  const [activeTab, setActiveTab] = useState<"pending" | "history">("pending");
+  const [activeTab, setActiveTab] = useState<"pending" | "history">(() => {
+    if (
+      initialOrderId &&
+      !propData.pendingOrders.some((o) => o.id === initialOrderId) &&
+      propData.recentOrders.some((o) => o.id === initialOrderId)
+    ) {
+      return "history";
+    }
+    return "pending";
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
-    initialData.pendingOrders[0]?.id ??
+    () =>
+      (initialOrderId &&
+      (propData.pendingOrders.some((o) => o.id === initialOrderId) ||
+        propData.recentOrders.some((o) => o.id === initialOrderId))
+        ? initialOrderId
+        : null) ??
+      initialData.pendingOrders[0]?.id ??
       initialData.recentOrders[0]?.id ??
       null
   );
+
+  useEffect(() => {
+    if (!initialOrderId) return;
+    if (initialData.pendingOrders.some((o) => o.id === initialOrderId)) {
+      setActiveTab("pending");
+      setSelectedOrderId(initialOrderId);
+    } else if (initialData.recentOrders.some((o) => o.id === initialOrderId)) {
+      setActiveTab("history");
+      setSelectedOrderId(initialOrderId);
+    }
+  }, [initialOrderId, initialData.pendingOrders, initialData.recentOrders]);
   const [realtimeStatus, setRealtimeStatus] = useState<
     "connecting" | "connected" | "reconnecting"
   >("connecting");
@@ -1261,7 +1291,7 @@ export function CashierWorkspace({
           </div>
           <Input
             type="search"
-            placeholder="Cari no order / meja / nominal..."
+            placeholder="Cari no order / meja / atas nama / nominal..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-56 sm:w-60"
@@ -1314,8 +1344,11 @@ export function CashierWorkspace({
           ) : (
             displayedOrders.map((ord) => {
               const isSelected = selectedOrder?.id === ord.id;
+              const isOpenBill = ord.isOpenBill;
               const isQrisClaimed =
-                ord.status === "pending" && Boolean(ord.customerClaimedPaidAt);
+                !isOpenBill &&
+                ord.status === "pending" &&
+                Boolean(ord.customerClaimedPaidAt);
               const openedByOthers = otherCashiersByOrder[ord.id] ?? [];
 
               return (
@@ -1324,11 +1357,15 @@ export function CashierWorkspace({
                   type="button"
                   onClick={() => selectOrder(ord)}
                   className={`w-full rounded-xl border p-4 text-left transition-all ${
-                    isSelected
-                      ? "border-2 border-zinc-900 bg-zinc-50 shadow-sm dark:border-sky-500 dark:bg-slate-800/80"
-                      : isQrisClaimed
-                        ? "border-2 border-emerald-500 bg-emerald-50/60 hover:bg-emerald-50 dark:border-emerald-600 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/60"
-                        : "border-zinc-200 bg-white hover:border-zinc-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+                    isOpenBill
+                      ? isSelected
+                        ? "border-2 border-emerald-700 bg-emerald-100/90 shadow-sm ring-2 ring-emerald-500/30 dark:border-emerald-400 dark:bg-emerald-950/80"
+                        : "border-2 border-emerald-500 bg-emerald-50/80 hover:bg-emerald-100/70 dark:border-emerald-600 dark:bg-emerald-950/45 dark:hover:bg-emerald-950/65"
+                      : isSelected
+                        ? "border-2 border-zinc-900 bg-zinc-50 shadow-sm dark:border-sky-500 dark:bg-slate-800/80"
+                        : isQrisClaimed
+                          ? "border-2 border-sky-500 bg-sky-50/75 hover:bg-sky-50 dark:border-sky-500 dark:bg-sky-950/45 dark:hover:bg-sky-950/65"
+                          : "border-zinc-200 bg-white hover:border-zinc-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1337,6 +1374,11 @@ export function CashierWorkspace({
                         <span className="text-base font-bold text-zinc-900 dark:text-slate-100">
                           {ord.tableName}
                         </span>
+                        {isOpenBill && (
+                          <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
+                            OPEN BILL
+                          </Badge>
+                        )}
                         <Badge variant="outline" className="font-mono">
                           #{ord.orderNo}
                         </Badge>
@@ -1347,10 +1389,20 @@ export function CashierWorkspace({
                       <p className="mt-1 text-xs text-zinc-500 dark:text-slate-400">
                         Masuk pukul {formatTimeWIB(ord.createdAt)} •{" "}
                         {ord.items.reduce((acc, i) => acc + i.qty, 0)} item •{" "}
-                        {ord.source === "customer_qr"
-                          ? "Scan QR Meja"
-                          : "Input Kasir"}
+                        {isOpenBill
+                          ? "Open Bill (Kasir)"
+                          : ord.source === "customer_qr"
+                            ? "Scan QR Meja"
+                            : "Input Kasir"}
                       </p>
+                      {isOpenBill && ord.status === "pending" && (
+                        <p className="mt-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                          Kitchen:{" "}
+                          {getOpenBillKitchenStatusLabel(
+                            ord.openBillKitchenStatus
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="text-right">
                       <p className="text-base font-extrabold text-zinc-900 dark:text-slate-100">
@@ -1358,9 +1410,11 @@ export function CashierWorkspace({
                       </p>
                       <span className="text-xs font-medium text-zinc-600 dark:text-slate-400">
                         {ord.status === "pending"
-                          ? ord.paymentChoice === "qris"
-                            ? "Metode: QRIS Meja"
-                            : "Metode: Tunai"
+                          ? isOpenBill
+                            ? "Bayar Nanti (Open Bill)"
+                            : ord.paymentChoice === "qris"
+                              ? "Metode: QRIS Meja"
+                              : "Metode: Tunai"
                           : ord.payment?.method === "qris"
                             ? "Dibayar: QRIS"
                             : "Dibayar: Tunai"}
@@ -1370,8 +1424,8 @@ export function CashierWorkspace({
 
                   {/* Badge Notifikasi Pelanggan Sudah Bayar QRIS */}
                   {isQrisClaimed && (
-                    <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-emerald-400 dark:border-emerald-700 bg-emerald-100 dark:bg-emerald-950/60 px-3 py-1.5 text-xs font-semibold text-emerald-950 dark:text-emerald-200">
-                      <Bell className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                    <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-sky-400 dark:border-sky-700 bg-sky-100 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-sky-950 dark:text-sky-200">
+                      <Bell className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
                       <span>
                         {ord.tableName} • Pelanggan Konfirmasi Sudah Bayar QRIS
                         • Cek Mutasi {formatRupiah(ord.total)}
@@ -1410,6 +1464,11 @@ export function CashierWorkspace({
                       <CardTitle className="text-xl">
                         {selectedOrder.tableName} — #{selectedOrder.orderNo}
                       </CardTitle>
+                      {selectedOrder.isOpenBill && (
+                        <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
+                          OPEN BILL
+                        </Badge>
+                      )}
                       <Badge variant={STATUS_VARIANTS[selectedOrder.status]}>
                         {STATUS_LABELS[selectedOrder.status]}
                       </Badge>
@@ -1417,6 +1476,18 @@ export function CashierWorkspace({
                     <CardDescription className="mt-1">
                       Dibuat: {formatDateTimeWIB(selectedOrder.createdAt)} •
                       Versi Data: v{selectedOrder.version}
+                      {selectedOrder.isOpenBill &&
+                        selectedOrder.status === "pending" && (
+                          <>
+                            {" "}
+                            •{" "}
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              {getOpenBillKitchenStatusLabel(
+                                selectedOrder.openBillKitchenStatus
+                              )}
+                            </span>
+                          </>
+                        )}
                     </CardDescription>
                   </div>
 
@@ -1424,6 +1495,20 @@ export function CashierWorkspace({
                   <div className="flex flex-wrap gap-1.5">
                     {selectedOrder.status === "pending" && (
                       <>
+                        {selectedOrder.isOpenBill && (
+                          <Link
+                            href={`/order-manual?openBillId=${encodeURIComponent(selectedOrder.id)}`}
+                          >
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="bg-emerald-700 text-white hover:bg-emerald-800"
+                            >
+                              <PlusCircle className="mr-1.5 h-3.5 w-3.5" />
+                              Tambah Pesanan
+                            </Button>
+                          </Link>
+                        )}
                         <Button
                           type="button"
                           size="sm"

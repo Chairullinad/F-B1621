@@ -1,0 +1,126 @@
+/**
+ * Helper murni untuk label tujuan order (Meja QR vs Atas Nama order manual/Open Bill),
+ * status dapur Open Bill, pemisahan batch dapur, dan transisi status pembayaran Open Bill.
+ */
+
+export type OpenBillKitchenStatus = "new" | "cooking" | "ready" | "served";
+
+/**
+ * Menghasilkan label tujuan order yang aman dan jelas di semua layar & struk:
+ * - Self-order QR memiliki nama meja dari tabel `tables` (mis. "Meja 6").
+ * - Order manual / Open Bill tanpa meja memakai nama pelanggan ("a.n. Budi" / "Takeaway — a.n. Budi").
+ */
+export function formatOrderDestinationLabel(params: {
+  orderType: string;
+  tableName?: string | null;
+  customerName?: string | null;
+  fallbackNoTable?: string;
+}): string {
+  const cleanTable = params.tableName?.trim();
+  if (cleanTable) {
+    return cleanTable;
+  }
+
+  const cleanCustomer = params.customerName?.trim();
+  if (cleanCustomer) {
+    return params.orderType === "takeaway"
+      ? `Takeaway — a.n. ${cleanCustomer}`
+      : `a.n. ${cleanCustomer}`;
+  }
+
+  if (params.orderType === "takeaway") {
+    return "Takeaway / Bungkus";
+  }
+
+  return params.fallbackNoTable ?? "Tanpa Meja";
+}
+
+/**
+ * Label bahasa Indonesia untuk progres pengerjaan dapur/pelayan pada Open Bill yang belum dibayar.
+ */
+export function getOpenBillKitchenStatusLabel(
+  status: OpenBillKitchenStatus | string | null | undefined
+): string {
+  switch (status) {
+    case "cooking":
+      return "Sedang Dimasak Kitchen";
+    case "ready":
+      return "Siap Diantar Pelayan";
+    case "served":
+      return "Sudah Diantar • Siap Bayar";
+    default:
+      return "Masuk Antrean Kitchen";
+  }
+}
+
+/**
+ * Menentukan status final pada kolom `orders.status` ketika pembayaran dikonfirmasi:
+ * - Order meja biasa (`isOpenBill = false`) -> `paid` (baru masuk Layar Dapur).
+ * - Open Bill (`isOpenBill = true`):
+ *   - Bila dapur & pelayan sudah selesai mengantar (`served`) -> langsung `served` agar tidak dimasak ulang.
+ *   - Bila dapur sudah menandai `ready` -> langsung `ready` agar tetap di Layar Antar tanpa kembali ke Dapur.
+ *   - Bila masih antre/dimasak -> `paid` agar proses masak berlanjut tanpa mengulang dari awal.
+ */
+export function resolveOrderPaymentNextStatus(params: {
+  isOpenBill: boolean;
+  openBillKitchenStatus?: string | null;
+}): "paid" | "ready" | "served" {
+  if (!params.isOpenBill) {
+    return "paid";
+  }
+  if (params.openBillKitchenStatus === "served") {
+    return "served";
+  }
+  if (params.openBillKitchenStatus === "ready") {
+    return "ready";
+  }
+  return "paid";
+}
+
+/**
+ * Memisahkan item tiket dapur antara batch terbaru (perlu dimasak sekarang) dan
+ * batch sebelumnya (sudah dikirim ke dapur lebih dulu pada Open Bill yang ditambah item).
+ */
+export function splitKitchenBatchItems<T extends { kitchenBatch?: number }>(
+  items: readonly T[],
+  currentKitchenBatch = 1
+): {
+  activeItems: T[];
+  previousItems: T[];
+  hasAdditionalBatch: boolean;
+} {
+  if (currentKitchenBatch <= 1) {
+    return {
+      activeItems: [...items],
+      previousItems: [],
+      hasAdditionalBatch: false,
+    };
+  }
+
+  const activeItems: T[] = [];
+  const previousItems: T[] = [];
+
+  for (const item of items) {
+    const batch = item.kitchenBatch ?? 1;
+    if (batch >= currentKitchenBatch) {
+      activeItems.push(item);
+    } else {
+      previousItems.push(item);
+    }
+  }
+
+  // Fallback aman bila tidak ada item di batch terbaru
+  if (activeItems.length === 0) {
+    return {
+      activeItems: [...items],
+      previousItems: [],
+      hasAdditionalBatch: false,
+    };
+  }
+
+  return {
+    activeItems,
+    previousItems,
+    hasAdditionalBatch: previousItems.length > 0,
+  };
+}
