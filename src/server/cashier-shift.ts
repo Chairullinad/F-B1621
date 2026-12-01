@@ -526,10 +526,11 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       admin
         .from("audit_logs")
         .select("id, after, created_at")
+        .or(`outlet_id.eq.${staff.outletId},outlet_id.is.null`)
         .eq("entity", "cashier_shifts")
         .eq("action", "shift.closed")
         .order("id", { ascending: false })
-        .limit(15),
+        .limit(50),
       computeShiftTransactionMetrics({
         outletId: staff.outletId,
         shiftStartIso: todayStartIso,
@@ -689,6 +690,7 @@ export async function saveShiftClosingReportAction(rawInput: {
   });
 
   const { error: auditErr } = await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
     actor_user_id: staff.userId,
     actor_role: staff.role,
     device,

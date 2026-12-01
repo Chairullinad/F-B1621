@@ -1217,6 +1217,7 @@ export async function receivePurchaseOrderAction(input: {
     .from("suppliers")
     .select("*")
     .eq("id", po.supplier_id)
+    .eq("outlet_id", staff.outletId)
     .single();
 
   const items = (po.items_json ?? []) as PurchaseOrderItemJson[];
@@ -1225,6 +1226,7 @@ export async function receivePurchaseOrderAction(input: {
       .from("ingredients")
       .select("*")
       .eq("id", item.ingredient_id)
+      .eq("outlet_id", staff.outletId)
       .single();
     if (!ing) continue;
 
@@ -1247,7 +1249,8 @@ export async function receivePurchaseOrderAction(input: {
         },
         updated_at: new Date().toISOString(),
       })
-      .eq("id", ing.id);
+      .eq("id", ing.id)
+      .eq("outlet_id", staff.outletId);
 
     await admin.from("stock_movements").insert({
       outlet_id: staff.outletId,
@@ -1544,6 +1547,7 @@ export async function approveStockTransferAction(input: {
     .from("ingredients")
     .select("*")
     .eq("id", trf.ingredient_id)
+    .eq("outlet_id", staff.outletId)
     .single();
 
   if (!ing) {
@@ -1572,7 +1576,8 @@ export async function approveStockTransferAction(input: {
       storage_stock: storage,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", ing.id);
+    .eq("id", ing.id)
+    .eq("outlet_id", staff.outletId);
 
   await admin
     .from("stock_transfers")
@@ -1631,6 +1636,7 @@ export async function receiveStockTransferAction(input: {
     .from("ingredients")
     .select("*")
     .eq("id", trf.ingredient_id)
+    .eq("outlet_id", staff.outletId)
     .single();
 
   if (ing) {
@@ -1650,7 +1656,8 @@ export async function receiveStockTransferAction(input: {
         storage_stock: storage,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", ing.id);
+      .eq("id", ing.id)
+      .eq("outlet_id", staff.outletId);
   }
 
   await admin

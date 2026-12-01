@@ -1,5 +1,9 @@
 "use server";
 
+import {
+  filterVisibleOutletsForStaff,
+  resolveScopedSingleOutletId,
+} from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { requireStaffRole } from "@/server/auth";
 
@@ -20,30 +24,47 @@ export interface MenuStockPageData {
   availableOutlets: Array<{ id: string; name: string }>;
   activeOutletId: string;
   activeOutletName: string;
+  canSwitchOutlet: boolean;
 }
 
 export async function getMenuStockPageData(params?: {
   outletId?: string;
 }): Promise<MenuStockPageData> {
-  const staff = await requireStaffRole(["owner", "cashier", "warehouse", "kitchen", "waiter"]);
+  const staff = await requireStaffRole(
+    ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+    "dashboard"
+  );
   const admin = createSupabaseAdminClient();
+  const isOwner = staff.role === "owner";
 
-  // 1. Ambil daftar semua outlet untuk dropdown
-  const { data: rawOutlets } = await admin
+  // 1. Ambil daftar outlet: Owner dapat memilih semua outlet, non-owner hanya outlet tugasnya.
+  const baseOutletsQuery = admin
     .from("outlets")
     .select("id, name")
     .is("deleted_at", null)
     .order("created_at", { ascending: true });
 
-  const availableOutlets = (rawOutlets ?? []).map((o) => ({
+  const { data: rawOutlets } = isOwner
+    ? await baseOutletsQuery
+    : await baseOutletsQuery.eq("id", staff.outletId);
+
+  const mappedOutlets = (rawOutlets ?? []).map((o) => ({
     id: String(o.id),
     name: String(o.name),
   }));
+  const availableOutlets = filterVisibleOutletsForStaff(
+    staff.role,
+    staff.outletId,
+    mappedOutlets
+  );
 
-  const targetOutletId =
-    params?.outletId && availableOutlets.some((o) => o.id === params.outletId)
-      ? params.outletId
-      : staff.outletId;
+  const targetOutletId = resolveScopedSingleOutletId({
+    role: staff.role,
+    assignedOutletId: staff.outletId,
+    selectedOutletId: staff.selectedOutletId,
+    requestedOutletId: params?.outletId,
+    validOutletIds: availableOutlets.map((o) => o.id),
+  });
 
   const activeOutletName =
     availableOutlets.find((o) => o.id === targetOutletId)?.name ?? "1621F&B Pusat";
@@ -170,6 +191,7 @@ export async function getMenuStockPageData(params?: {
     availableOutlets,
     activeOutletId: targetOutletId,
     activeOutletName,
+    canSwitchOutlet: isOwner,
   };
 }
 

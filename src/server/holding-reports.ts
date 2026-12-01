@@ -1093,15 +1093,19 @@ export async function getHoldingSettingsPageData(
 export async function getDailyEmailTemplatePreview(
   requestedDateWib?: string
 ): Promise<DailyHoldingReportPreview> {
-  await requireStaffRole(["owner"], "keuangan");
+  const staff = await requireStaffRole(["owner"], "keuangan");
   const { settings, outlets } = await fetchHoldingSettingsInternal();
+
+  const scopedOutletIds =
+    staff.role !== "owner"
+      ? [staff.outletId]
+      : settings.daily_report_outlet_ids.length > 0
+        ? settings.daily_report_outlet_ids
+        : outlets.map((o) => o.id);
 
   const previewBundle = await buildDailyHoldingZipAndSummary({
     dateWib: requestedDateWib,
-    outletIds:
-      settings.daily_report_outlet_ids.length > 0
-        ? settings.daily_report_outlet_ids
-        : outlets.map((o) => o.id),
+    outletIds: scopedOutletIds,
     sections: settings.daily_report_sections,
   });
 

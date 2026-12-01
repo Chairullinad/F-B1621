@@ -34,6 +34,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
   const [showTipsModal, setShowTipsModal] = useState<boolean>(false);
 
   const data = initialData;
+  const isOwner = data.staff.role === "owner";
 
   const handlePeriodChange = (newPeriod: "today" | "month") => {
     setPeriod(newPeriod);
@@ -42,7 +43,11 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
       url.searchParams.set("period", newPeriod);
       url.searchParams.delete("startDate");
       url.searchParams.delete("endDate");
-      if (selectedOutletId) url.searchParams.set("outletId", selectedOutletId);
+      if (isOwner && selectedOutletId) {
+        url.searchParams.set("outletId", selectedOutletId);
+      } else {
+        url.searchParams.delete("outletId");
+      }
       router.push(url.pathname + url.search);
     });
   };
@@ -58,7 +63,11 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
       const url = new URL(window.location.href);
       url.searchParams.set("startDate", startDate);
       url.searchParams.set("endDate", endDate);
-      if (selectedOutletId) url.searchParams.set("outletId", selectedOutletId);
+      if (isOwner && selectedOutletId) {
+        url.searchParams.set("outletId", selectedOutletId);
+      } else {
+        url.searchParams.delete("outletId");
+      }
       router.push(url.pathname + url.search);
     });
   };
@@ -69,7 +78,11 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
       url.searchParams.delete("startDate");
       url.searchParams.delete("endDate");
       url.searchParams.set("period", period);
-      if (selectedOutletId) url.searchParams.set("outletId", selectedOutletId);
+      if (isOwner && selectedOutletId) {
+        url.searchParams.set("outletId", selectedOutletId);
+      } else {
+        url.searchParams.delete("outletId");
+      }
       router.push(url.pathname + url.search);
     });
   };
@@ -78,7 +91,11 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
     startTransition(() => {
       const url = new URL(window.location.href);
       url.searchParams.set("period", period);
-      if (selectedOutletId) url.searchParams.set("outletId", selectedOutletId);
+      if (isOwner && selectedOutletId) {
+        url.searchParams.set("outletId", selectedOutletId);
+      } else {
+        url.searchParams.delete("outletId");
+      }
       router.push(url.pathname + url.search);
     });
   };
@@ -176,17 +193,26 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
               Cabang / Outlet
             </label>
-            <select
-              value={selectedOutletId}
-              onChange={(e) => setSelectedOutletId(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 shadow-2xs focus:border-[#0284C7] focus:ring-2 focus:ring-sky-100 dark:focus:ring-sky-900 focus:outline-hidden cursor-pointer"
-            >
-              {data.availableOutlets.map((out) => (
-                <option key={out.id} value={out.id}>
-                  {out.name}
-                </option>
-              ))}
-            </select>
+            {isOwner ? (
+              <select
+                value={selectedOutletId}
+                onChange={(e) => setSelectedOutletId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 shadow-2xs focus:border-[#0284C7] focus:ring-2 focus:ring-sky-100 dark:focus:ring-sky-900 focus:outline-hidden cursor-pointer"
+              >
+                {data.availableOutlets.map((out) => (
+                  <option key={out.id} value={out.id}>
+                    {out.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                readOnly
+                value={data.staff.outletName}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3.5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-default"
+              />
+            )}
           </div>
 
           <div>

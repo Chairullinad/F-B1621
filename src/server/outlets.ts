@@ -6,6 +6,7 @@ import { cookies, headers } from "next/headers";
 import { z } from "zod";
 import {
   DEFAULT_OUTLET_TABLE_COUNT,
+  filterVisibleOutletsForStaff,
   isSafeActionLinkUrl,
   mapOutletRowToSidebarView,
   mapOutletRowToView,
@@ -220,7 +221,10 @@ export async function listSidebarOutletsAction(): Promise<{
   const outlets = await getCachedSidebarOutlets();
 
   if (staff.role !== "owner") {
-    return { outlets, activeOutletId: staff.outletId };
+    return {
+      outlets: filterVisibleOutletsForStaff(staff.role, staff.outletId, outlets),
+      activeOutletId: staff.outletId,
+    };
   }
 
   const validSelectedId =
@@ -235,7 +239,7 @@ export async function listAllOutletsAction(): Promise<{
   outlets: OutletView[];
   activeOutletId: string | null;
 }> {
-  const staff = await requireStaffRole(["owner", "cashier", "warehouse", "kitchen", "waiter"]);
+  const staff = await requireStaffRole(["owner"]);
   const admin = createSupabaseAdminClient();
 
   const [{ data: rawOutlets }, { data: rawTables }] = await Promise.all([
@@ -723,13 +727,18 @@ export async function updateOutletLandingPageAction(
 }
 
 export async function switchActiveOutletAction(outletId: string): Promise<ActionResult> {
-  await requireStaffRole(["owner", "cashier", "warehouse", "kitchen", "waiter"]);
+  await requireStaffRole(["owner"]);
+  const parsedOutletId = z.string().uuid("ID outlet tidak valid.").safeParse(outletId);
+  if (!parsedOutletId.success) {
+    return { ok: false, message: "ID outlet tidak valid." };
+  }
+
   const admin = createSupabaseAdminClient();
 
   const { data: out } = await admin
     .from("outlets")
     .select("id, name")
-    .eq("id", outletId)
+    .eq("id", parsedOutletId.data)
     .is("deleted_at", null)
     .maybeSingle();
 
@@ -738,7 +747,7 @@ export async function switchActiveOutletAction(outletId: string): Promise<Action
   }
 
   const cookieStore = await cookies();
-  cookieStore.set("fnb1621_active_outlet", outletId, {
+  cookieStore.set("fnb1621_active_outlet", parsedOutletId.data, {
     path: "/",
     httpOnly: true,
     sameSite: "lax",

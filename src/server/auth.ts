@@ -421,13 +421,13 @@ export async function loginStaffAction(
   );
   const targetRoute = getDefaultRouteForUser(role, customPermissions);
 
-  if (role === "owner") {
-    try {
-      const cookieStore = await cookies();
-      cookieStore.delete("fnb1621_active_outlet");
-    } catch {
-      // Abaikan bila cookies tidak tersedia pada context pemanggilan
-    }
+  // Selalu bersihkan cookie pilihan outlet Owner saat login akun baru
+  // agar cookie sisa sesi Owner sebelumnya tidak terbawa saat kasir/staf login.
+  try {
+    const cookieStore = await cookies();
+    cookieStore.delete("fnb1621_active_outlet");
+  } catch {
+    // Abaikan bila cookies tidak tersedia pada context pemanggilan
   }
 
   await recordAuthAuditLog({
@@ -677,13 +677,58 @@ export async function updateStaffMemberAction(rawInput: {
   }
 
   const admin = createSupabaseAdminClient();
+
+  const [{ data: existingProfile }, { data: targetOutlet }] = await Promise.all([
+    admin
+      .from("profiles")
+      .select("id, outlet_id, full_name")
+      .eq("id", profileId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+    admin
+      .from("outlets")
+      .select("id, name")
+      .eq("id", outletId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+  ]);
+
+  if (!existingProfile) {
+    return {
+      ok: false,
+      message: "Akun staf tidak ditemukan.",
+    };
+  }
+
+  if (!targetOutlet) {
+    return {
+      ok: false,
+      message: "Cabang tujuan tidak ditemukan atau sudah nonaktif.",
+    };
+  }
+
+  const branchChanged = String(existingProfile.outlet_id) !== outletId;
+  let beforeOutletName = String(existingProfile.outlet_id);
+  if (branchChanged) {
+    const { data: prevOutlet } = await admin
+      .from("outlets")
+      .select("name")
+      .eq("id", existingProfile.outlet_id)
+      .maybeSingle();
+    if (prevOutlet?.name) {
+      beforeOutletName = String(prevOutlet.name);
+    }
+  }
+
   const { ip, device } = await getRequestAuditMeta();
   await admin.rpc("set_audit_context", {
     p_user_id: owner.userId,
     p_role: owner.role,
     p_device: device,
     p_ip: ip,
-    p_reason: `Pembaruan profil/cabang/hak akses staf ${fullName}`,
+    p_reason: branchChanged
+      ? `Pemindahan cabang staf ${fullName} dari ${beforeOutletName} ke ${targetOutlet.name}`
+      : `Pembaruan profil/cabang/hak akses staf ${fullName}`,
   });
 
   const { error } = await admin
@@ -704,9 +749,12 @@ export async function updateStaffMemberAction(rawInput: {
 
   revalidateTag("staff_profiles");
   revalidatePath("/dashboard/staf");
+  revalidatePath("/", "layout");
   return {
     ok: true,
-    message: `Profil, cabang tugas, dan hak akses ${fullName} berhasil diperbarui.`,
+    message: branchChanged
+      ? `${fullName} berhasil dipindahkan dari ${beforeOutletName} ke ${targetOutlet.name}. Akses & transaksi berikutnya langsung terkunci ke ${targetOutlet.name}.`
+      : `Profil, cabang tugas, dan hak akses ${fullName} berhasil diperbarui.`,
   };
 }
 

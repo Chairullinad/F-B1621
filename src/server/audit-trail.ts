@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { parseWibDateRange } from "@/lib/datetime";
+import { resolveScopedReportOutletScope } from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { UserRole } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
@@ -102,31 +103,32 @@ export async function getAuditTrailDashboardData(rawFilters?: {
 }): Promise<AuditTrailDashboardData> {
   const staff = await requireStaffRole(["owner"], "staf_audit");
   const admin = createSupabaseAdminClient();
+  const isOwner = staff.role === "owner";
 
-  const outletsRes = await admin
+  const outletsBaseQuery = admin
     .from("outlets")
     .select("id, name")
     .is("deleted_at", null)
     .order("created_at", { ascending: true });
 
-  const outlets = (outletsRes.data ?? []).map((o) => ({
+  const outletsRes = isOwner
+    ? await outletsBaseQuery
+    : await outletsBaseQuery.eq("id", staff.outletId);
+
+  const rawOutlets = (outletsRes.data ?? []).map((o) => ({
     id: String(o.id),
     name: String(o.name),
   }));
-  const outletNameMap = new Map(outlets.map((o) => [o.id, o.name]));
+  const outletNameMap = new Map(rawOutlets.map((o) => [o.id, o.name]));
 
-  const isHoldingMode = !staff.selectedOutletId;
-  const requestedOutlet = rawFilters?.outletId?.trim();
-  const isValidOutletParam = Boolean(
-    requestedOutlet && outlets.some((o) => o.id === requestedOutlet)
-  );
-
-  const selectedOutletId =
-    requestedOutlet === "ALL"
-      ? "ALL"
-      : isValidOutletParam
-        ? (requestedOutlet as string)
-        : (staff.selectedOutletId ?? "ALL");
+  const { isHoldingMode, selectedOutletId, outlets } =
+    resolveScopedReportOutletScope({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId,
+      requestedOutletId: rawFilters?.outletId,
+      outlets: rawOutlets,
+    });
 
   const scopeLabel =
     selectedOutletId === "ALL"
@@ -156,9 +158,9 @@ export async function getAuditTrailDashboardData(rawFilters?: {
     .limit(400);
 
   if (selectedOutletId !== "ALL") {
-    logsQuery = logsQuery.or(
-      `outlet_id.eq.${selectedOutletId},outlet_id.is.null`
-    );
+    logsQuery = isOwner
+      ? logsQuery.or(`outlet_id.eq.${selectedOutletId},outlet_id.is.null`)
+      : logsQuery.eq("outlet_id", selectedOutletId);
   }
 
   if (startIso) {

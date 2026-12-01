@@ -1945,13 +1945,20 @@ export async function getOrderReceiptDetail(
 
   const admin = createSupabaseAdminClient();
   const orderId = parsedId.data;
+  const mustScopeByOutlet =
+    staff.role !== "owner" || Boolean(staff.selectedOutletId);
 
-  const { data: orderRow } = await admin
+  let orderQuery = admin
     .from("orders")
     .select("*")
     .eq("id", orderId)
-    .is("deleted_at", null)
-    .maybeSingle();
+    .is("deleted_at", null);
+
+  if (mustScopeByOutlet) {
+    orderQuery = orderQuery.eq("outlet_id", staff.outletId);
+  }
+
+  const { data: orderRow } = await orderQuery.maybeSingle();
 
   if (!orderRow) {
     return null;
@@ -1974,6 +1981,7 @@ export async function getOrderReceiptDetail(
           .from("tables")
           .select("name")
           .eq("id", orderRow.table_id)
+          .eq("outlet_id", orderOutletId)
           .maybeSingle()
       : Promise.resolve({ data: null }),
     admin
@@ -2118,11 +2126,17 @@ export async function recordReceiptReprintAction(rawInput: {
     "Cetak ulang struk pembayaran"
   );
 
-  const { data: orderRow } = await admin
+  let reprintOrderQuery = admin
     .from("orders")
     .select("id, outlet_id, order_no, total")
     .eq("id", parsedId.data)
-    .maybeSingle();
+    .is("deleted_at", null);
+
+  if (staff.role !== "owner" || Boolean(staff.selectedOutletId)) {
+    reprintOrderQuery = reprintOrderQuery.eq("outlet_id", staff.outletId);
+  }
+
+  const { data: orderRow } = await reprintOrderQuery.maybeSingle();
 
   if (!orderRow) {
     return { ok: false, message: "Order tidak ditemukan." };
