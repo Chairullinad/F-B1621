@@ -1,6 +1,10 @@
 import { formatDateTimeWIB } from "./datetime.ts";
 import { formatRupiah } from "./money.ts";
 import type { ShiftCashAdjustmentItem } from "./shift-closing.ts";
+import type {
+  PrinterPrintTemplate,
+  PrinterStationRole,
+} from "./types/database.ts";
 import type { OrderReceiptDetail } from "../server/cashier.ts";
 
 export type ReceiptPaperSize = "58mm" | "80mm";
@@ -211,6 +215,21 @@ class EscPosBufferBuilder {
 export interface BuildEscPosReceiptOptions {
   paperSize: ReceiptPaperSize;
   mode: ReceiptPrintMode;
+  stationName?: string;
+  stationRole?: PrinterStationRole;
+  printTemplate?: PrinterPrintTemplate;
+}
+
+function resolveKitchenHeaderLabel(options: BuildEscPosReceiptOptions): string {
+  const custom = options.stationName
+    ? sanitizeEscPosText(options.stationName).toUpperCase()
+    : "";
+  if (options.stationRole === "checker") {
+    return custom ? `*** CHECKER: ${custom} ***` : "*** TIKET CHECKER MEJA ***";
+  }
+  return custom && custom !== "DAPUR"
+    ? `*** DAPUR: ${custom} ***`
+    : "*** TIKET ANTREAN KITCHEN ***";
 }
 
 /**
@@ -226,10 +245,11 @@ export function buildOrderReceiptTextLines(
   const tableOrType =
     receipt.orderType === "takeaway" ? "Takeaway / Bungkus" : receipt.tableName;
   const paymentLabel = receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI";
+  const isCompact = options.printTemplate === "compact";
 
   if (options.mode === "both" || options.mode === "customer") {
     lines.push(...centerText(receipt.outletName.toUpperCase(), width));
-    if (receipt.outletAddress) {
+    if (!isCompact && receipt.outletAddress) {
       lines.push(...centerText(receipt.outletAddress, width));
     }
     lines.push(formatDivider("-", width));
@@ -318,7 +338,7 @@ export function buildOrderReceiptTextLines(
       lines.push(...wrapEscPosText(`Alasan: ${receipt.refund.reason}`, width));
     }
 
-    if (receipt.wifiName || receipt.wifiPassword) {
+    if (!isCompact && (receipt.wifiName || receipt.wifiPassword)) {
       lines.push(formatDivider("-", width));
       lines.push(...centerText("WIFI PELANGGAN", width));
       if (receipt.wifiName) {
@@ -331,13 +351,15 @@ export function buildOrderReceiptTextLines(
       }
     }
 
-    lines.push(formatDivider("-", width));
-    lines.push(
-      ...centerText(
-        receipt.receiptFooter ?? "Terima kasih atas kunjungan Anda di 1621 Group!",
-        width
-      )
-    );
+    if (!isCompact) {
+      lines.push(formatDivider("-", width));
+      lines.push(
+        ...centerText(
+          receipt.receiptFooter ?? "Terima kasih atas kunjungan Anda di 1621 Group!",
+          width
+        )
+      );
+    }
   }
 
   if (options.mode === "both") {
@@ -348,8 +370,10 @@ export function buildOrderReceiptTextLines(
 
   if (options.mode === "both" || options.mode === "kitchen") {
     const totalQty = receipt.items.reduce((acc, item) => acc + item.qty, 0);
-    lines.push(...centerText("*** TIKET ANTREAN KITCHEN ***", width));
-    lines.push(...centerText(receipt.outletName.toUpperCase(), width));
+    lines.push(...centerText(resolveKitchenHeaderLabel(options), width));
+    if (!isCompact) {
+      lines.push(...centerText(receipt.outletName.toUpperCase(), width));
+    }
     lines.push(
       ...centerText(
         receipt.orderType === "takeaway"
@@ -374,10 +398,17 @@ export function buildOrderReceiptTextLines(
       }
     }
 
-    lines.push(formatDivider("=", width));
-    lines.push(
-      ...centerText("CEK KESESUAIAN PESANAN SEBELUM DIANTAR", width)
-    );
+    if (!isCompact) {
+      lines.push(formatDivider("=", width));
+      lines.push(
+        ...centerText(
+          options.stationRole === "checker"
+            ? "VERIFIKASI ITEM MEJA SEBELUM ANTAR"
+            : "CEK KESESUAIAN PESANAN SEBELUM DIANTAR",
+          width
+        )
+      );
+    }
   }
 
   return lines;
@@ -396,6 +427,7 @@ export function buildOrderReceiptEscPosBytes(
   const tableOrType =
     receipt.orderType === "takeaway" ? "Takeaway / Bungkus" : receipt.tableName;
   const paymentLabel = receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI";
+  const isCompact = options.printTemplate === "compact";
 
   builder.appendBytes(CMD_INIT).appendBytes(CMD_SIZE_NORMAL);
 
@@ -409,7 +441,7 @@ export function buildOrderReceiptEscPosBytes(
     }
     builder.appendBytes(CMD_SIZE_NORMAL).appendBytes(CMD_BOLD_OFF);
 
-    if (receipt.outletAddress) {
+    if (!isCompact && receipt.outletAddress) {
       builder.appendWrappedLines(receipt.outletAddress, width, {
         align: "center",
       });
@@ -491,7 +523,7 @@ export function buildOrderReceiptEscPosBytes(
       });
     }
 
-    if (receipt.wifiName || receipt.wifiPassword) {
+    if (!isCompact && (receipt.wifiName || receipt.wifiPassword)) {
       builder.appendDivider("-", width);
       builder.appendWrappedLines("WIFI PELANGGAN", width, {
         align: "center",
@@ -505,12 +537,14 @@ export function buildOrderReceiptEscPosBytes(
       }
     }
 
-    builder.appendDivider("-", width);
-    builder.appendWrappedLines(
-      receipt.receiptFooter ?? "Terima kasih atas kunjungan Anda di 1621 Group!",
-      width,
-      { align: "center" }
-    );
+    if (!isCompact) {
+      builder.appendDivider("-", width);
+      builder.appendWrappedLines(
+        receipt.receiptFooter ?? "Terima kasih atas kunjungan Anda di 1621 Group!",
+        width,
+        { align: "center" }
+      );
+    }
   }
 
   if (options.mode === "both") {
@@ -525,14 +559,16 @@ export function buildOrderReceiptEscPosBytes(
 
   if (options.mode === "both" || options.mode === "kitchen") {
     const totalQty = receipt.items.reduce((acc, item) => acc + item.qty, 0);
-    builder.appendWrappedLines("*** TIKET ANTREAN KITCHEN ***", width, {
+    builder.appendWrappedLines(resolveKitchenHeaderLabel(options), width, {
       align: "center",
       bold: true,
     });
-    builder.appendWrappedLines(receipt.outletName.toUpperCase(), width, {
-      align: "center",
-      bold: true,
-    });
+    if (!isCompact) {
+      builder.appendWrappedLines(receipt.outletName.toUpperCase(), width, {
+        align: "center",
+        bold: true,
+      });
+    }
 
     builder
       .appendBytes(CMD_ALIGN_CENTER)
@@ -586,12 +622,16 @@ export function buildOrderReceiptEscPosBytes(
       builder.appendBytes(CMD_SIZE_NORMAL).appendBytes(CMD_BOLD_OFF);
     }
 
-    builder.appendDivider("=", width);
-    builder.appendWrappedLines(
-      "CEK KESESUAIAN PESANAN SEBELUM DIANTAR",
-      width,
-      { align: "center", bold: true }
-    );
+    if (!isCompact) {
+      builder.appendDivider("=", width);
+      builder.appendWrappedLines(
+        options.stationRole === "checker"
+          ? "VERIFIKASI ITEM MEJA SEBELUM ANTAR"
+          : "CEK KESESUAIAN PESANAN SEBELUM DIANTAR",
+        width,
+        { align: "center", bold: true }
+      );
+    }
   }
 
   builder.appendBytes(CMD_FEED_AND_CUT);

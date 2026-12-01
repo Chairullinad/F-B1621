@@ -199,6 +199,7 @@ export interface CashierWorkspaceData {
 
 export interface OrderReceiptDetail {
   orderId: string;
+  outletId?: string;
   orderNo: string;
   outletName: string;
   outletAddress: string | null;
@@ -2047,6 +2048,7 @@ export async function getOrderReceiptDetail(
 
   return {
     orderId,
+    outletId: orderOutletId,
     orderNo: String(orderRow.order_no),
     outletName: resolvedOutletName,
     outletAddress: (outletRow?.address as string | null) ?? null,

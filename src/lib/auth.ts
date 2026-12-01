@@ -303,6 +303,8 @@ export function getRequiredPermissionForPathname(
   if (
     normalized === "/dashboard/cabang" ||
     normalized.startsWith("/dashboard/cabang/") ||
+    normalized === "/dashboard/printer" ||
+    normalized.startsWith("/dashboard/printer/") ||
     normalized === "/dashboard/pengaturan" ||
     normalized.startsWith("/dashboard/pengaturan/") ||
     normalized === "/dashboard/pengaturan-utama" ||
@@ -465,6 +467,8 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
     normalized.startsWith("/dashboard/transaksi/") ||
     normalized === "/dashboard/cabang" ||
     normalized.startsWith("/dashboard/cabang/") ||
+    normalized === "/dashboard/printer" ||
+    normalized.startsWith("/dashboard/printer/") ||
     normalized === "/dashboard/landing-page" ||
     normalized.startsWith("/dashboard/landing-page/") ||
     normalized === "/dashboard/pengaturan-utama" ||
@@ -503,6 +507,18 @@ export function canRoleAccessPathname(
 
   if (role === "owner") {
     return true;
+  }
+
+  const normalized =
+    pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (
+    normalized === "/dashboard/printer" ||
+    normalized.startsWith("/dashboard/printer/")
+  ) {
+    return (
+      hasUserPermission(role, customPermissions, "pengaturan") ||
+      hasUserPermission(role, customPermissions, "kasir")
+    );
   }
 
   const requiredPermission = getRequiredPermissionForPathname(pathname);

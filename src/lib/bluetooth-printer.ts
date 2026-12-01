@@ -58,6 +58,34 @@ export interface BluetoothPrintCapabilities {
   isIos: boolean;
 }
 
+export interface StationReconnectTarget {
+  stationId: string;
+  btDeviceId?: string | null;
+  btDeviceName?: string | null;
+}
+
+export interface StationPrintJob {
+  stationId: string;
+  stationName: string;
+  btDeviceId?: string | null;
+  btDeviceName?: string | null;
+  bytes: Uint8Array;
+}
+
+export interface StationPrintOutcome {
+  stationId: string;
+  stationName: string;
+  ok: boolean;
+  deviceName?: string;
+  error?: string;
+}
+
+export interface MultiStationPrintResult {
+  outcomes: StationPrintOutcome[];
+  successCount: number;
+  failureCount: number;
+}
+
 const KNOWN_THERMAL_SERVICE_UUIDS: string[] = [
   "000018f0-0000-1000-8000-00805f9b34fb", // POS thermal BLE standar (RPP02N, Xprinter, Goojprt, Panda, Blueprint)
   "49535343-fe7d-4ae5-8fa9-9fafd205e455", // ISSC / Microchip transparent UART (Eppos, portable thermal)
@@ -85,7 +113,15 @@ const PREFERRED_WRITE_CHAR_UUIDS = new Set<string>([
   "0000ae01-0000-1000-8000-00805f9b34fb",
 ]);
 
+const DEFAULT_STATION_SLOT = "__default__";
 const PRINTER_STORAGE_KEY = "1621_bt_printer_meta";
+const STATION_STORAGE_KEY = "1621_bt_station_devices_v1";
+
+const DISCONNECTED_STATE: BluetoothPrinterState = {
+  status: "disconnected",
+  deviceId: null,
+  deviceName: null,
+};
 
 interface ActivePrinterConnection {
   device: BluetoothDeviceLike;
@@ -93,19 +129,32 @@ interface ActivePrinterConnection {
   deviceName: string;
 }
 
-let activeConnection: ActivePrinterConnection | null = null;
-let currentState: BluetoothPrinterState = {
-  status: "disconnected",
-  deviceId: null,
-  deviceName: null,
-};
+const stationConnections = new Map<string, ActivePrinterConnection>();
+const stationStates = new Map<string, BluetoothPrinterState>();
 
-const stateListeners = new Set<(state: BluetoothPrinterState) => void>();
+const defaultStateListeners = new Set<(state: BluetoothPrinterState) => void>();
+const multiStateListeners = new Set<
+  (states: Record<string, BluetoothPrinterState>) => void
+>();
 
-function notifyState(next: BluetoothPrinterState) {
-  currentState = next;
-  for (const listener of stateListeners) {
-    listener(next);
+function snapshotStationStates(): Record<string, BluetoothPrinterState> {
+  const result: Record<string, BluetoothPrinterState> = {};
+  for (const [key, value] of stationStates.entries()) {
+    result[key] = value;
+  }
+  return result;
+}
+
+function notifyStationState(stationId: string, next: BluetoothPrinterState) {
+  stationStates.set(stationId, next);
+  if (stationId === DEFAULT_STATION_SLOT) {
+    for (const listener of defaultStateListeners) {
+      listener(next);
+    }
+  }
+  const all = snapshotStationStates();
+  for (const listener of multiStateListeners) {
+    listener(all);
   }
 }
 
@@ -137,46 +186,110 @@ export function getBluetoothPrintCapabilities(): BluetoothPrintCapabilities {
   };
 }
 
+export function getStationPrinterState(stationId: string): BluetoothPrinterState {
+  return stationStates.get(stationId) ?? DISCONNECTED_STATE;
+}
+
+export function getAllStationPrinterStates(): Record<string, BluetoothPrinterState> {
+  return snapshotStationStates();
+}
+
+export function subscribeAllStationPrinterStates(
+  listener: (states: Record<string, BluetoothPrinterState>) => void
+): () => void {
+  multiStateListeners.add(listener);
+  listener(snapshotStationStates());
+  return () => {
+    multiStateListeners.delete(listener);
+  };
+}
+
 export function getBluetoothPrinterState(): BluetoothPrinterState {
-  return currentState;
+  return getStationPrinterState(DEFAULT_STATION_SLOT);
 }
 
 export function subscribeBluetoothPrinterState(
   listener: (state: BluetoothPrinterState) => void
 ): () => void {
-  stateListeners.add(listener);
-  listener(currentState);
+  defaultStateListeners.add(listener);
+  listener(getStationPrinterState(DEFAULT_STATION_SLOT));
   return () => {
-    stateListeners.delete(listener);
+    defaultStateListeners.delete(listener);
   };
 }
 
-function savePrinterMeta(deviceId: string, deviceName: string) {
+function loadStationRegistryMap(): Record<
+  string,
+  { deviceId: string; deviceName: string }
+> {
+  if (typeof window === "undefined") return {};
   try {
-    window.localStorage.setItem(
-      PRINTER_STORAGE_KEY,
-      JSON.stringify({ deviceId, deviceName })
-    );
+    const raw = window.localStorage.getItem(STATION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      { deviceId?: unknown; deviceName?: unknown }
+    >;
+    const clean: Record<string, { deviceId: string; deviceName: string }> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (
+        v &&
+        typeof v.deviceId === "string" &&
+        typeof v.deviceName === "string"
+      ) {
+        clean[k] = { deviceId: v.deviceId, deviceName: v.deviceName };
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveStationPrinterMeta(
+  stationId: string,
+  deviceId: string,
+  deviceName: string
+) {
+  if (typeof window === "undefined") return;
+  try {
+    if (stationId === DEFAULT_STATION_SLOT) {
+      window.localStorage.setItem(
+        PRINTER_STORAGE_KEY,
+        JSON.stringify({ deviceId, deviceName })
+      );
+      return;
+    }
+    const existing = loadStationRegistryMap();
+    existing[stationId] = { deviceId, deviceName };
+    window.localStorage.setItem(STATION_STORAGE_KEY, JSON.stringify(existing));
   } catch {
     // Abaikan jika storage terbatas
   }
 }
 
-function loadSavedPrinterMeta(): { deviceId: string; deviceName: string } | null {
-  try {
-    const raw = window.localStorage.getItem(PRINTER_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { deviceId?: unknown; deviceName?: unknown };
-    if (
-      typeof parsed.deviceId === "string" &&
-      typeof parsed.deviceName === "string"
-    ) {
-      return { deviceId: parsed.deviceId, deviceName: parsed.deviceName };
+export function loadSavedStationPrinterMeta(
+  stationId: string
+): { deviceId: string; deviceName: string } | null {
+  if (typeof window === "undefined") return null;
+  if (stationId === DEFAULT_STATION_SLOT) {
+    try {
+      const raw = window.localStorage.getItem(PRINTER_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { deviceId?: unknown; deviceName?: unknown };
+      if (
+        typeof parsed.deviceId === "string" &&
+        typeof parsed.deviceName === "string"
+      ) {
+        return { deviceId: parsed.deviceId, deviceName: parsed.deviceName };
+      }
+      return null;
+    } catch {
+      return null;
     }
-    return null;
-  } catch {
-    return null;
   }
+
+  return loadStationRegistryMap()[stationId] ?? null;
 }
 
 async function resolveWritableCharacteristic(
@@ -236,7 +349,8 @@ async function resolveWritableCharacteristic(
   );
 }
 
-async function attachDeviceConnection(
+async function attachStationDeviceConnection(
+  stationId: string,
   device: BluetoothDeviceLike
 ): Promise<ActivePrinterConnection> {
   if (!device.gatt) {
@@ -250,79 +364,34 @@ async function attachDeviceConnection(
   const deviceName = device.name?.trim() || "Printer Thermal Bluetooth";
 
   const onDisconnect = () => {
-    if (activeConnection?.device.id === device.id) {
-      activeConnection = null;
-      notifyState({
-        status: "disconnected",
-        deviceId: null,
-        deviceName: null,
-      });
+    const active = stationConnections.get(stationId);
+    if (active?.device.id === device.id) {
+      stationConnections.delete(stationId);
+      notifyStationState(stationId, DISCONNECTED_STATE);
     }
     device.removeEventListener?.("gattserverdisconnected", onDisconnect);
   };
 
   device.addEventListener?.("gattserverdisconnected", onDisconnect);
 
-  activeConnection = {
+  const connection: ActivePrinterConnection = {
     device,
     characteristic,
     deviceName,
   };
-  savePrinterMeta(device.id, deviceName);
+  stationConnections.set(stationId, connection);
+  saveStationPrinterMeta(stationId, device.id, deviceName);
 
-  notifyState({
+  notifyStationState(stationId, {
     status: "connected",
     deviceId: device.id,
     deviceName,
   });
 
-  return activeConnection;
+  return connection;
 }
 
-/**
- * Mencoba menyambungkan ulang printer Bluetooth yang sebelumnya sudah diizinkan browser.
- */
-export async function tryReconnectSavedBluetoothPrinter(): Promise<BluetoothPrinterState> {
-  if (activeConnection?.device.gatt?.connected) {
-    return currentState;
-  }
-
-  const bt = getNavigatorBluetooth();
-  if (!bt || typeof bt.getDevices !== "function") {
-    return currentState;
-  }
-
-  const saved = loadSavedPrinterMeta();
-  if (!saved) {
-    return currentState;
-  }
-
-  try {
-    const permittedDevices = await bt.getDevices();
-    const matched = permittedDevices.find((d) => d.id === saved.deviceId);
-    if (!matched) return currentState;
-
-    notifyState({
-      status: "connecting",
-      deviceId: matched.id,
-      deviceName: matched.name?.trim() || saved.deviceName,
-    });
-    await attachDeviceConnection(matched);
-  } catch {
-    notifyState({
-      status: "disconnected",
-      deviceId: null,
-      deviceName: null,
-    });
-  }
-
-  return currentState;
-}
-
-/**
- * Membuka dialog pairing Web Bluetooth dan menghubungkan ke printer thermal BLE.
- */
-export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> {
+function ensureBluetoothAvailable(): NavigatorBluetoothLike {
   const capabilities = getBluetoothPrintCapabilities();
   if (!capabilities.isSecureContext) {
     throw new Error(
@@ -341,11 +410,116 @@ export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> 
       "Browser ini belum mendukung Web Bluetooth. Gunakan Google Chrome / Microsoft Edge di Android atau Desktop, atau gunakan RawBT di Android."
     );
   }
+  return bt;
+}
 
-  notifyState({
+function findMatchingPermittedDevice(
+  permittedDevices: ReadonlyArray<BluetoothDeviceLike>,
+  target: { btDeviceId?: string | null; btDeviceName?: string | null; localMeta?: { deviceId: string; deviceName: string } | null }
+): BluetoothDeviceLike | undefined {
+  const candidateIds = [target.localMeta?.deviceId, target.btDeviceId].filter(
+    (v): v is string => typeof v === "string" && v.length > 0
+  );
+
+  for (const id of candidateIds) {
+    const foundById = permittedDevices.find((d) => d.id === id);
+    if (foundById) return foundById;
+  }
+
+  const candidateName = (
+    target.btDeviceName ??
+    target.localMeta?.deviceName ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  if (candidateName) {
+    const matchedByName = permittedDevices.filter(
+      (d) => (d.name ?? "").trim().toLowerCase() === candidateName
+    );
+    if (matchedByName.length === 1) {
+      return matchedByName[0];
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Mencoba menyambungkan ulang beberapa station printer yang sudah pernah dipasangkan di browser ini.
+ */
+export async function tryReconnectStationPrinters(
+  targets: ReadonlyArray<StationReconnectTarget>
+): Promise<Record<string, BluetoothPrinterState>> {
+  const bt = getNavigatorBluetooth();
+  if (!bt || typeof bt.getDevices !== "function") {
+    return snapshotStationStates();
+  }
+
+  let permittedDevices: BluetoothDeviceLike[] = [];
+  try {
+    permittedDevices = await bt.getDevices();
+  } catch {
+    return snapshotStationStates();
+  }
+
+  for (const target of targets) {
+    const existing = stationConnections.get(target.stationId);
+    if (existing?.device.gatt?.connected) {
+      notifyStationState(target.stationId, {
+        status: "connected",
+        deviceId: existing.device.id,
+        deviceName: existing.deviceName,
+      });
+      continue;
+    }
+
+    const localMeta = loadSavedStationPrinterMeta(target.stationId);
+    const matched = findMatchingPermittedDevice(permittedDevices, {
+      btDeviceId: target.btDeviceId,
+      btDeviceName: target.btDeviceName,
+      localMeta,
+    });
+
+    if (!matched) continue;
+
+    notifyStationState(target.stationId, {
+      status: "connecting",
+      deviceId: matched.id,
+      deviceName: matched.name?.trim() || target.btDeviceName || localMeta?.deviceName || "Printer",
+    });
+
+    try {
+      await attachStationDeviceConnection(target.stationId, matched);
+    } catch {
+      notifyStationState(target.stationId, DISCONNECTED_STATE);
+    }
+  }
+
+  return snapshotStationStates();
+}
+
+/**
+ * Mencoba menyambungkan ulang printer Bluetooth tunggal (kompatibilitas Tutupan Shift / fallback).
+ */
+export async function tryReconnectSavedBluetoothPrinter(): Promise<BluetoothPrinterState> {
+  await tryReconnectStationPrinters([{ stationId: DEFAULT_STATION_SLOT }]);
+  return getStationPrinterState(DEFAULT_STATION_SLOT);
+}
+
+/**
+ * Membuka dialog pairing Web Bluetooth dan mengikat perangkat ke slot `stationId` tertentu.
+ */
+export async function connectBluetoothPrinterForStation(
+  stationId: string
+): Promise<BluetoothPrinterState> {
+  const bt = ensureBluetoothAvailable();
+  const prevState = getStationPrinterState(stationId);
+
+  notifyStationState(stationId, {
     status: "connecting",
-    deviceId: activeConnection?.device.id ?? null,
-    deviceName: activeConnection?.deviceName ?? null,
+    deviceId: prevState.deviceId,
+    deviceName: prevState.deviceName,
   });
 
   try {
@@ -353,21 +527,19 @@ export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> 
       acceptAllDevices: true,
       optionalServices: KNOWN_THERMAL_SERVICE_UUIDS,
     });
-    await attachDeviceConnection(device);
-    return currentState;
+    await attachStationDeviceConnection(stationId, device);
+    return getStationPrinterState(stationId);
   } catch (err) {
-    notifyState(
-      activeConnection
+    const active = stationConnections.get(stationId);
+    notifyStationState(
+      stationId,
+      active
         ? {
             status: "connected",
-            deviceId: activeConnection.device.id,
-            deviceName: activeConnection.deviceName,
+            deviceId: active.device.id,
+            deviceName: active.deviceName,
           }
-        : {
-            status: "disconnected",
-            deviceId: null,
-            deviceName: null,
-          }
+        : DISCONNECTED_STATE
     );
 
     if (err instanceof Error && err.name === "NotFoundError") {
@@ -379,16 +551,62 @@ export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> 
   }
 }
 
-export function disconnectBluetoothPrinter(): void {
-  if (activeConnection?.device.gatt?.connected) {
-    activeConnection.device.gatt.disconnect();
+/**
+ * Membuka dialog pairing Web Bluetooth untuk printer default.
+ */
+export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> {
+  return connectBluetoothPrinterForStation(DEFAULT_STATION_SLOT);
+}
+
+export function disconnectBluetoothPrinterForStation(stationId: string): void {
+  const targetConn = stationConnections.get(stationId);
+  if (!targetConn) {
+    notifyStationState(stationId, DISCONNECTED_STATE);
+    return;
   }
-  activeConnection = null;
-  notifyState({
-    status: "disconnected",
-    deviceId: null,
-    deviceName: null,
-  });
+
+  const deviceId = targetConn.device.id;
+  stationConnections.delete(stationId);
+  notifyStationState(stationId, DISCONNECTED_STATE);
+
+  // Putus GATT fisik hanya jika tidak ada station lain yang memakai device fisik yang sama
+  const stillUsedElsewhere = Array.from(stationConnections.values()).some(
+    (conn) => conn.device.id === deviceId
+  );
+  if (!stillUsedElsewhere && targetConn.device.gatt?.connected) {
+    targetConn.device.gatt.disconnect();
+  }
+}
+
+export function disconnectBluetoothPrinter(): void {
+  disconnectBluetoothPrinterForStation(DEFAULT_STATION_SLOT);
+}
+
+/**
+ * Memindahkan koneksi Bluetooth & metadata lokal dari slot sementara (mis. saat Tambah Printer)
+ * ke ID station permanen yang baru disimpan di database.
+ */
+export function promoteStationConnectionSlot(
+  fromSlotId: string,
+  toStationId: string
+): void {
+  if (!fromSlotId || !toStationId || fromSlotId === toStationId) return;
+  const conn = stationConnections.get(fromSlotId);
+  const meta = loadSavedStationPrinterMeta(fromSlotId);
+
+  if (conn) {
+    stationConnections.set(toStationId, conn);
+    stationConnections.delete(fromSlotId);
+    saveStationPrinterMeta(toStationId, conn.device.id, conn.deviceName);
+    notifyStationState(toStationId, {
+      status: "connected",
+      deviceId: conn.device.id,
+      deviceName: conn.deviceName,
+    });
+    notifyStationState(fromSlotId, DISCONNECTED_STATE);
+  } else if (meta) {
+    saveStationPrinterMeta(toStationId, meta.deviceId, meta.deviceName);
+  }
 }
 
 async function writeChunk(
@@ -433,25 +651,46 @@ async function sendChunkedPayload(
 }
 
 /**
- * Mengirim payload ESC/POS ke printer Bluetooth yang sedang terhubung (atau meminta pairing dulu).
+ * Mengirim payload ESC/POS ke station printer tertentu.
  */
-export async function printEscPosOverBluetooth(
-  bytes: Uint8Array
+export async function printEscPosForStation(
+  stationId: string,
+  bytes: Uint8Array,
+  options?: {
+    promptIfDisconnected?: boolean;
+    btDeviceId?: string | null;
+    btDeviceName?: string | null;
+  }
 ): Promise<{ deviceName: string }> {
-  if (!activeConnection) {
-    await connectBluetoothPrinter();
+  let connection = stationConnections.get(stationId);
+
+  if (!connection) {
+    await tryReconnectStationPrinters([
+      {
+        stationId,
+        btDeviceId: options?.btDeviceId,
+        btDeviceName: options?.btDeviceName,
+      },
+    ]);
+    connection = stationConnections.get(stationId);
   }
 
-  let connection = activeConnection;
+  if (!connection && options?.promptIfDisconnected !== false) {
+    await connectBluetoothPrinterForStation(stationId);
+    connection = stationConnections.get(stationId);
+  }
+
   if (!connection) {
-    throw new Error("Printer Bluetooth belum terhubung.");
+    throw new Error(
+      "Printer Bluetooth belum terhubung di perangkat ini. Klik Hubungkan Bluetooth terlebih dahulu."
+    );
   }
 
   if (connection.device.gatt && !connection.device.gatt.connected) {
-    connection = await attachDeviceConnection(connection.device);
+    connection = await attachStationDeviceConnection(stationId, connection.device);
   }
 
-  notifyState({
+  notifyStationState(stationId, {
     status: "printing",
     deviceId: connection.device.id,
     deviceName: connection.deviceName,
@@ -467,20 +706,82 @@ export async function printEscPosOverBluetooth(
 
     return { deviceName: connection.deviceName };
   } finally {
-    if (activeConnection) {
-      notifyState({
+    const active = stationConnections.get(stationId);
+    if (active) {
+      notifyStationState(stationId, {
         status: "connected",
-        deviceId: activeConnection.device.id,
-        deviceName: activeConnection.deviceName,
+        deviceId: active.device.id,
+        deviceName: active.deviceName,
       });
     } else {
-      notifyState({
-        status: "disconnected",
-        deviceId: null,
-        deviceName: null,
+      notifyStationState(stationId, DISCONNECTED_STATE);
+    }
+  }
+}
+
+/**
+ * Mengirim payload ESC/POS ke beberapa station printer (mis. Kasir + Dapur) dalam 1 aksi klik.
+ */
+export async function printOrderToStations(
+  jobs: ReadonlyArray<StationPrintJob>
+): Promise<MultiStationPrintResult> {
+  if (jobs.length === 0) {
+    return { outcomes: [], successCount: 0, failureCount: 0 };
+  }
+
+  await tryReconnectStationPrinters(
+    jobs.map((job) => ({
+      stationId: job.stationId,
+      btDeviceId: job.btDeviceId,
+      btDeviceName: job.btDeviceName,
+    }))
+  );
+
+  const outcomes: StationPrintOutcome[] = [];
+  for (const job of jobs) {
+    try {
+      // Bila hanya ada 1 station yang belum terhubung saat klik manual,
+      // izinkan popup pilih Bluetooth; bila >=2 station, hanya gunakan station terpasang agar loop tidak terblokir.
+      const res = await printEscPosForStation(job.stationId, job.bytes, {
+        promptIfDisconnected: jobs.length === 1,
+        btDeviceId: job.btDeviceId,
+        btDeviceName: job.btDeviceName,
+      });
+      outcomes.push({
+        stationId: job.stationId,
+        stationName: job.stationName,
+        ok: true,
+        deviceName: res.deviceName,
+      });
+    } catch (err) {
+      outcomes.push({
+        stationId: job.stationId,
+        stationName: job.stationName,
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : `Gagal mencetak ke ${job.stationName}.`,
       });
     }
   }
+
+  return {
+    outcomes,
+    successCount: outcomes.filter((o) => o.ok).length,
+    failureCount: outcomes.filter((o) => !o.ok).length,
+  };
+}
+
+/**
+ * Mengirim payload ESC/POS ke printer Bluetooth default (kompatibilitas Tutupan Shift / mode tunggal).
+ */
+export async function printEscPosOverBluetooth(
+  bytes: Uint8Array
+): Promise<{ deviceName: string }> {
+  return printEscPosForStation(DEFAULT_STATION_SLOT, bytes, {
+    promptIfDisconnected: true,
+  });
 }
 
 /**

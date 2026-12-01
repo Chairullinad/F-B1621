@@ -25,7 +25,7 @@ import { toast } from "sonner";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { unlockAudioContext } from "@/lib/audio";
 import {
-  getRequiredPermissionForPathname,
+  canRoleAccessPathname,
   hasUserPermission,
   ROLE_LABELS_ID,
   type StaffNavItem,
@@ -311,6 +311,7 @@ export function StaffSidebarShell({
         roles: ["owner"],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
           { href: "/dashboard/pengaturan", label: "Pajak, Servis, dan QRIS" },
@@ -349,6 +350,7 @@ export function StaffSidebarShell({
           roles: ["owner"],
           items: [
             { href: "/dashboard/cabang", label: "Setting Outlet" },
+            { href: "/dashboard/printer", label: "Pengaturan Printer" },
             { href: "/dashboard/pengaturan-utama", label: "Notifikasi & Report Harian" },
             { href: "/dashboard/staf", label: "Kelola Staf & Hak Akses" },
             { href: "/dashboard/audit", label: "Jejak Audit Sistem" },
@@ -432,6 +434,7 @@ export function StaffSidebarShell({
         roles: [staff.role],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
           { href: "/dashboard/pengaturan", label: "Pajak, Servis, dan QRIS" },
@@ -469,9 +472,11 @@ export function StaffSidebarShell({
             }
             const allowedChildren = item.children.filter((child) => {
               const childPath = child.href.split("?")[0] ?? child.href;
-              const perm = getRequiredPermissionForPathname(childPath);
-              if (!perm) return true;
-              return hasUserPermission(staff.role, staff.customPermissions, perm);
+              return canRoleAccessPathname(
+                staff.role,
+                childPath,
+                staff.customPermissions
+              );
             });
             return { ...item, children: allowedChildren };
           })
@@ -480,9 +485,11 @@ export function StaffSidebarShell({
               return item.children.length > 0;
             }
             const itemPath = item.href.split("?")[0] ?? item.href;
-            const perm = getRequiredPermissionForPathname(itemPath);
-            if (!perm) return true;
-            return hasUserPermission(staff.role, staff.customPermissions, perm);
+            return canRoleAccessPathname(
+              staff.role,
+              itemPath,
+              staff.customPermissions
+            );
           }),
       }))
       .filter((group) => group.items.length > 0);
