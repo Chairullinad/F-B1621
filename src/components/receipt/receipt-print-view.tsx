@@ -1137,12 +1137,12 @@ export function ReceiptPrintView({
                 {receipt.outletName}
               </p>
               <div className="mt-1.5 rounded border-2 border-zinc-900 px-2 py-1">
-                <p className="text-base font-extrabold uppercase leading-tight">
+                <p className="text-sm font-extrabold uppercase leading-tight">
                   {receipt.orderType === "takeaway"
                     ? "TAKEAWAY / BUNGKUS"
                     : receipt.tableName}
                 </p>
-                <p className="text-xs font-extrabold">
+                <p className="text-[11px] font-extrabold">
                   ANTREAN #{receipt.orderNo}
                 </p>
               </div>
@@ -1165,17 +1165,17 @@ export function ReceiptPrintView({
               </div>
             </div>
 
-            {/* Daftar Menu Produksi Kitchen (Tanpa Harga, Huruf Besar + Kotak Checker) */}
-            <div className="space-y-2.5 border-b-2 border-zinc-900 py-2.5">
+            {/* Daftar Menu Produksi Kitchen (Tanpa Harga, Ringkas + Kotak Checker) */}
+            <div className="space-y-1.5 border-b-2 border-zinc-900 py-2">
               {receipt.items.map((item) => (
                 <div key={`kitchen-${item.id}`}>
-                  <div className="flex items-start justify-between gap-2 text-base font-black leading-snug tracking-tight">
+                  <div className="flex items-start justify-between gap-2 text-xs font-bold leading-snug tracking-tight">
                     <span>
                       [ ] {item.qty}x {item.productName}
                     </span>
                   </div>
                   {item.note && (
-                    <div className="mt-1 border-l-2 border-zinc-900 pl-2 text-xs font-bold leading-snug">
+                    <div className="mt-0.5 border-l-2 border-zinc-900 pl-2 text-[11px] font-semibold leading-snug">
                       CATATAN KITCHEN: {item.note}
                     </div>
                   )}

@@ -40,7 +40,51 @@ import {
   type ReceiptPaperSize,
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
-import { calculateShiftCashSummary } from "@/lib/shift-closing";
+import {
+  SHIFT_EXPENSE_CATEGORIES,
+  calculateShiftCashSummary,
+  isValidShiftExpenseCategory,
+  summarizeShiftExpensesByCategory,
+  type ShiftExpenseCategory,
+} from "@/lib/shift-closing";
+
+const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
+  name: string;
+  qty: string;
+  amount: string;
+  category: ShiftExpenseCategory;
+}> = [
+  {
+    name: "Es Batu",
+    qty: "3 bar",
+    amount: "30000",
+    category: "Operasional Bahan Bar",
+  },
+  {
+    name: "Sayur Segar",
+    qty: "2 ikat",
+    amount: "20000",
+    category: "Operasional Bahan Kitchen",
+  },
+  {
+    name: "Air Galon",
+    qty: "2 galon",
+    amount: "40000",
+    category: "Operasional Floor/Kasir",
+  },
+  {
+    name: "Gas LPG 3kg",
+    qty: "1 tabung",
+    amount: "22000",
+    category: "Operasional Bahan Kitchen",
+  },
+  {
+    name: "Plastik / Kemasan",
+    qty: "1 pack",
+    amount: "15000",
+    category: "Operasional Floor/Kasir",
+  },
+];
 import {
   getShiftClosingPreviewAction,
   saveShiftClosingReportAction,
@@ -107,9 +151,15 @@ export function ShiftClosingManager({
 
   // Daftar pengeluaran shift (contoh: Es Batu, Sayur, dll.)
   const [expenses, setExpenses] = React.useState<ShiftExpenseItem[]>([]);
+  const [newExpCategory, setNewExpCategory] = React.useState<string>("");
   const [newExpName, setNewExpName] = React.useState<string>("");
   const [newExpQty, setNewExpQty] = React.useState<string>("");
   const [newExpAmount, setNewExpAmount] = React.useState<string>("");
+
+  const expenseCategorySummary = React.useMemo(
+    () => summarizeShiftExpensesByCategory(expenses),
+    [expenses]
+  );
 
   const [isLoadingMetrics, setIsLoadingMetrics] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
@@ -247,6 +297,10 @@ export function ShiftClosingManager({
     const qty = newExpQty.trim() || "1 pcs";
     const amt = Number.parseInt(newExpAmount.replace(/[^\d]/g, ""), 10) || 0;
 
+    if (!isValidShiftExpenseCategory(newExpCategory)) {
+      toast.error("Pilih kategori pengeluaran terlebih dahulu.");
+      return;
+    }
     if (!name) {
       toast.error(
         "Masukkan nama pengeluaran terlebih dahulu (contoh: Es Batu, Sayur)."
@@ -262,11 +316,13 @@ export function ShiftClosingManager({
       ...prev,
       {
         id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        category: newExpCategory,
         itemName: name,
         qtyLabel: qty,
         amount: amt,
       },
     ]);
+    setNewExpCategory("");
     setNewExpName("");
     setNewExpQty("");
     setNewExpAmount("");
@@ -279,6 +335,13 @@ export function ShiftClosingManager({
   async function handleSaveAndPrint(shouldPrint: boolean) {
     if (!shiftInCashierName.trim() || !shiftOutCashierName.trim()) {
       toast.error("Nama Kasir Shift In dan Shift Out wajib diisi.");
+      return;
+    }
+
+    if (expenses.some((item) => !isValidShiftExpenseCategory(item.category))) {
+      toast.error(
+        "Semua item pengeluaran wajib memiliki kategori yang valid sebelum disimpan."
+      );
       return;
     }
 
@@ -707,17 +770,12 @@ export function ShiftClosingManager({
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   Isi Cepat:
                 </span>
-                {[
-                  { name: "Es Batu", qty: "3 bar", amount: "30000" },
-                  { name: "Sayur Segar", qty: "2 ikat", amount: "20000" },
-                  { name: "Air Galon", qty: "2 galon", amount: "40000" },
-                  { name: "Gas LPG 3kg", qty: "1 tabung", amount: "22000" },
-                  { name: "Plastik / Kemasan", qty: "1 pack", amount: "15000" },
-                ].map((preset) => (
+                {SHIFT_EXPENSE_PRESETS.map((preset) => (
                   <button
                     key={preset.name}
                     type="button"
                     onClick={() => {
+                      setNewExpCategory(preset.category);
                       setNewExpName(preset.name);
                       setNewExpQty(preset.qty);
                       setNewExpAmount(preset.amount);
@@ -729,75 +787,126 @@ export function ShiftClosingManager({
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                <div className="sm:col-span-5">
-                  <Input
-                    placeholder="Nama barang (cth: Es Batu, Sayur)"
-                    value={newExpName}
-                    onChange={(e) => setNewExpName(e.target.value)}
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <Input
-                    placeholder="Jml (cth: 3 bar / 2 kg)"
-                    value={newExpQty}
-                    onChange={(e) => setNewExpQty(e.target.value)}
-                  />
-                </div>
-                <div className="sm:col-span-4 flex gap-1.5">
-                  <Input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    placeholder="Nominal Rp"
-                    value={newExpAmount}
-                    onChange={(e) => setNewExpAmount(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    onClick={handleAddExpense}
-                    className="shrink-0 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
-                  >
-                    <Plus className="h-4 w-4" />
-                  </Button>
+              <div className="space-y-2">
+                <select
+                  aria-label="Kategori Pengeluaran"
+                  value={newExpCategory}
+                  onChange={(e) => setNewExpCategory(e.target.value)}
+                  className="h-11 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">-- Pilih Kategori Pengeluaran --</option>
+                  {SHIFT_EXPENSE_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                  <div className="sm:col-span-5">
+                    <Input
+                      placeholder="Nama barang (cth: Es Batu, Sayur)"
+                      value={newExpName}
+                      onChange={(e) => setNewExpName(e.target.value)}
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Input
+                      placeholder="Jml (cth: 3 bar / 2 kg)"
+                      value={newExpQty}
+                      onChange={(e) => setNewExpQty(e.target.value)}
+                    />
+                  </div>
+                  <div className="sm:col-span-4 flex gap-1.5">
+                    <Input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      placeholder="Nominal Rp"
+                      value={newExpAmount}
+                      onChange={(e) => setNewExpAmount(e.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      onClick={handleAddExpense}
+                      className="shrink-0 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
               </div>
 
               {expenses.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Belum ada pengeluaran kas di shift ini. Tambahkan di atas jika
-                  kasir membeli es batu, sayur, atau kebutuhan mendadak lainnya.
+                  Belum ada pengeluaran kas di shift ini. Pilih kategori di
+                  atas lalu tambahkan jika kasir membeli es batu, sayur,
+                  transportasi, atau kebutuhan operasional lainnya.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  {expenses.map((exp, idx) => (
-                    <div
-                      key={exp.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
-                    >
-                      <div>
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          {idx + 1}. {exp.itemName}
-                        </span>
-                        <Badge variant="outline" className="ml-2 text-[11px]">
-                          {exp.qtyLabel}
-                        </Badge>
+                <div className="space-y-2.5">
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    {expenses.map((exp, idx) => (
+                      <div
+                        key={exp.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                      >
+                        <div className="min-w-0">
+                          {exp.category && (
+                            <Badge
+                              variant="secondary"
+                              className="mr-2 mb-0.5 text-[11px]"
+                            >
+                              {exp.category}
+                            </Badge>
+                          )}
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {idx + 1}. {exp.itemName}
+                          </span>
+                          <Badge variant="outline" className="ml-2 text-[11px]">
+                            {exp.qtyLabel}
+                          </Badge>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="font-bold text-red-600 dark:text-red-400">
+                            - {formatRupiah(exp.amount)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveExpense(exp.id)}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/50 hover:text-red-600 dark:hover:text-red-400"
+                            aria-label={`Hapus ${exp.itemName}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-red-600 dark:text-red-400">
-                          - {formatRupiah(exp.amount)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveExpense(exp.id)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/50 hover:text-red-600 dark:hover:text-red-400"
-                          aria-label={`Hapus ${exp.itemName}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                    ))}
+                  </div>
+
+                  {expenseCategorySummary.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-3 py-2.5">
+                      <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Ringkasan per Kategori
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {expenseCategorySummary.map((item) => (
+                          <span
+                            key={item.category}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+                          >
+                            <span className="font-medium">{item.category}</span>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              ({item.count}x)
+                            </span>
+                            <span className="font-bold text-red-600 dark:text-red-400">
+                              {formatRupiah(item.totalAmount)}
+                            </span>
+                          </span>
+                        ))}
                       </div>
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </CardContent>
@@ -1269,13 +1378,33 @@ export function ShiftClosingManager({
               ) : (
                 <>
                   {expenses.map((exp, idx) => (
-                    <div key={exp.id} className="flex justify-between">
-                      <span>
-                        {idx + 1}. {exp.itemName} ({exp.qtyLabel})
-                      </span>
-                      <span>{formatRupiah(exp.amount)}</span>
+                    <div key={exp.id} className="space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>
+                          {idx + 1}. {exp.itemName} ({exp.qtyLabel})
+                        </span>
+                        <span>{formatRupiah(exp.amount)}</span>
+                      </div>
+                      {exp.category && (
+                        <div className="pl-3 text-[10px] text-zinc-700">
+                          Kategori: {exp.category}
+                        </div>
+                      )}
                     </div>
                   ))}
+                  {expenseCategorySummary.length > 0 && (
+                    <div className="mt-1 border-t border-dotted border-black pt-1 text-[10px]">
+                      <p className="font-bold">Rekap per Kategori:</p>
+                      {expenseCategorySummary.map((cat) => (
+                        <div key={cat.category} className="flex justify-between">
+                          <span>
+                            - {cat.category} ({cat.count}x)
+                          </span>
+                          <span>{formatRupiah(cat.totalAmount)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
                     <span>Total Pengeluaran Shift:</span>
                     <span>{formatRupiah(totalExpenses)}</span>

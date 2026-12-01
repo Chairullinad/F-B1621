@@ -145,13 +145,16 @@ describe("src/lib/escpos.ts", () => {
     });
     const kitchenAscii = Buffer.from(kitchenBytes).toString("ascii");
     assert.ok(!kitchenAscii.includes("kopienak1621"));
-    // Pastikan item menu tiket kitchen memakai ukuran besar ganda (GS ! 0x11) lalu kembali normal (GS ! 0x00)
+    // Pastikan tiket kitchen tidak memakai ukuran raksasa ganda (GS ! 0x11) pada item agar teks muat proporsional,
+    // serta memakai tinggi ganda (GS ! 0x01) hanya pada judul tujuan meja lalu kembali ke normal (GS ! 0x00).
     const doubleBothSeq = Buffer.from([0x1d, 0x21, 0x11]);
+    const doubleHeightSeq = Buffer.from([0x1d, 0x21, 0x01]);
     const normalSeq = Buffer.from([0x1d, 0x21, 0x00]);
     const bufKitchen = Buffer.from(kitchenBytes);
-    const firstItemMarkerIdx = bufKitchen.lastIndexOf(doubleBothSeq);
-    assert.ok(firstItemMarkerIdx !== -1);
-    assert.ok(bufKitchen.indexOf(normalSeq, firstItemMarkerIdx) > firstItemMarkerIdx);
+    assert.equal(bufKitchen.includes(doubleBothSeq), false);
+    const headerMarkerIdx = bufKitchen.indexOf(doubleHeightSeq);
+    assert.ok(headerMarkerIdx !== -1);
+    assert.ok(bufKitchen.indexOf(normalSeq, headerMarkerIdx) > headerMarkerIdx);
 
     const shiftBytes = buildShiftClosingEscPosBytes({
       paperSize: "58mm",
@@ -177,7 +180,13 @@ describe("src/lib/escpos.ts", () => {
         { id: "inc-1", itemName: "Modal Receh", qtyLabel: "1x", amount: 50000 },
       ],
       expenses: [
-        { id: "exp-1", itemName: "Es Batu", qtyLabel: "2 bar", amount: 20000 },
+        {
+          id: "exp-1",
+          category: "Operasional Bahan Bar",
+          itemName: "Es Batu",
+          qtyLabel: "2 bar",
+          amount: 20000,
+        },
       ],
       closingNotes: "Laci aman",
     });
@@ -185,6 +194,8 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(shiftAscii.includes("STRUK LAPORAN TUTUPAN SHIFT"));
     assert.ok(shiftAscii.includes("Rp 530.000"));
     assert.ok(shiftAscii.includes("Modal Receh"));
+    assert.ok(shiftAscii.includes("[Operasional Bahan Bar]"));
+    assert.ok(shiftAscii.includes("Rekap Kategori:"));
   });
 
   it("mendukung header station khusus (Dapur/Checker) dan template ringkas (compact) sesuai lebar kertas", () => {

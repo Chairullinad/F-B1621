@@ -5,9 +5,13 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
 import { formatRupiah } from "@/lib/money";
+import { formatOrderDestinationLabel } from "@/lib/order-display";
 import {
+  SHIFT_EXPENSE_CATEGORIES,
   calculateShiftCashSummary,
+  summarizeShiftOrderFinancials,
   type ShiftCashAdjustmentItem,
+  type ShiftOrderFinancialRow,
 } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
@@ -154,6 +158,14 @@ const shiftCashAdjustmentItemSchema = z.object({
     .max(100_000_000),
 });
 
+const shiftExpenseItemSchema = shiftCashAdjustmentItemSchema.extend({
+  category: z.enum(SHIFT_EXPENSE_CATEGORIES, {
+    errorMap: () => ({
+      message: "Pilih kategori pengeluaran yang valid.",
+    }),
+  }),
+});
+
 const saveShiftClosingSchema = z.object({
   shiftInCashierName: z
     .string()
@@ -179,7 +191,7 @@ const saveShiftClosingSchema = z.object({
     .max(500_000_000),
   closingNotes: z.string().trim().max(500).default(""),
   incomes: z.array(shiftCashAdjustmentItemSchema).max(100).default([]),
-  expenses: z.array(shiftCashAdjustmentItemSchema).max(100).default([]),
+  expenses: z.array(shiftExpenseItemSchema).max(100).default([]),
 });
 
 // ============================================================================
@@ -204,19 +216,35 @@ export async function computeShiftTransactionMetrics(params: {
   const admin = createSupabaseAdminClient();
 
   const [rawOrders, tablesRes] = await Promise.all([
-    fetchAllPaginated<Record<string, unknown>>((from, to) =>
-      admin
+    fetchAllPaginated<Record<string, unknown>>(async (from, to) => {
+      const baseCols =
+        "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason";
+      const res = await admin
         .from("orders")
-        .select(
-          "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason"
-        )
+        .select(`${baseCols}, customer_name`)
         .eq("outlet_id", params.outletId)
         .gte("created_at", params.shiftStartIso)
         .lte("created_at", params.shiftEndIso)
         .is("deleted_at", null)
         .order("created_at", { ascending: true })
-        .range(from, to)
-    ),
+        .range(from, to);
+
+      if (
+        res.error &&
+        res.error.message.toLowerCase().includes("customer_name")
+      ) {
+        return admin
+          .from("orders")
+          .select(baseCols)
+          .eq("outlet_id", params.outletId)
+          .gte("created_at", params.shiftStartIso)
+          .lte("created_at", params.shiftEndIso)
+          .is("deleted_at", null)
+          .order("created_at", { ascending: true })
+          .range(from, to);
+      }
+      return res;
+    }),
     admin
       .from("tables")
       .select("id, table_no, name")
@@ -299,28 +327,7 @@ export async function computeShiftTransactionMetrics(params: {
     });
   }
 
-  let grossSales = 0;
-  let totalDiscount = 0;
-  let totalService = 0;
-  let totalTax = 0;
-  let netSales = 0;
-
-  let cashRevenue = 0;
-  let qrisRevenue = 0;
-  let cashOrderCount = 0;
-  let qrisOrderCount = 0;
-  let cashRefundTotal = 0;
-
-  let selfOrderCount = 0;
-  let selfOrderTotal = 0;
-  let selfOrderQrisTotal = 0;
-  let selfOrderCashTotal = 0;
-
-  let manualOrderCount = 0;
-  let manualOrderTotal = 0;
-  let manualOrderQrisTotal = 0;
-  let manualOrderCashTotal = 0;
-
+  const financialRows: ShiftOrderFinancialRow[] = [];
   const paidOrders: ShiftOrderSummaryItem[] = [];
   const cancelledOrders: ShiftCancelledOrderItem[] = [];
   const soldProductMap = new Map<
@@ -334,9 +341,11 @@ export async function computeShiftTransactionMetrics(params: {
     const status = (raw.status as OrderStatus) ?? "pending";
     const source = (raw.source as OrderSource) ?? "customer_qr";
     const tableId = (raw.table_id as string | null) ?? null;
-    const tableName =
-      (tableId ? tableMap.get(tableId) : undefined) ??
-      (raw.order_type === "takeaway" ? "Takeaway / Bungkus" : "Tanpa Meja");
+    const tableName = formatOrderDestinationLabel({
+      orderType: String(raw.order_type ?? "dine_in"),
+      tableName: tableId ? tableMap.get(tableId) : null,
+      customerName: (raw.customer_name as string | null) ?? null,
+    });
 
     const subtotal = Number(raw.subtotal ?? 0);
     const discount = Number(raw.discount ?? 0);
@@ -344,45 +353,29 @@ export async function computeShiftTransactionMetrics(params: {
     const taxAmount = Number(raw.tax_amount ?? 0);
     const total = Number(raw.total ?? 0);
     const orderItems = itemsByOrder.get(id) ?? [];
+    const hasRecordedPayment = paymentMethodByOrder.has(id);
+    const method: PaymentMethod =
+      paymentMethodByOrder.get(id) ??
+      (raw.payment_choice as PaymentMethod | undefined) ??
+      "cash";
+    const refundInfo = refundByOrder.get(id);
+    const refundAmt = refundInfo?.amount ?? 0;
+
+    financialRows.push({
+      status,
+      source,
+      paidAt: (raw.paid_at as string | null) ?? null,
+      hasRecordedPayment,
+      paymentMethod: method,
+      subtotal,
+      discount,
+      serviceAmount,
+      taxAmount,
+      total,
+      refundAmount: refundAmt,
+    });
 
     if (status === "paid" || status === "ready" || status === "served") {
-      const method: PaymentMethod =
-        paymentMethodByOrder.get(id) ??
-        (raw.payment_choice as PaymentMethod | undefined) ??
-        "cash";
-
-      grossSales += subtotal;
-      totalDiscount += discount;
-      totalService += serviceAmount;
-      totalTax += taxAmount;
-      netSales += total;
-
-      if (method === "cash") {
-        cashRevenue += total;
-        cashOrderCount += 1;
-      } else {
-        qrisRevenue += total;
-        qrisOrderCount += 1;
-      }
-
-      if (source === "customer_qr") {
-        selfOrderCount += 1;
-        selfOrderTotal += total;
-        if (method === "qris") {
-          selfOrderQrisTotal += total;
-        } else {
-          selfOrderCashTotal += total;
-        }
-      } else {
-        manualOrderCount += 1;
-        manualOrderTotal += total;
-        if (method === "qris") {
-          manualOrderQrisTotal += total;
-        } else {
-          manualOrderCashTotal += total;
-        }
-      }
-
       for (const item of orderItems) {
         const existing = soldProductMap.get(item.productName) ?? {
           productName: item.productName,
@@ -412,10 +405,6 @@ export async function computeShiftTransactionMetrics(params: {
           .join(", "),
       });
     } else if (status === "cancelled" || status === "expired") {
-      const refundInfo = refundByOrder.get(id);
-      const refundAmt = refundInfo?.amount ?? 0;
-      cashRefundTotal += refundAmt;
-
       const cancelReason =
         (raw.cancel_reason as string | null) ??
         refundInfo?.reason ??
@@ -438,6 +427,8 @@ export async function computeShiftTransactionMetrics(params: {
     }
   }
 
+  const financials = summarizeShiftOrderFinancials(financialRows);
+
   const soldItemsSummary = Array.from(soldProductMap.values()).sort(
     (a, b) => b.totalQty - a.totalQty
   );
@@ -445,24 +436,24 @@ export async function computeShiftTransactionMetrics(params: {
   return {
     shiftStartIso: params.shiftStartIso,
     shiftEndIso: params.shiftEndIso,
-    grossSales,
-    totalDiscount,
-    totalService,
-    totalTax,
-    netSales,
-    cashRevenue,
-    qrisRevenue,
-    cashOrderCount,
-    qrisOrderCount,
-    cashRefundTotal,
-    selfOrderCount,
-    selfOrderTotal,
-    selfOrderQrisTotal,
-    selfOrderCashTotal,
-    manualOrderCount,
-    manualOrderTotal,
-    manualOrderQrisTotal,
-    manualOrderCashTotal,
+    grossSales: financials.grossSales,
+    totalDiscount: financials.totalDiscount,
+    totalService: financials.totalService,
+    totalTax: financials.totalTax,
+    netSales: financials.netSales,
+    cashRevenue: financials.cashRevenue,
+    qrisRevenue: financials.qrisRevenue,
+    cashOrderCount: financials.cashOrderCount,
+    qrisOrderCount: financials.qrisOrderCount,
+    cashRefundTotal: financials.cashRefundTotal,
+    selfOrderCount: financials.selfOrderCount,
+    selfOrderTotal: financials.selfOrderTotal,
+    selfOrderQrisTotal: financials.selfOrderQrisTotal,
+    selfOrderCashTotal: financials.selfOrderCashTotal,
+    manualOrderCount: financials.manualOrderCount,
+    manualOrderTotal: financials.manualOrderTotal,
+    manualOrderQrisTotal: financials.manualOrderQrisTotal,
+    manualOrderCashTotal: financials.manualOrderCashTotal,
     paidOrders,
     soldItemsSummary,
     cancelledOrders,
@@ -691,8 +682,8 @@ export async function saveShiftClosingReportAction(rawInput: {
 
   const { error: auditErr } = await admin.from("audit_logs").insert({
     outlet_id: staff.outletId,
-    actor_user_id: staff.userId,
-    actor_role: staff.role,
+    user_id: staff.userId,
+    role: staff.role,
     device,
     ip,
     action: "shift.closed",
@@ -701,6 +692,8 @@ export async function saveShiftClosingReportAction(rawInput: {
     before: null,
     after: report as unknown as Record<string, unknown>,
     reason,
+    prev_hash: "",
+    hash: "",
   });
 
   if (auditErr) {
