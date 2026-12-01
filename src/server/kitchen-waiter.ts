@@ -603,6 +603,7 @@ export async function getKitchenTicketPrintDetail(
 
   return {
     orderId,
+    outletId: String(orderRow.outlet_id ?? staff.outletId),
     orderNo: String(orderRow.order_no),
     outletName: String(outletRes.data?.name ?? "1621 GROUP"),
     outletAddress: (outletRes.data?.address as string | null) ?? null,

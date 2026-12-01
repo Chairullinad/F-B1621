@@ -4,12 +4,16 @@ import {
   assignDistinctOutletColors,
   buildQrStandeeFilename,
   DEFAULT_OUTLET_TABLE_COUNT,
+  filterVisibleOutletsForStaff,
   getStandeeContrastPalette,
   isSafeActionLinkUrl,
   mapOutletRowToSidebarView,
   mapOutletRowToView,
   parseLandingBanners,
   planOutletTableCountSync,
+  resolveScopedReportOutletScope,
+  resolveScopedSingleOutletId,
+  resolveWritableOutletId,
   stripUnwantedBrandSlogan,
 } from "../outlets.ts";
 
@@ -203,5 +207,123 @@ describe("src/lib/outlets.ts", () => {
     assert.deepEqual(expandPlan.toRestoreIds, ["t4", "t5"]);
     assert.deepEqual(expandPlan.toInsertNos, [6]);
     assert.deepEqual(expandPlan.toSoftDeleteIds, []);
+  });
+
+  it("mengisolasi outlet staf non-owner agar tidak bisa membuka atau menyentuh data outlet lain", () => {
+    const allOutlets = [
+      { id: "outlet-a", name: "Cabang A" },
+      { id: "outlet-b", name: "Cabang B" },
+    ];
+
+    // 1. Daftar outlet sidebar/dropdown: Owner melihat semua, non-owner hanya outlet tugasnya
+    assert.equal(
+      filterVisibleOutletsForStaff("owner", "outlet-a", allOutlets).length,
+      2
+    );
+    for (const nonOwner of ["cashier", "warehouse", "kitchen", "waiter"] as const) {
+      const visible = filterVisibleOutletsForStaff(nonOwner, "outlet-a", allOutlets);
+      assert.deepEqual(visible, [{ id: "outlet-a", name: "Cabang A" }]);
+    }
+
+    // 2. Halaman single-outlet (Dashboard / Stok Menu): parameter ?outletId=outlet-b diabaikan untuk non-owner
+    assert.equal(
+      resolveScopedSingleOutletId({
+        role: "cashier",
+        assignedOutletId: "outlet-a",
+        selectedOutletId: "outlet-b",
+        requestedOutletId: "outlet-b",
+        validOutletIds: ["outlet-a", "outlet-b"],
+      }),
+      "outlet-a"
+    );
+    assert.equal(
+      resolveScopedSingleOutletId({
+        role: "owner",
+        assignedOutletId: "outlet-a",
+        selectedOutletId: "outlet-a",
+        requestedOutletId: "outlet-b",
+        validOutletIds: ["outlet-a", "outlet-b"],
+      }),
+      "outlet-b"
+    );
+
+    // 3. Laporan konsolidasi (Keuangan / Audit): non-owner tidak bisa memilih ALL atau outlet-b
+    const cashierScope = resolveScopedReportOutletScope({
+      role: "cashier",
+      assignedOutletId: "outlet-a",
+      selectedOutletId: null,
+      requestedOutletId: "ALL",
+      outlets: allOutlets,
+    });
+    assert.deepEqual(cashierScope, {
+      isHoldingMode: false,
+      selectedOutletId: "outlet-a",
+      outlets: [],
+    });
+
+    const cashierTargetingB = resolveScopedReportOutletScope({
+      role: "cashier",
+      assignedOutletId: "outlet-a",
+      selectedOutletId: null,
+      requestedOutletId: "outlet-b",
+      outlets: allOutlets,
+    });
+    assert.deepEqual(cashierTargetingB, {
+      isHoldingMode: false,
+      selectedOutletId: "outlet-a",
+      outlets: [],
+    });
+
+    const ownerScope = resolveScopedReportOutletScope({
+      role: "owner",
+      assignedOutletId: "outlet-a",
+      selectedOutletId: null,
+      requestedOutletId: "outlet-b",
+      outlets: allOutlets,
+    });
+    assert.equal(ownerScope.isHoldingMode, true);
+    assert.equal(ownerScope.selectedOutletId, "outlet-b");
+    assert.equal(ownerScope.outlets.length, 2);
+
+    // 4. Penulisan jurnal manual: non-owner ditolak jika mencoba mengirim outletId outlet lain
+    assert.equal(
+      resolveWritableOutletId({
+        role: "cashier",
+        assignedOutletId: "outlet-a",
+        requestedOutletId: "outlet-b",
+      }),
+      null
+    );
+    assert.equal(
+      resolveWritableOutletId({
+        role: "cashier",
+        assignedOutletId: "outlet-a",
+      }),
+      "outlet-a"
+    );
+    assert.equal(
+      resolveWritableOutletId({
+        role: "owner",
+        assignedOutletId: "outlet-a",
+        requestedOutletId: "outlet-b",
+        validOutletIds: ["outlet-a", "outlet-b"],
+      }),
+      "outlet-b"
+    );
+
+    // 5. Setelah Owner memindahkan staf dari outlet-a ke outlet-b, akses langsung terikat ke outlet-b saja
+    assert.deepEqual(
+      filterVisibleOutletsForStaff("cashier", "outlet-b", allOutlets),
+      [{ id: "outlet-b", name: "Cabang B" }]
+    );
+    assert.equal(
+      resolveScopedSingleOutletId({
+        role: "cashier",
+        assignedOutletId: "outlet-b",
+        requestedOutletId: "outlet-a",
+        validOutletIds: ["outlet-a", "outlet-b"],
+      }),
+      "outlet-b"
+    );
   });
 });

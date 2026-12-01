@@ -9,6 +9,10 @@ import {
   type FinancialPeriodKey,
 } from "@/lib/datetime";
 import { roundRupiah } from "@/lib/money";
+import {
+  resolveScopedReportOutletScope,
+  resolveWritableOutletId,
+} from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
   AccountingJournalRow,
@@ -126,34 +130,36 @@ export async function getFinancialReportData(params?: {
       }
     : getWibPeriodBounds(activePeriod);
 
-  const outletsRes = await admin
+  const isOwner = staff.role === "owner";
+  const outletsBaseQuery = admin
     .from("outlets")
     .select("id, name")
     .is("deleted_at", null)
     .order("created_at", { ascending: true });
 
-  const outlets = (outletsRes.data ?? []).map((o) => ({
+  const outletsRes = isOwner
+    ? await outletsBaseQuery
+    : await outletsBaseQuery.eq("id", staff.outletId);
+
+  const rawOutlets = (outletsRes.data ?? []).map((o) => ({
     id: String(o.id),
     name: String(o.name),
   }));
+  const outletNameMap = new Map(rawOutlets.map((o) => [o.id, o.name]));
 
-  const isHoldingMode = !staff.selectedOutletId;
-  const requestedOutlet = params?.outletId?.trim();
-  const isValidOutletParam = Boolean(
-    requestedOutlet && outlets.some((o) => o.id === requestedOutlet)
-  );
-
-  const selectedOutletId =
-    requestedOutlet === "ALL"
-      ? "ALL"
-      : isValidOutletParam
-        ? (requestedOutlet as string)
-        : (staff.selectedOutletId ?? "ALL");
+  const { isHoldingMode, selectedOutletId, outlets } =
+    resolveScopedReportOutletScope({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId,
+      requestedOutletId: params?.outletId,
+      outlets: rawOutlets,
+    });
 
   const scopeLabel =
     selectedOutletId === "ALL"
       ? "Semua Outlet (Konsolidasi)"
-      : outlets.find((o) => o.id === selectedOutletId)?.name ?? "Outlet Aktif";
+      : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
 
   let journalsQuery = admin
     .from("accounting_journals")
@@ -573,8 +579,19 @@ export async function createManualAccountingEntryAction(
   }
 
   const admin = createSupabaseAdminClient();
-  const targetOutletId =
-    parsed.data.outletId ?? staff.selectedOutletId ?? staff.outletId;
+  const targetOutletId = resolveWritableOutletId({
+    role: staff.role,
+    assignedOutletId: staff.outletId,
+    selectedOutletId: staff.selectedOutletId,
+    requestedOutletId: parsed.data.outletId,
+  });
+
+  if (!targetOutletId) {
+    return {
+      ok: false,
+      message: "Anda tidak memiliki izin mencatat jurnal untuk outlet lain.",
+    };
+  }
 
   const { data: outletExists } = await admin
     .from("outlets")

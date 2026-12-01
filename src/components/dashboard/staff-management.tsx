@@ -400,6 +400,21 @@ export function StaffManagement({
     nextRole: UserRole,
     nextOutletId: string
   ) {
+    if (member.outlet_id !== nextOutletId) {
+      const currentOutletName =
+        outlets.find((o) => o.id === member.outlet_id)?.name ??
+        member.outletName ??
+        "cabang asal";
+      const targetOutletName =
+        outlets.find((o) => o.id === nextOutletId)?.name ?? "cabang tujuan";
+      const confirmed = window.confirm(
+        `Pindahkan ${member.full_name} dari ${currentOutletName} ke ${targetOutletName}?\n\nSetelah dipindah, akses staf langsung terkunci ke ${targetOutletName} dan tidak membawa data uang/transaksi dari ${currentOutletName}.`
+      );
+      if (!confirmed) {
+        return;
+      }
+    }
+
     startTransition(async () => {
       const res = await updateStaffMemberAction({
         profileId: member.id,
@@ -809,6 +824,9 @@ export function StaffManagement({
                           </option>
                         ))}
                       </select>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Memindahkan cabang akan memutus akses cabang lama secara otomatis tanpa membawa data uang/transaksi sebelumnya.
+                      </p>
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">

@@ -1,0 +1,212 @@
+import type {
+  PrinterPaperSize,
+  PrinterPrintTemplate,
+  PrinterStationRole,
+} from "./types/database.ts";
+
+export interface PrinterStationView {
+  id: string;
+  outletId: string;
+  outletName: string;
+  stationName: string;
+  stationRole: PrinterStationRole;
+  printTemplate: PrinterPrintTemplate;
+  paperSize: PrinterPaperSize;
+  btDeviceId: string | null;
+  btDeviceName: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export const PRINTER_STATION_ROLE_LABELS: Record<PrinterStationRole, string> = {
+  cashier: "Kasir (Struk Pelanggan)",
+  kitchen: "Dapur (Tiket Masak)",
+  checker: "Checker (Salinan Meja)",
+};
+
+export const PRINTER_STATION_ROLE_SHORT_LABELS: Record<
+  PrinterStationRole,
+  string
+> = {
+  cashier: "Kasir",
+  kitchen: "Dapur",
+  checker: "Checker",
+};
+
+export const PRINTER_TEMPLATE_LABELS: Record<PrinterPrintTemplate, string> = {
+  standard: "Standar",
+  compact: "Ringkas (Hemat Kertas)",
+};
+
+export const SUGGESTED_PRINTER_STATIONS: ReadonlyArray<{
+  label: string;
+  role: PrinterStationRole;
+}> = [
+  { label: "Dapur", role: "kitchen" },
+  { label: "Kasir", role: "cashier" },
+  { label: "Checker", role: "checker" },
+];
+
+export type PrinterStationSearchField =
+  | "stationName"
+  | "printTemplate"
+  | "outletName";
+
+/**
+ * Memetakan baris tabel `printer_stations` menjadi view terstruktur untuk UI & cetak.
+ */
+export function mapPrinterStationRow(
+  row: Record<string, unknown>,
+  outletNameMap: ReadonlyMap<string, string>
+): PrinterStationView {
+  const outletId = String(row.outlet_id ?? "");
+  const rawRole = String(row.station_role ?? "cashier");
+  const stationRole: PrinterStationRole =
+    rawRole === "kitchen" || rawRole === "checker" ? rawRole : "cashier";
+  const rawTemplate = String(row.print_template ?? "standard");
+  const printTemplate: PrinterPrintTemplate =
+    rawTemplate === "compact" ? "compact" : "standard";
+  const paperSize: PrinterPaperSize =
+    String(row.paper_size ?? "58mm") === "80mm" ? "80mm" : "58mm";
+
+  return {
+    id: String(row.id),
+    outletId,
+    outletName: outletNameMap.get(outletId) ?? "Outlet",
+    stationName: String(row.station_name ?? "Printer"),
+    stationRole,
+    printTemplate,
+    paperSize,
+    btDeviceId:
+      typeof row.bt_device_id === "string" && row.bt_device_id.trim().length > 0
+        ? row.bt_device_id.trim()
+        : null,
+    btDeviceName:
+      typeof row.bt_device_name === "string" &&
+      row.bt_device_name.trim().length > 0
+        ? row.bt_device_name.trim()
+        : null,
+    isActive: Boolean(row.is_active ?? true),
+    createdAt: String(row.created_at ?? ""),
+    updatedAt: String(row.updated_at ?? ""),
+    deletedAt:
+      typeof row.deleted_at === "string" && row.deleted_at.length > 0
+        ? row.deleted_at
+        : null,
+  };
+}
+
+/**
+ * Menebak peran station printer secara otomatis dari nama station yang diketik user.
+ */
+export function inferStationRoleFromName(name: string): PrinterStationRole {
+  const lower = name.trim().toLowerCase();
+  if (
+    lower.includes("dapur") ||
+    lower.includes("kitchen") ||
+    lower.includes("bar") ||
+    lower.includes("belakang")
+  ) {
+    return "kitchen";
+  }
+  if (lower.includes("checker") || lower.includes("cek")) {
+    return "checker";
+  }
+  return "cashier";
+}
+
+/**
+ * Menyaring daftar printer berdasarkan kata kunci, kolom filter, dan status arsip.
+ */
+export function filterPrinterStations(
+  stations: ReadonlyArray<PrinterStationView>,
+  params: {
+    query?: string;
+    searchBy?: PrinterStationSearchField;
+    showArchived?: boolean;
+  }
+): PrinterStationView[] {
+  const showArchived = Boolean(params.showArchived);
+  const query = (params.query ?? "").trim().toLowerCase();
+  const searchBy: PrinterStationSearchField = params.searchBy ?? "stationName";
+
+  return stations.filter((station) => {
+    const isArchived = station.deletedAt !== null;
+    if (showArchived ? !isArchived : isArchived) {
+      return false;
+    }
+
+    if (!query) {
+      return true;
+    }
+
+    const fieldValue =
+      searchBy === "printTemplate"
+        ? `${PRINTER_TEMPLATE_LABELS[station.printTemplate]} ${station.paperSize}`
+        : searchBy === "outletName"
+          ? station.outletName
+          : `${station.stationName} ${PRINTER_STATION_ROLE_SHORT_LABELS[station.stationRole]} ${station.btDeviceName ?? ""}`;
+
+    return fieldValue.toLowerCase().includes(query);
+  });
+}
+
+/**
+ * Menghasilkan contoh baris preview nota untuk panel kanan Pengaturan Printer.
+ */
+export function buildSamplePrinterPreviewLines(params: {
+  stationName: string;
+  stationRole: PrinterStationRole;
+  printTemplate: PrinterPrintTemplate;
+  outletName: string;
+  paperSize: PrinterPaperSize;
+}): string[] {
+  const divider = params.paperSize === "80mm" ? "--------------------------------" : "------------------------";
+  const headerName = params.stationName.trim() || PRINTER_STATION_ROLE_SHORT_LABELS[params.stationRole];
+  const outletLabel = (params.outletName.trim() || "1621 GROUP").toUpperCase();
+
+  if (params.stationRole === "cashier") {
+    const lines = [
+      divider,
+      outletLabel,
+      `Station: ${headerName} (${PRINTER_TEMPLATE_LABELS[params.printTemplate]})`,
+      divider,
+      "No. Order : #20261201-0001",
+      "Meja      : Meja 5 (Dine-in)",
+      "Bayar     : TUNAI",
+      divider,
+      "2 Ayam Bakar Madu    Rp 84.000",
+    ];
+    if (params.printTemplate === "standard") {
+      lines.push("  * Pedas sedang, sambal pisah");
+    }
+    lines.push("1 Nasi Putih         Rp 10.000");
+    lines.push(divider);
+    lines.push("TOTAL                Rp 94.000");
+    if (params.printTemplate === "standard") {
+      lines.push("Terima kasih atas kunjungan Anda!");
+    }
+    lines.push(divider);
+    return lines;
+  }
+
+  const title =
+    params.stationRole === "checker"
+      ? `CHECKER - ${headerName.toUpperCase()}`
+      : headerName.toUpperCase();
+
+  const lines = [divider, title, outletLabel];
+  if (params.printTemplate === "standard") {
+    lines.push("Meja 5  •  #20261201-0001");
+  }
+  lines.push(divider);
+  lines.push("2 Ayam");
+  if (params.printTemplate === "standard") {
+    lines.push("  * Pedas sedang");
+  }
+  lines.push("1 Nasi");
+  lines.push(divider);
+  return lines;
+}

@@ -9,6 +9,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { getOrderReceiptDetail } from "@/server/cashier";
+import { getActivePrinterStationsForOutlet } from "@/server/printers";
 
 export const dynamic = "force-dynamic";
 
@@ -76,10 +77,15 @@ export default async function StrukOrderPage({
     );
   }
 
+  const printerStations = receipt?.outletId
+    ? await getActivePrinterStationsForOutlet(receipt.outletId)
+    : [];
+
   return (
     <main className="min-h-screen bg-zinc-100 dark:bg-slate-950 print:min-h-0 print:bg-white">
       <ReceiptPrintView
         receipt={receipt}
+        printerStations={printerStations}
         backHref={backTarget.href}
         backLabel={backTarget.label}
       />

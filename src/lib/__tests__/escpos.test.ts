@@ -186,4 +186,31 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(shiftAscii.includes("Rp 530.000"));
     assert.ok(shiftAscii.includes("Modal Receh"));
   });
+
+  it("mendukung header station khusus (Dapur/Checker) dan template ringkas (compact) sesuai lebar kertas", () => {
+    const compactKitchenLines = buildOrderReceiptTextLines(SAMPLE_RECEIPT, {
+      paperSize: "58mm",
+      mode: "kitchen",
+      stationName: "Ramen Belakang",
+      stationRole: "kitchen",
+      printTemplate: "compact",
+    });
+    for (const line of compactKitchenLines) {
+      assert.ok(line.length <= 32);
+    }
+    const compactText = compactKitchenLines.join("\n");
+    assert.ok(compactText.includes("DAPUR: RAMEN BELAKANG"));
+    assert.ok(!compactText.includes("CEK KESESUAIAN PESANAN"));
+
+    const checkerBytes = buildOrderReceiptEscPosBytes(SAMPLE_RECEIPT, {
+      paperSize: "80mm",
+      mode: "kitchen",
+      stationName: "Checker Utama",
+      stationRole: "checker",
+      printTemplate: "standard",
+    });
+    const checkerAscii = Buffer.from(checkerBytes).toString("ascii");
+    assert.ok(checkerAscii.includes("CHECKER: CHECKER UTAMA"));
+    assert.ok(checkerAscii.includes("VERIFIKASI ITEM MEJA SEBELUM ANTAR"));
+  });
 });

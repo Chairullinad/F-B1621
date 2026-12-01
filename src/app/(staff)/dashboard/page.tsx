@@ -20,13 +20,10 @@ interface DashboardPageProps {
 export default async function OwnerDashboardPage({
   searchParams,
 }: DashboardPageProps) {
-  const staff = await requireStaffRole([
-    "owner",
-    "cashier",
-    "warehouse",
-    "kitchen",
-    "waiter",
-  ]);
+  const staff = await requireStaffRole(
+    ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+    "dashboard"
+  );
   const sp = await searchParams;
 
   // Owner belum memilih outlet: tampilkan Portal Holding & Grafik Penjualan Per Outlet
@@ -48,7 +45,10 @@ export default async function OwnerDashboardPage({
 
   const data = await getEsbDashboardAnalytics({
     period: sp.period === "month" ? "month" : "today",
-    outletId: sp.outletId ?? staff.selectedOutletId ?? undefined,
+    outletId:
+      staff.role === "owner"
+        ? (sp.outletId ?? staff.selectedOutletId ?? undefined)
+        : staff.outletId,
     startDate: sp.startDate,
     endDate: sp.endDate,
   });

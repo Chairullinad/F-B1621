@@ -36,10 +36,11 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("owner", "/dapur"), true);
     assert.equal(canRoleAccessPathname("owner", "/antar"), true);
 
-    // Kasir hanya bisa mengakses /kasir, /order-manual, dan /struk/*
+    // Kasir hanya bisa mengakses /kasir, /order-manual, /struk/*, dan /dashboard/printer
     assert.equal(canRoleAccessPathname("cashier", "/kasir"), true);
     assert.equal(canRoleAccessPathname("cashier", "/order-manual"), true);
     assert.equal(canRoleAccessPathname("cashier", "/struk/ord-1"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/printer"), true);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dapur"), false);
     assert.equal(canRoleAccessPathname("cashier", "/antar"), false);
@@ -78,6 +79,7 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/transaksi"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/cabang"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/cabang/edit"), true);
+    assert.equal(canOwnerAccessWithoutOutlet("/dashboard/printer"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/pengaturan-utama"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/staf"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/audit"), true);

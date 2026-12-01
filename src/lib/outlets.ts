@@ -1,3 +1,5 @@
+import type { UserRole } from "./types/database.ts";
+
 export interface LandingBannerItem {
   id: string;
   imageUrl: string;
@@ -474,4 +476,111 @@ export function planOutletTableCountSync(
     toSoftDeleteIds,
     toSoftDeleteNos,
   };
+}
+
+/**
+ * Menyaring daftar outlet yang boleh dilihat staf.
+ * Hanya `owner` yang boleh melihat seluruh cabang; peran lain hanya boleh melihat cabang tugasnya sendiri.
+ */
+export function filterVisibleOutletsForStaff<T extends { id: string }>(
+  role: UserRole,
+  assignedOutletId: string,
+  outlets: ReadonlyArray<T>
+): T[] {
+  if (role === "owner") {
+    return [...outlets];
+  }
+  return outlets.filter((outlet) => outlet.id === assignedOutletId);
+}
+
+/**
+ * Menentukan ID outlet aktif untuk halaman berbasis 1 outlet (Dashboard & Stok Menu).
+ * Non-owner selalu dikunci ke `assignedOutletId`, mengabaikan query parameter `?outletId`.
+ */
+export function resolveScopedSingleOutletId(params: {
+  role: UserRole;
+  assignedOutletId: string;
+  selectedOutletId?: string | null;
+  requestedOutletId?: string | null;
+  validOutletIds: ReadonlyArray<string>;
+}): string {
+  if (params.role !== "owner") {
+    return params.assignedOutletId;
+  }
+
+  const validSet = new Set(params.validOutletIds);
+  const requested = params.requestedOutletId?.trim();
+  if (requested && validSet.has(requested)) {
+    return requested;
+  }
+  if (params.selectedOutletId && validSet.has(params.selectedOutletId)) {
+    return params.selectedOutletId;
+  }
+  return params.assignedOutletId;
+}
+
+/**
+ * Menentukan scope outlet untuk laporan yang mendukung mode konsolidasi `"ALL"` (Keuangan, Transaksi, Audit).
+ * Non-owner selalu dikunci ke `assignedOutletId` tanpa mode Holding dan tanpa daftar outlet lain.
+ */
+export function resolveScopedReportOutletScope<T extends { id: string }>(params: {
+  role: UserRole;
+  assignedOutletId: string;
+  selectedOutletId?: string | null;
+  requestedOutletId?: string | null;
+  outlets: ReadonlyArray<T>;
+}): { isHoldingMode: boolean; selectedOutletId: string; outlets: T[] } {
+  if (params.role !== "owner") {
+    return {
+      isHoldingMode: false,
+      selectedOutletId: params.assignedOutletId,
+      outlets: [],
+    };
+  }
+
+  const isHoldingMode = !params.selectedOutletId;
+  const requested = params.requestedOutletId?.trim();
+  const isValidRequested = Boolean(
+    requested && params.outlets.some((o) => o.id === requested)
+  );
+
+  const selectedOutletId =
+    requested === "ALL"
+      ? "ALL"
+      : isValidRequested
+        ? (requested as string)
+        : (params.selectedOutletId ?? "ALL");
+
+  return {
+    isHoldingMode,
+    selectedOutletId,
+    outlets: [...params.outlets],
+  };
+}
+
+/**
+ * Memvalidasi ID outlet tujuan saat menulis/mencatat data (mis. jurnal akuntansi manual).
+ * Mengembalikan `null` jika non-owner mencoba mengirim `requestedOutletId` ke outlet lain.
+ */
+export function resolveWritableOutletId(params: {
+  role: UserRole;
+  assignedOutletId: string;
+  selectedOutletId?: string | null;
+  requestedOutletId?: string | null;
+  validOutletIds?: ReadonlyArray<string>;
+}): string | null {
+  const requested = params.requestedOutletId?.trim() || null;
+
+  if (params.role !== "owner") {
+    if (requested && requested !== params.assignedOutletId) {
+      return null;
+    }
+    return params.assignedOutletId;
+  }
+
+  const target = requested ?? params.selectedOutletId ?? params.assignedOutletId;
+  if (params.validOutletIds && !params.validOutletIds.includes(target)) {
+    return null;
+  }
+  return target;
 }

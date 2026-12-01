@@ -1,33 +1,43 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
   Bluetooth,
   BluetoothConnected,
   BluetoothOff,
+  CheckCircle2,
   ChefHat,
   ChevronDown,
   ChevronUp,
   Printer,
   Receipt,
+  Settings,
   Smartphone,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   connectBluetoothPrinter,
+  connectBluetoothPrinterForStation,
   disconnectBluetoothPrinter,
+  disconnectBluetoothPrinterForStation,
+  getAllStationPrinterStates,
   getBluetoothPrintCapabilities,
   getBluetoothPrinterState,
+  printEscPosForStation,
   printEscPosOverBluetooth,
+  printOrderToStations,
+  subscribeAllStationPrinterStates,
   subscribeBluetoothPrinterState,
   triggerRawBtPrint,
   tryReconnectSavedBluetoothPrinter,
+  tryReconnectStationPrinters,
   type BluetoothPrintCapabilities,
   type BluetoothPrinterState,
+  type StationPrintOutcome,
 } from "@/lib/bluetooth-printer";
 import { formatDateTimeWIB } from "@/lib/datetime";
 import {
@@ -38,25 +48,42 @@ import {
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
 import {
+  PRINTER_STATION_ROLE_SHORT_LABELS,
+  PRINTER_TEMPLATE_LABELS,
+  type PrinterStationView,
+} from "@/lib/printers";
+import {
   recordReceiptReprintAction,
   type OrderReceiptDetail,
 } from "@/server/cashier";
 import { recordKitchenTicketPrintAction } from "@/server/kitchen-waiter";
+import { bindPrinterBluetoothDeviceAction } from "@/server/printers";
 
 const PAPER_SIZE_STORAGE_KEY = "1621_receipt_paper_size";
 const PRINT_MODE_STORAGE_KEY = "1621_receipt_print_mode";
 
 export function ReceiptPrintView({
   receipt,
+  printerStations = [],
   kitchenOnly = false,
   backHref = "/kasir",
   backLabel = "Kembali ke Kasir",
 }: {
   receipt: OrderReceiptDetail;
+  printerStations?: PrinterStationView[];
   kitchenOnly?: boolean;
   backHref?: string;
   backLabel?: string;
 }) {
+  const applicableStations = useMemo(
+    () =>
+      kitchenOnly
+        ? printerStations.filter((s) => s.stationRole !== "cashier")
+        : printerStations,
+    [kitchenOnly, printerStations]
+  );
+  const hasMultiStations = applicableStations.length > 0;
+
   const [paperSize, setPaperSize] = useState<ReceiptPaperSize>("58mm");
   const [printMode, setPrintMode] = useState<ReceiptPrintMode>(
     kitchenOnly ? "kitchen" : "both"
@@ -68,12 +95,30 @@ export function ReceiptPrintView({
     deviceId: null,
     deviceName: null,
   });
+  const [stationBtStates, setStationBtStates] = useState<
+    Record<string, BluetoothPrinterState>
+  >(() => getAllStationPrinterStates());
+  const [stationOutcomes, setStationOutcomes] = useState<
+    StationPrintOutcome[]
+  >([]);
+  const [busyStationId, setBusyStationId] = useState<string | null>(null);
+  const [isMultiPrinting, setIsMultiPrinting] = useState(false);
   const [capabilities, setCapabilities] =
     useState<BluetoothPrintCapabilities | null>(null);
   const [printerError, setPrinterError] = useState<string | null>(null);
   const [printerSuccess, setPrinterSuccess] = useState<string | null>(null);
   const [showBluetoothPanel, setShowBluetoothPanel] = useState(false);
   const autoprintHandledRef = useRef(false);
+
+  function buildPayloadForStation(station: PrinterStationView): Uint8Array {
+    return buildOrderReceiptEscPosBytes(receipt, {
+      paperSize: station.paperSize,
+      mode: station.stationRole === "cashier" ? "customer" : "kitchen",
+      stationName: station.stationName,
+      stationRole: station.stationRole,
+      printTemplate: station.printTemplate,
+    });
+  }
 
   async function recordPrintAudit(): Promise<void> {
     try {
@@ -113,7 +158,9 @@ export function ReceiptPrintView({
 
   useEffect(() => {
     setCapabilities(getBluetoothPrintCapabilities());
-    const unsubscribe = subscribeBluetoothPrinterState(setPrinterState);
+    const unsubscribeDefault = subscribeBluetoothPrinterState(setPrinterState);
+    const unsubscribeStations =
+      subscribeAllStationPrinterStates(setStationBtStates);
 
     let resolvedPaper: ReceiptPaperSize = "58mm";
     let resolvedMode: ReceiptPrintMode = kitchenOnly ? "kitchen" : "both";
@@ -161,30 +208,84 @@ export function ReceiptPrintView({
     const isAutoprint = params.get("autoprint") === "1";
 
     void (async () => {
-      await tryReconnectSavedBluetoothPrinter();
-      if (cancelled || !isAutoprint || autoprintHandledRef.current) return;
-      autoprintHandledRef.current = true;
+      if (applicableStations.length > 0) {
+        await tryReconnectStationPrinters(
+          applicableStations.map((s) => ({
+            stationId: s.id,
+            btDeviceId: s.btDeviceId,
+            btDeviceName: s.btDeviceName,
+          }))
+        );
 
-      const currentBt = getBluetoothPrinterState();
-      if (currentBt.status === "connected") {
-        try {
-          const payload = buildOrderReceiptEscPosBytes(receipt, {
-            paperSize: resolvedPaper,
-            mode: resolvedMode,
-          });
-          const result = await printEscPosOverBluetooth(payload);
+        if (cancelled || !isAutoprint || autoprintHandledRef.current) return;
+        autoprintHandledRef.current = true;
+
+        const jobs = applicableStations.map((station) => ({
+          stationId: station.id,
+          stationName: station.stationName,
+          btDeviceId: station.btDeviceId,
+          btDeviceName: station.btDeviceName,
+          bytes: buildPayloadForStation(station),
+        }));
+
+        const latestStates = getAllStationPrinterStates();
+        const readyJobs = jobs.filter(
+          (j) => latestStates[j.stationId]?.status === "connected"
+        );
+
+        if (readyJobs.length > 0) {
+          const result = await printOrderToStations(readyJobs);
           if (!cancelled) {
-            setPrinterSuccess(
-              `Struk #${receipt.orderNo} otomatis dicetak ke Bluetooth (${result.deviceName}).`
+            setStationOutcomes(result.outcomes);
+            if (result.successCount > 0) {
+              const printedNames = result.outcomes
+                .filter((o) => o.ok)
+                .map((o) => `${o.stationName} (${o.deviceName})`)
+                .join(" + ");
+              setPrinterSuccess(
+                `Struk #${receipt.orderNo} otomatis dicetak ke: ${printedNames}.`
+              );
+              toast.success(`Otomatis tercetak ke ${result.successCount} printer.`);
+              await recordPrintAudit();
+            }
+          }
+          if (readyJobs.length === jobs.length && result.failureCount === 0) {
+            return;
+          }
+          if (!cancelled && readyJobs.length < jobs.length) {
+            setShowBluetoothPanel(true);
+            setPrinterError(
+              "Sebagian printer belum tersambung otomatis di browser ini. Silakan klik Hubungkan BT pada panel printer di bawah."
             );
-            toast.success(
-              `Struk dikirim ke printer Bluetooth (${result.deviceName}).`
-            );
-            await recordPrintAudit();
           }
           return;
-        } catch {
-          // Jatuhkan ke window.print() bila auto Bluetooth gagal
+        }
+      } else {
+        await tryReconnectSavedBluetoothPrinter();
+        if (cancelled || !isAutoprint || autoprintHandledRef.current) return;
+        autoprintHandledRef.current = true;
+
+        const currentBt = getBluetoothPrinterState();
+        if (currentBt.status === "connected") {
+          try {
+            const payload = buildOrderReceiptEscPosBytes(receipt, {
+              paperSize: resolvedPaper,
+              mode: resolvedMode,
+            });
+            const result = await printEscPosOverBluetooth(payload);
+            if (!cancelled) {
+              setPrinterSuccess(
+                `Struk #${receipt.orderNo} otomatis dicetak ke Bluetooth (${result.deviceName}).`
+              );
+              toast.success(
+                `Struk dikirim ke printer Bluetooth (${result.deviceName}).`
+              );
+              await recordPrintAudit();
+            }
+            return;
+          } catch {
+            // Jatuhkan ke window.print() bila auto Bluetooth gagal
+          }
         }
       }
 
@@ -197,7 +298,8 @@ export function ReceiptPrintView({
 
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribeDefault();
+      unsubscribeStations();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [receipt.orderId]);
@@ -229,6 +331,56 @@ export function ReceiptPrintView({
   async function handlePrintBluetooth() {
     setPrinterError(null);
     setPrinterSuccess(null);
+    setStationOutcomes([]);
+
+    if (hasMultiStations) {
+      setIsMultiPrinting(true);
+      try {
+        const result = await printOrderToStations(
+          applicableStations.map((station) => ({
+            stationId: station.id,
+            stationName: station.stationName,
+            btDeviceId: station.btDeviceId,
+            btDeviceName: station.btDeviceName,
+            bytes: buildPayloadForStation(station),
+          }))
+        );
+        setStationOutcomes(result.outcomes);
+
+        const successes = result.outcomes.filter((o) => o.ok);
+        const failures = result.outcomes.filter((o) => !o.ok);
+
+        if (successes.length > 0) {
+          await recordPrintAudit();
+          const labelList = successes
+            .map((o) => `${o.stationName} (${o.deviceName})`)
+            .join(", ");
+          setPrinterSuccess(
+            `Berhasil cetak ke ${successes.length}/${applicableStations.length} printer: ${labelList}.`
+          );
+          toast.success(
+            `Tercetak ke ${successes.length} printer (${successes.map((s) => s.stationName).join(" + ")}).`
+          );
+        }
+
+        if (failures.length > 0) {
+          setShowBluetoothPanel(true);
+          const failMsg = failures
+            .map((f) => `${f.stationName}: ${f.error ?? "belum terhubung"}`)
+            .join(" | ");
+          setPrinterError(failMsg);
+          toast.error(
+            failures.length === applicableStations.length
+              ? "Printer belum terhubung di perangkat ini. Hubungkan di panel Pengaturan Printer di bawah."
+              : `Sebagian printer gagal: ${failures.map((f) => f.stationName).join(", ")}.`
+          );
+        }
+      } finally {
+        setIsMultiPrinting(false);
+      }
+      return;
+    }
+
     try {
       const payload = buildOrderReceiptEscPosBytes(receipt, {
         paperSize,
@@ -246,6 +398,65 @@ export function ReceiptPrintView({
           : "Gagal mencetak ke printer Bluetooth.";
       setPrinterError(msg);
       toast.error(msg);
+    }
+  }
+
+  async function handleConnectSingleStation(station: PrinterStationView) {
+    setPrinterError(null);
+    setPrinterSuccess(null);
+    setBusyStationId(station.id);
+    try {
+      const btState = await connectBluetoothPrinterForStation(station.id);
+      const bindRes = await bindPrinterBluetoothDeviceAction({
+        stationId: station.id,
+        btDeviceId: btState.deviceId,
+        btDeviceName: btState.deviceName,
+      });
+      const devLabel = btState.deviceName ?? "Printer Thermal";
+      if (bindRes.ok) {
+        setPrinterSuccess(
+          `Station "${station.stationName}" terhubung & tersimpan ke ${devLabel}.`
+        );
+        toast.success(`${station.stationName} -> ${devLabel}`);
+      } else {
+        setPrinterSuccess(`Station "${station.stationName}" terhubung ke ${devLabel}.`);
+        toast.success(`Terhubung ke ${devLabel}`);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Gagal menghubungkan printer ${station.stationName}.`;
+      setPrinterError(msg);
+      toast.error(msg);
+    } finally {
+      setBusyStationId(null);
+    }
+  }
+
+  async function handlePrintSingleStation(station: PrinterStationView) {
+    setPrinterError(null);
+    setPrinterSuccess(null);
+    setBusyStationId(station.id);
+    try {
+      const payload = buildPayloadForStation(station);
+      const res = await printEscPosForStation(station.id, payload, {
+        btDeviceId: station.btDeviceId,
+        btDeviceName: station.btDeviceName,
+      });
+      await recordPrintAudit();
+      const msg = `Cetak ke ${station.stationName} (${res.deviceName}) berhasil!`;
+      setPrinterSuccess(msg);
+      toast.success(msg);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Gagal mencetak ke ${station.stationName}.`;
+      setPrinterError(msg);
+      toast.error(msg);
+    } finally {
+      setBusyStationId(null);
     }
   }
 
@@ -292,8 +503,28 @@ export function ReceiptPrintView({
 
   const totalQty = receipt.items.reduce((acc, item) => acc + item.qty, 0);
   const isBtBusy =
-    printerState.status === "connecting" || printerState.status === "printing";
+    printerState.status === "connecting" ||
+    printerState.status === "printing" ||
+    isMultiPrinting ||
+    busyStationId !== null;
   const isBtConnected = printerState.status === "connected";
+  const connectedStationCount = applicableStations.filter(
+    (s) => stationBtStates[s.id]?.status === "connected"
+  ).length;
+  const multiPrintButtonLabel =
+    isMultiPrinting
+      ? `Mencetak (${applicableStations.length} Printer)...`
+      : hasMultiStations
+        ? applicableStations.length > 1
+          ? `Cetak ${applicableStations.map((s) => s.stationName).join(" + ")}`
+          : `Cetak ${applicableStations[0]?.stationName ?? "Bluetooth"}`
+        : printerState.status === "printing"
+          ? "Mencetak..."
+          : isBtConnected
+            ? printCount > 0
+              ? "Cetak Ulang Bluetooth"
+              : "Cetak Bluetooth"
+            : "Hubungkan & Cetak Bluetooth";
 
   return (
     <div className="mx-auto max-w-2xl space-y-4 px-4 py-6 print:max-w-none print:p-0">
@@ -344,13 +575,7 @@ export function ReceiptPrintView({
               onClick={handlePrintBluetooth}
             >
               <Bluetooth className="mr-1.5 h-4 w-4" />
-              {printerState.status === "printing"
-                ? "Mencetak..."
-                : isBtConnected
-                  ? printCount > 0
-                    ? "Cetak Ulang Bluetooth"
-                    : "Cetak Bluetooth"
-                  : "Hubungkan & Cetak Bluetooth"}
+              {multiPrintButtonLabel}
             </Button>
             <Button
               type="button"
@@ -364,7 +589,7 @@ export function ReceiptPrintView({
           </div>
         </div>
 
-        {/* Panel Koneksi Printer Thermal Bluetooth (Default: Tersembunyi / Collapse) */}
+        {/* Panel Koneksi Printer Thermal Bluetooth (Multi-Printer Station / Single Fallback) */}
         <div className="rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60">
           <button
             type="button"
@@ -374,18 +599,36 @@ export function ReceiptPrintView({
           >
             <div className="flex flex-wrap items-center gap-2">
               <Bluetooth className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-              <span>Pengaturan Printer Bluetooth &amp; RawBT</span>
-              <span
-                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  isBtConnected
-                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                    : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                }`}
-              >
-                {isBtConnected
-                  ? printerState.deviceName ?? "Terhubung"
-                  : "Belum terhubung"}
+              <span>
+                {hasMultiStations
+                  ? "Status Multi-Printer Bluetooth (Kasir + Dapur)"
+                  : "Pengaturan Printer Bluetooth & RawBT"}
               </span>
+              {hasMultiStations ? (
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    connectedStationCount === applicableStations.length
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : connectedStationCount > 0
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                        : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  {connectedStationCount}/{applicableStations.length} printer siap
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    isBtConnected
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  {isBtConnected
+                    ? printerState.deviceName ?? "Terhubung"
+                    : "Belum terhubung"}
+                </span>
+              )}
             </div>
             <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               <span>{showBluetoothPanel ? "Sembunyikan" : "Extend"}</span>
@@ -398,77 +641,215 @@ export function ReceiptPrintView({
           </button>
 
           {showBluetoothPanel && (
-            <div className="space-y-2.5 border-t border-slate-200 p-3 dark:border-slate-800">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-medium">
-                  {isBtConnected ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                      <BluetoothConnected className="h-3.5 w-3.5" />
-                      Terhubung: {printerState.deviceName ?? "Printer Thermal"}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-200 px-2.5 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                      <BluetoothOff className="h-3.5 w-3.5" />
-                      {printerState.status === "connecting"
-                        ? "Menghubungkan Bluetooth..."
-                        : "Printer Bluetooth belum terhubung"}
-                    </span>
-                  )}
-                  <span className="text-slate-500 dark:text-slate-400">
-                    ESC/POS ({paperSize === "58mm" ? "32 kolom" : "48 kolom"})
-                  </span>
+            <div className="space-y-3 border-t border-slate-200 p-3 dark:border-slate-800">
+              {hasMultiStations ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Setiap station mencetak format sesuai perannya dalam 1x klik tombol cetak di atas.
+                    </p>
+                    <Link
+                      href="/dashboard/printer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E88E5] hover:underline"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>Atur Printer Station</span>
+                    </Link>
+                  </div>
+
+                  <div className="space-y-2">
+                    {applicableStations.map((station) => {
+                      const stState = stationBtStates[station.id];
+                      const stConnected = stState?.status === "connected";
+                      const stBusy = busyStationId === station.id;
+                      const lastOutcome = stationOutcomes.find(
+                        (o) => o.stationId === station.id
+                      );
+
+                      return (
+                        <div
+                          key={station.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                              <span>{station.stationName}</span>
+                              <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                                {PRINTER_STATION_ROLE_SHORT_LABELS[station.stationRole]} •{" "}
+                                {PRINTER_TEMPLATE_LABELS[station.printTemplate]} ({station.paperSize})
+                              </span>
+                              {stConnected ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                                  <BluetoothConnected className="h-3 w-3" />
+                                  {stState?.deviceName ?? station.btDeviceName ?? "Terhubung"}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                                  <BluetoothOff className="h-3 w-3" />
+                                  {station.btDeviceName
+                                    ? `Tersimpan: ${station.btDeviceName}`
+                                    : "Belum di-pair"}
+                                </span>
+                              )}
+                            </div>
+
+                            {lastOutcome && (
+                              <div
+                                className={`flex items-center gap-1 text-[11px] ${
+                                  lastOutcome.ok
+                                    ? "text-emerald-700 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                }`}
+                              >
+                                {lastOutcome.ok ? (
+                                  <>
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    <span>Tercetak ke {lastOutcome.deviceName}</span>
+                                  </>
+                                ) : (
+                                  <span>{lastOutcome.error}</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isBtBusy || stBusy}
+                              onClick={() =>
+                                void handleConnectSingleStation(station)
+                              }
+                              className="min-h-9 text-xs"
+                            >
+                              <Bluetooth className="mr-1 h-3.5 w-3.5 text-[#1E88E5]" />
+                              {stConnected || station.btDeviceName
+                                ? "Ganti BT"
+                                : "Hubungkan BT"}
+                            </Button>
+
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isBtBusy || stBusy}
+                              onClick={() =>
+                                void handlePrintSingleStation(station)
+                              }
+                              className="min-h-9 text-xs"
+                            >
+                              <Printer className="mr-1 h-3.5 w-3.5" />
+                              Cetak Saja
+                            </Button>
+
+                            {stConnected && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={isBtBusy}
+                                onClick={() =>
+                                  disconnectBluetoothPrinterForStation(station.id)
+                                }
+                                className="min-h-9 text-xs text-rose-600"
+                              >
+                                Putus
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    {isBtConnected ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                        <BluetoothConnected className="h-3.5 w-3.5" />
+                        Terhubung: {printerState.deviceName ?? "Printer Thermal"}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-200 px-2.5 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        <BluetoothOff className="h-3.5 w-3.5" />
+                        {printerState.status === "connecting"
+                          ? "Menghubungkan Bluetooth..."
+                          : "Printer Bluetooth belum terhubung"}
+                      </span>
+                    )}
+                    <span className="text-slate-500 dark:text-slate-400">
+                      ESC/POS ({paperSize === "58mm" ? "32 kolom" : "48 kolom"})
+                    </span>
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="min-h-[44px]"
-                    disabled={isBtBusy}
-                    onClick={handleConnectBluetooth}
-                  >
-                    <Bluetooth className="mr-1.5 h-3.5 w-3.5" />
-                    {isBtConnected ? "Ganti Printer" : "Pilih Printer Bluetooth"}
-                  </Button>
-
-                  {isBtConnected && (
-                    <>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Link href="/dashboard/printer">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         className="min-h-[44px]"
-                        disabled={isBtBusy}
-                        onClick={handleTestPrintBluetooth}
                       >
-                        Test Print
+                        <Settings className="mr-1.5 h-3.5 w-3.5" />
+                        Atur Multi-Printer
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="min-h-[44px] text-rose-600 hover:text-rose-700"
-                        disabled={isBtBusy}
-                        onClick={handleDisconnectBluetooth}
-                      >
-                        Putuskan
-                      </Button>
-                    </>
-                  )}
+                    </Link>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="min-h-[44px]"
-                    onClick={handleRawBtPrint}
-                    title="Untuk printer thermal Bluetooth Classic (SPP) di perangkat Android via aplikasi RawBT"
-                  >
-                    <Smartphone className="mr-1.5 h-3.5 w-3.5" />
-                    Cetak via RawBT (Android)
-                  </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-[44px]"
+                      disabled={isBtBusy}
+                      onClick={handleConnectBluetooth}
+                    >
+                      <Bluetooth className="mr-1.5 h-3.5 w-3.5" />
+                      {isBtConnected ? "Ganti Printer" : "Pilih Printer Bluetooth"}
+                    </Button>
+
+                    {isBtConnected && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-[44px]"
+                          disabled={isBtBusy}
+                          onClick={handleTestPrintBluetooth}
+                        >
+                          Test Print
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-[44px] text-rose-600 hover:text-rose-700"
+                          disabled={isBtBusy}
+                          onClick={handleDisconnectBluetooth}
+                        >
+                          Putuskan
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-800 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px]"
+                  onClick={handleRawBtPrint}
+                  title="Untuk printer thermal Bluetooth Classic (SPP) di perangkat Android via aplikasi RawBT"
+                >
+                  <Smartphone className="mr-1.5 h-3.5 w-3.5" />
+                  Cetak via RawBT (Android)
+                </Button>
               </div>
 
               {capabilities && !capabilities.isSecureContext && (

@@ -13,11 +13,14 @@ interface StokMenuPageProps {
 export default async function StokMenuPage({
   searchParams,
 }: StokMenuPageProps) {
-  await requireStaffRole(["owner", "cashier", "warehouse", "kitchen", "waiter"]);
+  const staff = await requireStaffRole(
+    ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+    "dashboard"
+  );
   const sp = await searchParams;
 
   const data = await getMenuStockPageData({
-    outletId: sp.outletId,
+    outletId: staff.role === "owner" ? sp.outletId : staff.outletId,
   });
 
   return <MenuStockManager initialData={data} />;

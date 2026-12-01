@@ -488,3 +488,22 @@ export interface AccountingJournalRow {
   created_by: string | null;
   created_at: string;
 }
+
+export type PrinterStationRole = "cashier" | "kitchen" | "checker";
+export type PrinterPrintTemplate = "standard" | "compact";
+export type PrinterPaperSize = "58mm" | "80mm";
+
+export interface PrinterStationRow {
+  id: string;
+  outlet_id: string;
+  station_name: string;
+  station_role: PrinterStationRole;
+  print_template: PrinterPrintTemplate;
+  paper_size: PrinterPaperSize;
+  bt_device_id: string | null;
+  bt_device_name: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}

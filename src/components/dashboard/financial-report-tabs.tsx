@@ -285,25 +285,27 @@ export function FinancialReportTabs({
               <Download className="h-4 w-4 text-slate-500" />
               <span>Export CSV</span>
             </button>
-            <button
-              type="button"
-              disabled={isLoadingPreview}
-              onClick={handleToggleEmailPreview}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
-            >
-              {showEmailTemplatePreview ? (
-                <EyeOff className="h-4 w-4 text-slate-500" />
-              ) : (
-                <Eye className="h-4 w-4 text-slate-500" />
-              )}
-              <span>
-                {isLoadingPreview
-                  ? "Memuat Template..."
-                  : showEmailTemplatePreview
-                    ? "Tutup Template Email"
-                    : "Template Email Harian"}
-              </span>
-            </button>
+            {initialData.outlets.length > 0 && (
+              <button
+                type="button"
+                disabled={isLoadingPreview}
+                onClick={handleToggleEmailPreview}
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+              >
+                {showEmailTemplatePreview ? (
+                  <EyeOff className="h-4 w-4 text-slate-500" />
+                ) : (
+                  <Eye className="h-4 w-4 text-slate-500" />
+                )}
+                <span>
+                  {isLoadingPreview
+                    ? "Memuat Template..."
+                    : showEmailTemplatePreview
+                      ? "Tutup Template Email"
+                      : "Template Email Harian"}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

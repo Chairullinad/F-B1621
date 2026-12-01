@@ -25,7 +25,7 @@ import { toast } from "sonner";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { unlockAudioContext } from "@/lib/audio";
 import {
-  getRequiredPermissionForPathname,
+  canRoleAccessPathname,
   hasUserPermission,
   ROLE_LABELS_ID,
   type StaffNavItem,
@@ -145,6 +145,7 @@ export function StaffSidebarShell({
     [cancelPendingPrefetch, pathname, prefetchRouteOnce]
   );
 
+  const isOwner = staff.role === "owner";
   const [optimisticOutletId, setOptimisticOutletId] = React.useState<
     string | null | undefined
   >(activeOutletId);
@@ -152,19 +153,26 @@ export function StaffSidebarShell({
     setOptimisticOutletId(activeOutletId);
   }, [activeOutletId]);
 
-  const isHoldingMode = staff.role === "owner" && !optimisticOutletId;
+  const effectiveOutletId = isOwner ? optimisticOutletId : activeOutletId;
+  const isHoldingMode = isOwner && !effectiveOutletId;
+  const canViewDashboard = hasUserPermission(
+    staff.role,
+    staff.customPermissions,
+    "dashboard"
+  );
 
   const currentOutlet = React.useMemo(() => {
     if (isHoldingMode) {
       return null;
     }
     return (
-      outlets.find((o) => o.id === optimisticOutletId) ??
-      (staff.role !== "owner" ? (outlets[0] ?? null) : null)
+      outlets.find((o) => o.id === effectiveOutletId) ??
+      (!isOwner ? (outlets[0] ?? null) : null)
     );
-  }, [outlets, optimisticOutletId, isHoldingMode, staff.role]);
+  }, [outlets, effectiveOutletId, isHoldingMode, isOwner]);
 
   const handleSwitchOutlet = (targetId: string) => {
+    if (!isOwner) return;
     setOutletMenuOpen(false);
     setOptimisticOutletId(targetId);
     startSwitchTransition(async () => {
@@ -185,6 +193,7 @@ export function StaffSidebarShell({
   };
 
   const handleLeaveOutlet = () => {
+    if (!isOwner) return;
     setOutletMenuOpen(false);
     setOptimisticOutletId(null);
     startSwitchTransition(async () => {
@@ -302,6 +311,7 @@ export function StaffSidebarShell({
         roles: ["owner"],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
           { href: "/dashboard/pengaturan", label: "Pajak, Servis, dan QRIS" },
@@ -340,6 +350,7 @@ export function StaffSidebarShell({
           roles: ["owner"],
           items: [
             { href: "/dashboard/cabang", label: "Setting Outlet" },
+            { href: "/dashboard/printer", label: "Pengaturan Printer" },
             { href: "/dashboard/pengaturan-utama", label: "Notifikasi & Report Harian" },
             { href: "/dashboard/staf", label: "Kelola Staf & Hak Akses" },
             { href: "/dashboard/audit", label: "Jejak Audit Sistem" },
@@ -423,6 +434,7 @@ export function StaffSidebarShell({
         roles: [staff.role],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
           { href: "/dashboard/pengaturan", label: "Pajak, Servis, dan QRIS" },
@@ -460,9 +472,11 @@ export function StaffSidebarShell({
             }
             const allowedChildren = item.children.filter((child) => {
               const childPath = child.href.split("?")[0] ?? child.href;
-              const perm = getRequiredPermissionForPathname(childPath);
-              if (!perm) return true;
-              return hasUserPermission(staff.role, staff.customPermissions, perm);
+              return canRoleAccessPathname(
+                staff.role,
+                childPath,
+                staff.customPermissions
+              );
             });
             return { ...item, children: allowedChildren };
           })
@@ -471,9 +485,11 @@ export function StaffSidebarShell({
               return item.children.length > 0;
             }
             const itemPath = item.href.split("?")[0] ?? item.href;
-            const perm = getRequiredPermissionForPathname(itemPath);
-            if (!perm) return true;
-            return hasUserPermission(staff.role, staff.customPermissions, perm);
+            return canRoleAccessPathname(
+              staff.role,
+              itemPath,
+              staff.customPermissions
+            );
           }),
       }))
       .filter((group) => group.items.length > 0);
@@ -919,8 +935,8 @@ export function StaffSidebarShell({
               </button>
             )}
 
-            {/* Tombol Tips Bisnis di Topbar Biru (Persis ESB POSLite) */}
-            {!isHoldingMode && (
+            {/* Tombol Tips Bisnis di Topbar Biru (Hanya untuk akun dengan akses Dashboard) */}
+            {!isHoldingMode && canViewDashboard && (
               <Link
                 href="/dashboard#tips-bisnis"
                 className="hidden sm:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors"
@@ -939,7 +955,11 @@ export function StaffSidebarShell({
                 type="button"
                 onClick={() => setOutletMenuOpen(!outletMenuOpen)}
                 className="flex items-center gap-2.5 rounded-xl bg-white/15 hover:bg-white/25 dark:bg-slate-800 text-white px-3 py-1.5 text-xs transition-all border border-white/20 dark:border-slate-700 cursor-pointer"
-                title="Profil Pengguna & Pilihan Outlet"
+                title={
+                  isOwner
+                    ? "Profil Pengguna & Pilihan Outlet"
+                    : "Profil Pengguna & Cabang Penugasan"
+                }
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#1E88E5] shadow-2xs overflow-hidden">
                   {currentOutlet?.logoUrl ? (
@@ -949,7 +969,7 @@ export function StaffSidebarShell({
                       alt={currentOutlet.name}
                       className="h-full w-full object-contain p-0.5"
                     />
-                  ) : currentOutlet ? (
+                  ) : currentOutlet || !isOwner ? (
                     <Store className="h-4 w-4" />
                   ) : (
                     <Building2 className="h-4 w-4" />
@@ -958,7 +978,11 @@ export function StaffSidebarShell({
                 <div className="hidden text-left sm:block">
                   <div className="text-xs font-semibold leading-tight flex items-center gap-1.5 text-white">
                     <span className="truncate max-w-[160px]">
-                      {currentOutlet ? currentOutlet.name : "Semua Usaha (Owner)"}
+                      {currentOutlet
+                        ? currentOutlet.name
+                        : isOwner
+                          ? "Semua Usaha (Owner)"
+                          : "Cabang Penugasan"}
                     </span>
                     <ChevronDown className="h-3.5 w-3.5 text-white/80" />
                   </div>
@@ -989,7 +1013,7 @@ export function StaffSidebarShell({
                       </div>
                     </div>
 
-                    {staff.role === "owner" && currentOutlet && (
+                    {isOwner && currentOutlet && (
                       <div className="pb-1.5 mb-1.5 border-b border-slate-100 dark:border-slate-800">
                         <button
                           type="button"
@@ -1003,44 +1027,66 @@ export function StaffSidebarShell({
                       </div>
                     )}
 
-                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                      {isHoldingMode ? "Masuk ke Outlet" : "Pilih Outlet"}
-                    </div>
+                    {isOwner ? (
+                      <>
+                        <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                          {isHoldingMode ? "Masuk ke Outlet" : "Pilih Outlet"}
+                        </div>
 
-                    <div className="space-y-1 max-h-60 overflow-y-auto">
-                      {outlets.map((out) => {
-                        const isSelected = Boolean(currentOutlet && out.id === currentOutlet.id);
-                        return (
-                          <button
-                            key={out.id}
-                            type="button"
-                            onClick={() => handleSwitchOutlet(out.id)}
-                            disabled={isSwitchingOutlet}
-                            className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
-                              isSelected
-                                ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
-                                : "hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 truncate">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full shrink-0 border border-white/50"
-                                style={{ backgroundColor: out.themeColor }}
-                              />
-                              <div className="truncate">
-                                <div className="truncate font-semibold">{out.name}</div>
-                                <div className="text-[11px] text-slate-400 truncate">
-                                  {out.description || "Outlet f&b1621"}
+                        <div className="space-y-1 max-h-60 overflow-y-auto">
+                          {outlets.map((out) => {
+                            const isSelected = Boolean(currentOutlet && out.id === currentOutlet.id);
+                            return (
+                              <button
+                                key={out.id}
+                                type="button"
+                                onClick={() => handleSwitchOutlet(out.id)}
+                                disabled={isSwitchingOutlet}
+                                className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
+                                  isSelected
+                                    ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
+                                    : "hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 truncate">
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full shrink-0 border border-white/50"
+                                    style={{ backgroundColor: out.themeColor }}
+                                  />
+                                  <div className="truncate">
+                                    <div className="truncate font-semibold">{out.name}</div>
+                                    <div className="text-[11px] text-slate-400 truncate">
+                                      {out.description || "Outlet f&b1621"}
+                                    </div>
+                                  </div>
                                 </div>
-                              </div>
-                            </div>
-                            {isSelected && (
-                              <span className="text-[#1E88E5] dark:text-sky-400 font-bold text-xs">✓</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                                {isSelected && (
+                                  <span className="text-[#1E88E5] dark:text-sky-400 font-bold text-xs">✓</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 mb-1">
+                        <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                          Cabang Penugasan
+                        </div>
+                        <div className="mt-1 flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0 border border-white/50"
+                            style={{ backgroundColor: currentOutlet?.themeColor ?? "#0284C7" }}
+                          />
+                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {currentOutlet?.name ?? "Outlet Terdaftar"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                          Akses terkunci pada cabang ini. Hanya Owner yang dapat memindahkan cabang karyawan.
+                        </p>
+                      </div>
+                    )}
 
                     {staff.role === "owner" && (
                       <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800">

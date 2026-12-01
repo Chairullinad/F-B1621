@@ -1,6 +1,10 @@
 "use server";
 
 import { parseWibDateRange } from "@/lib/datetime";
+import {
+  filterVisibleOutletsForStaff,
+  resolveScopedSingleOutletId,
+} from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus, PaymentMethod, UserRole } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
@@ -186,7 +190,10 @@ export async function getEsbDashboardAnalytics(params?: {
   startDate?: string;
   endDate?: string;
 }): Promise<EsbDashboardAnalyticsData> {
-  const staff = await requireStaffRole(["owner", "cashier", "warehouse", "kitchen", "waiter"]);
+  const staff = await requireStaffRole(
+    ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+    "dashboard"
+  );
   const admin = createSupabaseAdminClient();
 
   const customRange = parseWibDateRange(params?.startDate, params?.endDate);
@@ -204,22 +211,43 @@ export async function getEsbDashboardAnalytics(params?: {
         },
       }
     : getWibPeriodBounds(selectedPeriod);
-  const activeOutletId = params?.outletId ?? staff.outletId;
 
-  // Jalankan query daftar outlet, pesanan periode ini & sebelumnya, bahan baku, produk, dan kategori secara paralel
+  const outletsQuery = admin
+    .from("outlets")
+    .select("id, name")
+    .is("deleted_at", null)
+    .order("created_at", { ascending: true });
+
+  const outletsRes =
+    staff.role === "owner"
+      ? await outletsQuery
+      : await outletsQuery.eq("id", staff.outletId);
+
+  const rawOutlets = (outletsRes.data ?? []).map((o) => ({
+    id: String(o.id),
+    name: String(o.name),
+  }));
+  const availableOutlets = filterVisibleOutletsForStaff(
+    staff.role,
+    staff.outletId,
+    rawOutlets
+  );
+  const activeOutletId = resolveScopedSingleOutletId({
+    role: staff.role,
+    assignedOutletId: staff.outletId,
+    selectedOutletId: staff.selectedOutletId,
+    requestedOutletId: params?.outletId,
+    validOutletIds: availableOutlets.map((o) => o.id),
+  });
+
+  // Jalankan query pesanan periode ini & sebelumnya, bahan baku, produk, dan kategori secara paralel
   const [
-    outletsRes,
     curOrders,
     prevOrders,
     ingredientsRes,
     productsRes,
     categoriesRes,
   ] = await Promise.all([
-    admin
-      .from("outlets")
-      .select("id, name")
-      .is("deleted_at", null)
-      .order("created_at", { ascending: true }),
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
         .from("orders")
@@ -257,11 +285,6 @@ export async function getEsbDashboardAnalytics(params?: {
       .select("id, name")
       .eq("outlet_id", activeOutletId),
   ]);
-
-  const availableOutlets = (outletsRes.data ?? []).map((o) => ({
-    id: String(o.id),
-    name: String(o.name),
-  }));
 
   const activeOutletName =
     availableOutlets.find((o) => o.id === activeOutletId)?.name ?? "1621F&B Pusat";
