@@ -36,11 +36,22 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("owner", "/dapur"), true);
     assert.equal(canRoleAccessPathname("owner", "/antar"), true);
 
-    // Kasir hanya bisa mengakses /kasir, /order-manual, /struk/*, dan /dashboard/printer
+    // Kasir dapat mengakses /kasir, /order-manual, /struk/*, /dashboard/transaksi, /dashboard/printer, dan Daftar Menu & Kategori (/dashboard/produk, /dashboard/kategori),
+    // namun tetap diblokir dari pengaturan cabang/meja/landing-page, dashboard analitik, dan laporan keuangan laba rugi.
     assert.equal(canRoleAccessPathname("cashier", "/kasir"), true);
     assert.equal(canRoleAccessPathname("cashier", "/order-manual"), true);
     assert.equal(canRoleAccessPathname("cashier", "/struk/ord-1"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/transaksi"), true);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/printer"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/produk"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/kategori"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/keuangan"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/audit"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/staf"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/meja"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/landing-page"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/cabang"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/pengaturan"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dapur"), false);
     assert.equal(canRoleAccessPathname("cashier", "/antar"), false);
@@ -51,6 +62,9 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/waste"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/supplier"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/transfer-stok"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/produk"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/kategori"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/printer"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/kasir"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dapur"), false);
@@ -61,6 +75,8 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("kitchen", "/dapur/struk/ord-1"), true);
     assert.equal(canRoleAccessPathname("kitchen", "/kasir"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/struk/ord-1"), false);
+    assert.equal(canRoleAccessPathname("kitchen", "/dashboard/produk"), false);
+    assert.equal(canRoleAccessPathname("kitchen", "/dashboard/printer"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/dashboard"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/antar"), false);
 
@@ -68,6 +84,8 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("waiter", "/antar"), true);
     assert.equal(canRoleAccessPathname("waiter", "/kasir"), false);
     assert.equal(canRoleAccessPathname("waiter", "/dapur"), false);
+    assert.equal(canRoleAccessPathname("waiter", "/dashboard/produk"), false);
+    assert.equal(canRoleAccessPathname("waiter", "/dashboard/printer"), false);
     assert.equal(canRoleAccessPathname("waiter", "/dashboard"), false);
   });
 
@@ -93,33 +111,42 @@ describe("src/lib/auth.ts", () => {
   });
 
   it("mendukung custom per-user permissions ketika staf dipromosikan", () => {
-    // Kasir promosi diberi akses laporan transaksi dan stock opname
-    const promotedCashier = {
-      transaksi: true,
+    // Kasir baru (default) punya izin kasir, menu_kedai, & transaksi namun TIDAK punya izin keuangan/dapur/antar/pengaturan kecuali dipromosikan
+    assert.equal(hasUserPermission("cashier", null, "kasir"), true);
+    assert.equal(hasUserPermission("cashier", null, "menu_kedai"), true);
+    assert.equal(hasUserPermission("cashier", null, "transaksi"), true);
+    assert.equal(hasUserPermission("cashier", null, "keuangan"), false);
+    assert.equal(hasUserPermission("cashier", null, "pengaturan"), false);
+    assert.equal(hasUserPermission("cashier", null, "dapur"), false);
+    assert.equal(hasUserPermission("cashier", null, "antar"), false);
+
+    // Owner bisa mengaktifkan izin tambahan atau membatasi izin default secara per-user
+    const customCashier = {
+      keuangan: true,
       opname_waste: true,
       order_manual: false,
+      transaksi: false,
     };
     assert.equal(
-      canRoleAccessPathname("cashier", "/dashboard/transaksi", promotedCashier),
+      canRoleAccessPathname("cashier", "/dashboard/keuangan", customCashier),
       true
     );
     assert.equal(
-      canRoleAccessPathname("cashier", "/dashboard/opname", promotedCashier),
+      canRoleAccessPathname("cashier", "/dashboard/opname", customCashier),
       true
     );
     assert.equal(
-      canRoleAccessPathname("cashier", "/order-manual", promotedCashier),
+      canRoleAccessPathname("cashier", "/order-manual", customCashier),
       false
     );
     assert.equal(
-      canRoleAccessPathname("cashier", "/kasir", promotedCashier),
+      canRoleAccessPathname("cashier", "/dashboard/transaksi", customCashier),
+      false
+    );
+    assert.equal(
+      canRoleAccessPathname("cashier", "/kasir", customCashier),
       true
     );
-
-    // Kasir baru (default) punya izin kasir namun TIDAK punya izin dapur/antar kecuali dipromosikan
-    assert.equal(hasUserPermission("cashier", null, "kasir"), true);
-    assert.equal(hasUserPermission("cashier", null, "dapur"), false);
-    assert.equal(hasUserPermission("cashier", null, "antar"), false);
     assert.equal(
       hasUserPermission("cashier", { dapur: true, antar: true }, "dapur"),
       true

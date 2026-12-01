@@ -45,7 +45,7 @@ const saveAddonGroupSchema = z
   );
 
 async function applyOwnerAddonAudit(reason: string) {
-  const owner = await requireStaffRole(["owner"], "menu_kedai");
+  const owner = await requireStaffRole(["owner", "cashier"], "menu_kedai");
   const hdrs = await headers();
   const forwardedFor = hdrs.get("x-forwarded-for");
   const ip =
@@ -338,14 +338,26 @@ export async function setAddonGroupProductsAction(rawInput: {
     return { ok: false, message: "Grup add-on tidak ditemukan." };
   }
 
+  let verifiedProductIds = uniqueProductIds;
+  if (uniqueProductIds.length > 0) {
+    const { data: outletProducts } = await admin
+      .from("products")
+      .select("id")
+      .eq("outlet_id", owner.outletId)
+      .is("deleted_at", null)
+      .in("id", uniqueProductIds);
+    const validSet = new Set((outletProducts ?? []).map((p) => String(p.id)));
+    verifiedProductIds = uniqueProductIds.filter((pid) => validSet.has(pid));
+  }
+
   await admin
     .from("product_addon_assignments")
     .delete()
     .eq("addon_group_id", parsed.data.addonGroupId)
     .eq("outlet_id", owner.outletId);
 
-  if (uniqueProductIds.length > 0) {
-    const payload = uniqueProductIds.map((pid, idx) => ({
+  if (verifiedProductIds.length > 0) {
+    const payload = verifiedProductIds.map((pid, idx) => ({
       outlet_id: owner.outletId,
       product_id: pid,
       addon_group_id: parsed.data.addonGroupId,
@@ -366,7 +378,7 @@ export async function setAddonGroupProductsAction(rawInput: {
   revalidateMenuAndOrderPaths(owner.outletId);
   return {
     ok: true,
-    message: `Penetapan menu untuk "${String(grp.name)}" (${uniqueProductIds.length} menu) tersimpan.`,
+    message: `Penetapan menu untuk "${String(grp.name)}" (${verifiedProductIds.length} menu) tersimpan.`,
   };
 }
 
@@ -391,7 +403,32 @@ export async function setProductAddonGroupsAction(rawInput: {
     "Atur add-on pada produk menu"
   );
 
+  const { data: prod } = await admin
+    .from("products")
+    .select("id")
+    .eq("id", parsed.data.productId)
+    .eq("outlet_id", owner.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!prod) {
+    return { ok: false, message: "Produk tidak ditemukan di outlet Anda." };
+  }
+
   const uniqueGroupIds = Array.from(new Set(parsed.data.addonGroupIds));
+  let verifiedGroupIds = uniqueGroupIds;
+  if (uniqueGroupIds.length > 0) {
+    const { data: outletGroups } = await admin
+      .from("product_addon_groups")
+      .select("id")
+      .eq("outlet_id", owner.outletId)
+      .is("deleted_at", null)
+      .in("id", uniqueGroupIds);
+    const validGroupSet = new Set(
+      (outletGroups ?? []).map((g) => String(g.id))
+    );
+    verifiedGroupIds = uniqueGroupIds.filter((gid) => validGroupSet.has(gid));
+  }
 
   await admin
     .from("product_addon_assignments")
@@ -399,8 +436,8 @@ export async function setProductAddonGroupsAction(rawInput: {
     .eq("product_id", parsed.data.productId)
     .eq("outlet_id", owner.outletId);
 
-  if (uniqueGroupIds.length > 0) {
-    const payload = uniqueGroupIds.map((gid, idx) => ({
+  if (verifiedGroupIds.length > 0) {
+    const payload = verifiedGroupIds.map((gid, idx) => ({
       outlet_id: owner.outletId,
       product_id: parsed.data.productId,
       addon_group_id: gid,

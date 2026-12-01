@@ -41,10 +41,14 @@ export function ProductManager({
   initialProducts,
   categories: initialCategories,
   initialAddonCatalog,
+  outletName,
+  canViewDashboard = true,
 }: {
   initialProducts: ReadonlyArray<ProductRow>;
   categories: ReadonlyArray<CategoryRow>;
   initialAddonCatalog: OutletAddonCatalog;
+  outletName?: string;
+  canViewDashboard?: boolean;
 }) {
   const router = useRouter();
   const [products, setProducts] = React.useState<ProductRow[]>([
@@ -411,7 +415,10 @@ export function ProductManager({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <div className="text-[12px] text-slate-400 font-medium">
-            <Link href="/dashboard" className="hover:text-[#1E88E5]">
+            <Link
+              href={canViewDashboard ? "/dashboard" : "/kasir"}
+              className="hover:text-[#1E88E5]"
+            >
               Beranda
             </Link>{" "}
             &gt;{" "}
@@ -419,9 +426,16 @@ export function ProductManager({
               Daftar Menu &amp; Kategori
             </span>
           </div>
-          <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100 mt-1">
-            Daftar Menu &amp; Kategori Kedai
-          </h1>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100">
+              Daftar Menu &amp; Kategori Kedai
+            </h1>
+            {outletName && (
+              <span className="rounded-full bg-[#EBF5FF] dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E88E5] dark:text-sky-300">
+                {outletName}
+              </span>
+            )}
+          </div>
           <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
             Kelola katalog menu makanan &amp; minuman, kategori, harga integer Rupiah, dan ketersediaan stok.
           </p>

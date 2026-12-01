@@ -16,6 +16,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { formatDateTimeWIB } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
+import {
+  filterTransactionsByAccount,
+  filterVoidRecordsByAccount,
+  summarizeTransactionsSummary,
+} from "@/lib/transactions";
 import type { OrderStatus, RefundReasonCategory } from "@/lib/types/database";
 import { cancelOrderWithRefundAction } from "@/server/cashier";
 import type {
@@ -23,6 +28,39 @@ import type {
   TransactionRowView,
   TransactionsDashboardData,
 } from "@/server/manual-order-and-transactions";
+
+function AccountFilterSelect({
+  value,
+  onChange,
+  accounts,
+  currentUserId,
+  allLabel,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (nextValue: string) => void;
+  accounts: TransactionsDashboardData["cashiers"];
+  currentUserId: string;
+  allLabel: string;
+  ariaLabel: string;
+}) {
+  return (
+    <select
+      aria-label={ariaLabel}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="h-11 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-zinc-900 dark:text-slate-100"
+    >
+      <option value="all">{allLabel}</option>
+      {accounts.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.fullName} ({c.role.toUpperCase()}
+          {c.id === currentUserId ? " — Akun Anda" : ""})
+        </option>
+      ))}
+    </select>
+  );
+}
 
 function escapeCsvCell(value: string | number): string {
   const raw = String(value);
@@ -83,13 +121,33 @@ export function TransactionsHistoryView({
     text: string;
   } | null>(null);
 
+  const activeCashier = useMemo(() => {
+    if (cashierFilter === "all") return null;
+    return initialData.cashiers.find((c) => c.id === cashierFilter) ?? null;
+  }, [initialData.cashiers, cashierFilter]);
+
+  const activeCashierId = activeCashier ? activeCashier.id : "all";
+
+  const accountTransactions = useMemo(
+    () =>
+      filterTransactionsByAccount(initialData.transactions, activeCashierId),
+    [initialData.transactions, activeCashierId]
+  );
+
+  const summary = useMemo(() => {
+    if (activeCashierId === "all") {
+      return initialData.summary;
+    }
+    return summarizeTransactionsSummary(
+      accountTransactions,
+      initialData.summary.periodLabel
+    );
+  }, [activeCashierId, accountTransactions, initialData.summary]);
+
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return initialData.transactions.filter((tx) => {
+    return accountTransactions.filter((tx) => {
       if (statusFilter !== "all" && tx.status !== statusFilter) {
-        return false;
-      }
-      if (cashierFilter !== "all" && tx.cashierId !== cashierFilter) {
         return false;
       }
       if (
@@ -101,7 +159,7 @@ export function TransactionsHistoryView({
       }
       return true;
     });
-  }, [initialData.transactions, statusFilter, cashierFilter, searchQuery]);
+  }, [accountTransactions, statusFilter, searchQuery]);
 
   const selectedTx: TransactionRowView | null = useMemo(() => {
     if (!selectedTxId) return filteredList[0] ?? null;
@@ -112,9 +170,27 @@ export function TransactionsHistoryView({
     );
   }, [filteredList, selectedTxId]);
 
+  const orderCashierByOrderId = useMemo(
+    () =>
+      new Map<string, string | null>(
+        initialData.transactions.map((tx) => [tx.id, tx.cashierId])
+      ),
+    [initialData.transactions]
+  );
+
+  const accountVoidRecords = useMemo(
+    () =>
+      filterVoidRecordsByAccount(
+        initialData.voidRecords,
+        activeCashierId,
+        orderCashierByOrderId
+      ),
+    [initialData.voidRecords, activeCashierId, orderCashierByOrderId]
+  );
+
   const filteredVoidRecords = useMemo(() => {
     const q = voidSearchQuery.trim().toLowerCase();
-    return initialData.voidRecords.filter((rec) => {
+    return accountVoidRecords.filter((rec) => {
       if (voidScopeFilter !== "all" && rec.voidScope !== voidScopeFilter) {
         return false;
       }
@@ -130,7 +206,7 @@ export function TransactionsHistoryView({
       }
       return true;
     });
-  }, [initialData.voidRecords, voidScopeFilter, voidSearchQuery]);
+  }, [accountVoidRecords, voidScopeFilter, voidSearchQuery]);
 
   const voidMetrics = useMemo(() => {
     let fullOrderCount = 0;
@@ -220,8 +296,6 @@ export function TransactionsHistoryView({
     }
   }
 
-  const { summary } = initialData;
-
   return (
     <div className="space-y-4">
       {/* Pilihan Periode Waktu */}
@@ -234,6 +308,11 @@ export function TransactionsHistoryView({
             <span className="inline-flex items-center rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E88E5] dark:text-sky-300">
               {initialData.scopeLabel}
             </span>
+            {activeCashier && (
+              <span className="inline-flex items-center rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                Akun: {activeCashier.fullName} ({activeCashier.role.toUpperCase()})
+              </span>
+            )}
           </div>
           <p className="text-xs text-zinc-600 dark:text-slate-400 mt-0.5">
             Rekapitulasi penjualan kotor, diskon, refund, dan penjualan bersih
@@ -369,7 +448,8 @@ export function TransactionsHistoryView({
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-zinc-500 dark:text-slate-400">
-            {summary.cancelledOrdersCount} order dibatalkan pada periode ini
+            {summary.cancelledOrdersCount} order dibatalkan
+            {activeCashier ? ` (${activeCashier.fullName})` : " pada periode ini"}
           </CardContent>
         </Card>
 
@@ -438,7 +518,7 @@ export function TransactionsHistoryView({
                 : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
             }`}
           >
-            {initialData.voidRecords.length}
+            {accountVoidRecords.length}
           </span>
         </button>
       </div>
@@ -453,7 +533,7 @@ export function TransactionsHistoryView({
           onChange={(e) => setStatusFilter(e.target.value)}
           className="h-11 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-zinc-900 dark:text-slate-100"
         >
-          <option value="all">Semua Status ({initialData.transactions.length})</option>
+          <option value="all">Semua Status ({accountTransactions.length})</option>
           <option value="paid">DIBAYAR (PAID)</option>
           <option value="ready">SIAP ANTAR (READY)</option>
           <option value="served">SELESAI (SERVED)</option>
@@ -462,19 +542,18 @@ export function TransactionsHistoryView({
           <option value="expired">KEDALUWARSA (EXPIRED)</option>
         </select>
 
-        <select
-          aria-label="Filter Kasir"
-          value={cashierFilter}
-          onChange={(e) => setCashierFilter(e.target.value)}
-          className="h-11 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-zinc-900 dark:text-slate-100"
-        >
-          <option value="all">Semua Kasir / Staf</option>
-          {initialData.cashiers.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.fullName} ({c.role.toUpperCase()})
-            </option>
-          ))}
-        </select>
+        <AccountFilterSelect
+          ariaLabel="Filter Kasir"
+          value={activeCashierId}
+          onChange={setCashierFilter}
+          accounts={initialData.cashiers}
+          currentUserId={initialData.staff.userId}
+          allLabel={
+            initialData.selectedOutletId === "ALL"
+              ? "Semua Akun (Semua Outlet)"
+              : "Semua Akun di Outlet Ini"
+          }
+        />
 
         <Input
           type="search"
@@ -595,7 +674,7 @@ export function TransactionsHistoryView({
                   </div>
                   {selectedTx.status !== "pending" &&
                     selectedTx.status !== "expired" && (
-                      <Link href={`/struk/${selectedTx.id}`}>
+                      <Link href={`/struk/${selectedTx.id}?backTo=%2Fdashboard%2Ftransaksi`}>
                         <Button type="button" size="sm">
                           🖨️ Cetak Ulang Struk
                         </Button>
@@ -794,11 +873,24 @@ export function TransactionsHistoryView({
               className="h-11 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-zinc-900 dark:text-slate-100"
             >
               <option value="all">
-                Semua Jenis ({initialData.voidRecords.length})
+                Semua Jenis ({accountVoidRecords.length})
               </option>
               <option value="full_order">Batal Pesanan (Full Order)</option>
               <option value="partial_item">Batal / Kurangi Item (Void Item)</option>
             </select>
+
+            <AccountFilterSelect
+              ariaLabel="Filter Akun Pembatalan"
+              value={activeCashierId}
+              onChange={setCashierFilter}
+              accounts={initialData.cashiers}
+              currentUserId={initialData.staff.userId}
+              allLabel={
+                initialData.selectedOutletId === "ALL"
+                  ? "Semua Akun (Semua Outlet)"
+                  : "Semua Akun di Outlet Ini"
+              }
+            />
 
             <Input
               type="search"

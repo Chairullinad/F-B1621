@@ -1,0 +1,174 @@
+/**
+ * Helper murni untuk rekapitulasi penjualan, filter akun per outlet,
+ * dan pencocokan transaksi/void tanpa ketergantungan server-only agar
+ * dapat dipakai bersama di server, komponen UI, maupun unit test.
+ */
+
+export interface TransactionSummaryInput {
+  id: string;
+  status: string;
+  total: number;
+  discount: number;
+  cashierId: string | null;
+  paymentMethod: string | null;
+  paidAt: string | null;
+  refund: { amount: number } | null;
+}
+
+export interface TransactionsSummary {
+  periodLabel: string;
+  totalOrdersCount: number;
+  paidOrdersCount: number;
+  cancelledOrdersCount: number;
+  grossSales: number;
+  totalDiscount: number;
+  totalRefund: number;
+  netSales: number;
+  cashGrossSales: number;
+  qrisGrossSales: number;
+}
+
+export interface OutletProfileCandidate<TRole extends string = string> {
+  id: string;
+  fullName: string;
+  role: TRole;
+  outletId: string | null;
+  isActive: boolean;
+  deletedAt: string | null;
+}
+
+export interface OutletAccountOption<TRole extends string = string> {
+  id: string;
+  fullName: string;
+  role: TRole;
+}
+
+const ROLE_SORT_PRIORITY: Record<string, number> = {
+  cashier: 0,
+  owner: 1,
+  waiter: 2,
+  kitchen: 3,
+  warehouse: 4,
+};
+
+/**
+ * Menghitung ringkasan penjualan kotor, diskon, refund, dan penjualan bersih
+ * dari daftar transaksi (seluruh outlet atau terfilter per akun kasir/staf).
+ */
+export function summarizeTransactionsSummary(
+  transactions: readonly TransactionSummaryInput[],
+  periodLabel: string
+): TransactionsSummary {
+  let paidOrdersCount = 0;
+  let cancelledOrdersCount = 0;
+  let grossSales = 0;
+  let totalDiscount = 0;
+  let totalRefund = 0;
+  let cashGrossSales = 0;
+  let qrisGrossSales = 0;
+
+  for (const tx of transactions) {
+    if (tx.status === "cancelled") {
+      cancelledOrdersCount += 1;
+    }
+    // Order yang pernah dibayar (memiliki paidAt atau paymentMethod) masuk Penjualan Kotor
+    if (tx.paidAt !== null || tx.paymentMethod !== null) {
+      paidOrdersCount += 1;
+      grossSales += tx.total;
+      totalDiscount += tx.discount;
+      if (tx.paymentMethod === "qris") {
+        qrisGrossSales += tx.total;
+      } else {
+        cashGrossSales += tx.total;
+      }
+    }
+    if (tx.refund) {
+      totalRefund += tx.refund.amount;
+    }
+  }
+
+  return {
+    periodLabel,
+    totalOrdersCount: transactions.length,
+    paidOrdersCount,
+    cancelledOrdersCount,
+    grossSales,
+    totalDiscount,
+    totalRefund,
+    netSales: grossSales - totalRefund,
+    cashGrossSales,
+    qrisGrossSales,
+  };
+}
+
+/**
+ * Menyaring transaksi berdasarkan akun kasir/staf yang dipilih.
+ */
+export function filterTransactionsByAccount<
+  T extends { cashierId: string | null },
+>(transactions: readonly T[], accountId: string | null | undefined): T[] {
+  if (!accountId || accountId === "all") {
+    return [...transactions];
+  }
+  return transactions.filter((tx) => tx.cashierId === accountId);
+}
+
+/**
+ * Menyaring catatan pembatalan/void berdasarkan pelaku void atau akun pemroses order.
+ */
+export function filterVoidRecordsByAccount<
+  T extends { actorUserId: string | null; orderId: string },
+>(
+  voidRecords: readonly T[],
+  accountId: string | null | undefined,
+  orderCashierByOrderId?: ReadonlyMap<string, string | null>
+): T[] {
+  if (!accountId || accountId === "all") {
+    return [...voidRecords];
+  }
+  return voidRecords.filter(
+    (rec) =>
+      rec.actorUserId === accountId ||
+      orderCashierByOrderId?.get(rec.orderId) === accountId
+  );
+}
+
+/**
+ * Menyusun daftar opsi akun yang hanya berasal dari outlet terpilih (plus aktor
+ * yang tercatat memproses order di outlet tersebut) untuk dropdown cocokan.
+ */
+export function buildOutletAccountOptions<TRole extends string>(params: {
+  profiles: readonly OutletProfileCandidate<TRole>[];
+  selectedOutletId: string;
+  transactionActorIds?: ReadonlySet<string>;
+}): Array<OutletAccountOption<TRole>> {
+  const { profiles, selectedOutletId, transactionActorIds } = params;
+  const selected = new Map<string, OutletAccountOption<TRole>>();
+
+  for (const p of profiles) {
+    const belongsToScope =
+      selectedOutletId === "ALL"
+        ? true
+        : p.outletId === selectedOutletId;
+    const isActiveMemberInScope =
+      belongsToScope && p.isActive && p.deletedAt === null;
+    const processedOrderHere = Boolean(transactionActorIds?.has(p.id));
+
+    if (isActiveMemberInScope || processedOrderHere) {
+      selected.set(p.id, {
+        id: p.id,
+        fullName: p.fullName,
+        role: p.role,
+      });
+    }
+  }
+
+  return Array.from(selected.values()).sort((a, b) => {
+    const pa = ROLE_SORT_PRIORITY[a.role] ?? 99;
+    const pb = ROLE_SORT_PRIORITY[b.role] ?? 99;
+    if (pa !== pb) {
+      return pa - pb;
+    }
+    return a.fullName.localeCompare(b.fullName, "id");
+  });
+}
