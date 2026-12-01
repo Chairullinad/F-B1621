@@ -28,12 +28,14 @@ export function OperationalTabsShell({
   waiterData,
   shiftData,
   initialTab = "kasir",
+  initialOrderId = null,
 }: {
   cashierData: CashierWorkspaceData;
   kitchenData: KitchenWorkspaceData | null;
   waiterData: WaiterWorkspaceData | null;
   shiftData: ShiftClosingWorkspaceData | null;
   initialTab?: "kasir" | "kitchen" | "antar" | "shift";
+  initialOrderId?: string | null;
 }) {
   const router = useRouter();
   const [, startTabRefresh] = React.useTransition();
@@ -215,6 +217,7 @@ export function OperationalTabsShell({
       {/* Konten Tab Aktif (CashierWorkspace tetap ter-mount agar WebSocket & alarm order meja tidak putus saat ganti tab) */}
       <CashierWorkspace
         initialData={cashierData}
+        initialOrderId={initialOrderId}
         isActiveTab={activeTab === "kasir"}
         onSwitchToKasirTab={() => handleSelectTab("kasir")}
         onPendingCountChange={setLivePendingCount}

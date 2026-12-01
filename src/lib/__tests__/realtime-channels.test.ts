@@ -42,5 +42,19 @@ describe("src/lib/realtime-channels.ts", () => {
       }),
       true
     );
+    assert.equal(
+      isOperationalBroadcastEvent({
+        orderId: "ord-2",
+        eventType: "order.open_bill_created",
+      }),
+      true
+    );
+    assert.equal(
+      isOperationalBroadcastEvent({
+        orderId: "ord-2",
+        eventType: "order.open_bill_appended",
+      }),
+      true
+    );
   });
 });

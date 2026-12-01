@@ -26,6 +26,7 @@ import {
 } from "@/hooks/use-debounced-orders-realtime";
 import { playToneSequence } from "@/lib/audio";
 import { formatTimeWIB } from "@/lib/datetime";
+import { splitKitchenBatchItems } from "@/lib/order-display";
 import {
   markOrderReadyAction,
   startOrderCookingAction,
@@ -351,6 +352,10 @@ export function KitchenBoard({
             const elapsedMins = getElapsedMinutes(ticket.paidAt, nowMs);
             const isUrgent = elapsedMins >= 10;
             const isWarning = elapsedMins >= 5 && elapsedMins < 10;
+            const batchSplit = splitKitchenBatchItems(
+              ticket.items,
+              ticket.currentKitchenBatch
+            );
 
             return (
               <Card
@@ -360,22 +365,35 @@ export function KitchenBoard({
                     ? "border-red-500 bg-red-50/30 dark:border-red-500/70 dark:bg-red-950/20"
                     : isWarning
                       ? "border-amber-400 bg-amber-50/20 dark:border-amber-500/70 dark:bg-amber-950/20"
-                      : "border-zinc-900 bg-white dark:border-slate-700 dark:bg-slate-900"
+                      : ticket.isOpenBill
+                        ? "border-emerald-500 bg-emerald-50/30 dark:border-emerald-600 dark:bg-emerald-950/25"
+                        : "border-zinc-900 bg-white dark:border-slate-700 dark:bg-slate-900"
                 }`}
               >
                 <CardHeader className="border-b border-zinc-200 dark:border-slate-800 pb-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900 dark:bg-slate-700 text-xs font-bold text-white">
                           {index + 1}
                         </span>
                         <CardTitle className="text-xl font-extrabold">
                           {ticket.tableName}
                         </CardTitle>
+                        {ticket.isOpenBill && (
+                          <Badge className="bg-emerald-700 text-white">
+                            OPEN BILL
+                          </Badge>
+                        )}
+                        {batchSplit.hasAdditionalBatch && (
+                          <Badge variant="warning">
+                            TAMBAHAN #{ticket.currentKitchenBatch}
+                          </Badge>
+                        )}
                       </div>
                       <CardDescription className="mt-1 font-mono text-xs font-semibold text-zinc-700 dark:text-slate-300">
-                        Order #{ticket.orderNo} • Bayar{" "}
+                        Order #{ticket.orderNo} •{" "}
+                        {ticket.isOpenBill ? "Open Bill" : "Bayar"}{" "}
                         {formatTimeWIB(ticket.paidAt)}
                       </CardDescription>
                     </div>
@@ -397,24 +415,39 @@ export function KitchenBoard({
                 </CardHeader>
 
                 <CardContent className="flex flex-1 flex-col justify-between space-y-4 pt-4">
-                  <div className="divide-y divide-zinc-200 dark:divide-slate-800">
-                    {ticket.items.map((item) => (
-                      <div key={item.id} className="py-2.5 first:pt-0">
-                        <div className="flex items-baseline gap-2.5">
-                          <span className="inline-flex min-w-9 items-center justify-center rounded-lg bg-zinc-900 dark:bg-slate-800 px-2 py-1 text-base font-extrabold text-white">
-                            {item.qty}x
-                          </span>
-                          <span className="text-base font-bold text-zinc-900 dark:text-slate-100">
-                            {item.productName}
-                          </span>
-                        </div>
-                        {item.note && (
-                          <div className="mt-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-100/80 dark:bg-amber-950/50 px-2.5 py-1 text-xs font-bold text-amber-950 dark:text-amber-200">
-                            Catatan Kitchen: {item.note}
+                  <div className="space-y-3">
+                    <div className="divide-y divide-zinc-200 dark:divide-slate-800">
+                      {batchSplit.activeItems.map((item) => (
+                        <div key={item.id} className="py-2.5 first:pt-0">
+                          <div className="flex items-baseline gap-2.5">
+                            <span className="inline-flex min-w-9 items-center justify-center rounded-lg bg-zinc-900 dark:bg-slate-800 px-2 py-1 text-base font-extrabold text-white">
+                              {item.qty}x
+                            </span>
+                            <span className="text-base font-bold text-zinc-900 dark:text-slate-100">
+                              {item.productName}
+                            </span>
                           </div>
-                        )}
+                          {item.note && (
+                            <div className="mt-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-100/80 dark:bg-amber-950/50 px-2.5 py-1 text-xs font-bold text-amber-950 dark:text-amber-200">
+                              Catatan Kitchen: {item.note}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {batchSplit.previousItems.length > 0 && (
+                      <div className="rounded-lg border border-dashed border-zinc-300 dark:border-slate-700 bg-zinc-50 dark:bg-slate-800/40 px-3 py-2 text-xs text-zinc-500 dark:text-slate-400">
+                        <p className="font-semibold">
+                          Pesanan Sebelumnya (Sudah Dikirim):
+                        </p>
+                        <p className="mt-0.5">
+                          {batchSplit.previousItems
+                            .map((p) => `${p.qty}x ${p.productName}`)
+                            .join(", ")}
+                        </p>
                       </div>
-                    ))}
+                    )}
                   </div>
 
                   <div className="flex flex-wrap gap-2">

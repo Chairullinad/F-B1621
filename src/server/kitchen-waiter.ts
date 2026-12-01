@@ -3,6 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import {
+  formatOrderDestinationLabel,
+  splitKitchenBatchItems,
+} from "@/lib/order-display";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
   OrderStatus,
@@ -31,6 +35,7 @@ export interface OperationalTicketItemView {
   productName: string;
   qty: number;
   note: string | null;
+  kitchenBatch?: number;
 }
 
 export interface KitchenTicketView {
@@ -39,6 +44,8 @@ export interface KitchenTicketView {
   orderType: OrderType;
   tableNo: number | null;
   tableName: string;
+  isOpenBill: boolean;
+  currentKitchenBatch: number;
   status: Extract<OrderStatus, "paid" | "ready" | "cancelled">;
   cookingStartedAt: string | null;
   version: number;
@@ -66,6 +73,8 @@ export interface WaiterTicketView {
   orderType: OrderType;
   tableNo: number | null;
   tableName: string;
+  isOpenBill: boolean;
+  currentKitchenBatch: number;
   version: number;
   paidAt: string | null;
   readyAt: string;
@@ -107,10 +116,23 @@ async function applyOperationalAuditContext(
   return { staff, admin, ip, device };
 }
 
+function isMissingOpenBillSchemaError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("customer_name") ||
+    lower.includes("is_open_bill") ||
+    lower.includes("open_bill_kitchen_status") ||
+    lower.includes("current_kitchen_batch") ||
+    lower.includes("kitchen_batch")
+  );
+}
+
 /**
  * Mengambil seluruh tiket untuk Layar Dapur (/dapur):
- * - Order berstatus PAID (urut paid_at terlama ke terbaru)
- * - Order yang sudah sempat PAID namun dibatalkan kasir (CANCELLED) dalam 30 menit terakhir
+ * - Order berstatus PAID (scan QR meja yang sudah dibayar / order manual langsung bayar)
+ * - Order Open Bill (`is_open_bill = true`, status PENDING) yang sedang dalam antrean / dimasak
+ * - Order yang sudah sempat masuk dapur namun dibatalkan kasir dalam 30 menit terakhir
  * - TIDAK menyertakan harga satuan, subtotal, total, atau metode pembayaran (PRD 5.8).
  */
 export async function getKitchenWorkspaceData(): Promise<KitchenWorkspaceData> {
@@ -118,39 +140,84 @@ export async function getKitchenWorkspaceData(): Promise<KitchenWorkspaceData> {
   const admin = createSupabaseAdminClient();
 
   const thirtyMinsAgoIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const baseKitchenCols =
+    "id, order_no, order_type, table_id, status, cooking_started_at, version, paid_at, created_at, cancelled_at, cancel_reason";
+  const openBillKitchenCols = `${baseKitchenCols}, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch`;
 
-  const [paidRes, readyCountRes, cancelledRes, tablesRes] = await Promise.all([
-    admin
-      .from("orders")
-      .select(
-        "id, order_no, order_type, table_id, status, cooking_started_at, version, paid_at, created_at, cancelled_at, cancel_reason"
-      )
-      .eq("outlet_id", staff.outletId)
-      .eq("status", "paid")
-      .is("deleted_at", null)
-      .order("paid_at", { ascending: true }),
-    admin
-      .from("orders")
-      .select("id", { count: "exact", head: true })
-      .eq("outlet_id", staff.outletId)
-      .eq("status", "ready")
-      .is("deleted_at", null),
-    admin
-      .from("orders")
-      .select(
-        "id, order_no, order_type, table_id, status, cooking_started_at, version, paid_at, created_at, cancelled_at, cancel_reason"
-      )
-      .eq("outlet_id", staff.outletId)
-      .eq("status", "cancelled")
-      .not("paid_at", "is", null)
-      .gte("cancelled_at", thirtyMinsAgoIso)
-      .is("deleted_at", null)
-      .order("cancelled_at", { ascending: false }),
-    admin
-      .from("tables")
-      .select("id, table_no, name")
-      .eq("outlet_id", staff.outletId),
-  ]);
+  const [paidResPrimary, readyCountResPrimary, cancelledResPrimary, tablesRes] =
+    await Promise.all([
+      admin
+        .from("orders")
+        .select(openBillKitchenCols)
+        .eq("outlet_id", staff.outletId)
+        .or(
+          "status.eq.paid,and(status.eq.pending,is_open_bill.eq.true,open_bill_kitchen_status.in.(new,cooking))"
+        )
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
+      admin
+        .from("orders")
+        .select("id", { count: "exact", head: true })
+        .eq("outlet_id", staff.outletId)
+        .or(
+          "status.eq.ready,and(status.eq.pending,is_open_bill.eq.true,open_bill_kitchen_status.eq.ready)"
+        )
+        .is("deleted_at", null),
+      admin
+        .from("orders")
+        .select(openBillKitchenCols)
+        .eq("outlet_id", staff.outletId)
+        .eq("status", "cancelled")
+        .or("paid_at.not.is.null,is_open_bill.eq.true")
+        .gte("cancelled_at", thirtyMinsAgoIso)
+        .is("deleted_at", null)
+        .order("cancelled_at", { ascending: false }),
+      admin
+        .from("tables")
+        .select("id, table_no, name")
+        .eq("outlet_id", staff.outletId),
+    ]);
+
+  let paidResData = paidResPrimary.data as Array<Record<string, unknown>> | null;
+  let readyCount = readyCountResPrimary.count ?? 0;
+  let cancelledResData = cancelledResPrimary.data as Array<
+    Record<string, unknown>
+  > | null;
+
+  if (
+    paidResPrimary.error &&
+    isMissingOpenBillSchemaError(paidResPrimary.error.message)
+  ) {
+    const [paidFallback, readyFallback, cancelledFallback] = await Promise.all([
+      admin
+        .from("orders")
+        .select(baseKitchenCols)
+        .eq("outlet_id", staff.outletId)
+        .eq("status", "paid")
+        .is("deleted_at", null)
+        .order("paid_at", { ascending: true }),
+      admin
+        .from("orders")
+        .select("id", { count: "exact", head: true })
+        .eq("outlet_id", staff.outletId)
+        .eq("status", "ready")
+        .is("deleted_at", null),
+      admin
+        .from("orders")
+        .select(baseKitchenCols)
+        .eq("outlet_id", staff.outletId)
+        .eq("status", "cancelled")
+        .not("paid_at", "is", null)
+        .gte("cancelled_at", thirtyMinsAgoIso)
+        .is("deleted_at", null)
+        .order("cancelled_at", { ascending: false }),
+    ]);
+    paidResData = paidFallback.data as Array<Record<string, unknown>> | null;
+    readyCount = readyFallback.count ?? 0;
+    cancelledResData = cancelledFallback.data as Array<
+      Record<string, unknown>
+    > | null;
+  }
 
   const tableMap = new Map<string, { tableNo: number; name: string }>();
   for (const t of tablesRes.data ?? []) {
@@ -160,53 +227,76 @@ export async function getKitchenWorkspaceData(): Promise<KitchenWorkspaceData> {
     });
   }
 
-  const allRawOrders = [
-    ...((paidRes.data ?? []) as Array<Record<string, unknown>>),
-    ...((cancelledRes.data ?? []) as Array<Record<string, unknown>>),
-  ];
+  const sortedPaidRows = [...(paidResData ?? [])].sort((a, b) => {
+    const ta = Date.parse(String(a.paid_at ?? a.created_at ?? "")) || 0;
+    const tb = Date.parse(String(b.paid_at ?? b.created_at ?? "")) || 0;
+    return ta - tb;
+  });
+
+  const allRawOrders = [...sortedPaidRows, ...(cancelledResData ?? [])];
   const orderIds = allRawOrders.map((o) => String(o.id));
 
-  // Hanya ambil id, order_id, product_name, qty, note (TANPA unit_price / line_total)
-  const { data: rawItems } =
-    orderIds.length > 0
-      ? await admin
-          .from("order_items")
-          .select("id, order_id, product_name, qty, note")
-          .in("order_id", orderIds)
-          .order("created_at", { ascending: true })
-      : { data: [] };
+  // Hanya ambil id, order_id, product_name, qty, note, kitchen_batch (TANPA unit_price / line_total)
+  let rawItemsData: Array<Record<string, unknown>> = [];
+  if (orderIds.length > 0) {
+    const itemsRes = await admin
+      .from("order_items")
+      .select("id, order_id, product_name, qty, note, kitchen_batch")
+      .in("order_id", orderIds)
+      .order("created_at", { ascending: true });
+    if (
+      itemsRes.error &&
+      isMissingOpenBillSchemaError(itemsRes.error.message)
+    ) {
+      const legacyItems = await admin
+        .from("order_items")
+        .select("id, order_id, product_name, qty, note")
+        .in("order_id", orderIds)
+        .order("created_at", { ascending: true });
+      rawItemsData = (legacyItems.data ?? []) as Array<Record<string, unknown>>;
+    } else {
+      rawItemsData = (itemsRes.data ?? []) as Array<Record<string, unknown>>;
+    }
+  }
 
   const itemsByOrder = new Map<string, OperationalTicketItemView[]>();
-  for (const item of (rawItems ?? []) as Array<{
-    id: string;
-    order_id: string;
-    product_name: string;
-    qty: number;
-    note: string | null;
-  }>) {
-    const list = itemsByOrder.get(item.order_id) ?? [];
+  for (const item of rawItemsData) {
+    const orderId = String(item.order_id);
+    const list = itemsByOrder.get(orderId) ?? [];
     list.push({
-      id: item.id,
-      productName: item.product_name,
+      id: String(item.id),
+      productName: String(item.product_name),
       qty: Number(item.qty),
-      note: item.note ?? null,
+      note: (item.note as string | null) ?? null,
+      kitchenBatch: Number(item.kitchen_batch ?? 1),
     });
-    itemsByOrder.set(item.order_id, list);
+    itemsByOrder.set(orderId, list);
   }
 
   function mapKitchenTicket(raw: Record<string, unknown>): KitchenTicketView {
     const id = String(raw.id);
     const tableId = (raw.table_id as string | null) ?? null;
     const tbl = tableId ? tableMap.get(tableId) : undefined;
+    const orderType = (raw.order_type as OrderType) ?? "dine_in";
+    const isOpenBill = Boolean(raw.is_open_bill);
     return {
       id,
       orderNo: String(raw.order_no),
-      orderType: (raw.order_type as OrderType) ?? "dine_in",
+      orderType,
       tableNo: tbl?.tableNo ?? null,
-      tableName:
-        tbl?.name ??
-        (raw.order_type === "takeaway" ? "Takeaway / Bungkus" : "Tanpa Meja"),
-      status: raw.status === "cancelled" ? "cancelled" : "paid",
+      tableName: formatOrderDestinationLabel({
+        orderType,
+        tableName: tbl?.name ?? null,
+        customerName: (raw.customer_name as string | null) ?? null,
+      }),
+      isOpenBill,
+      currentKitchenBatch: Number(raw.current_kitchen_batch ?? 1),
+      status:
+        raw.status === "cancelled"
+          ? "cancelled"
+          : raw.status === "ready"
+            ? "ready"
+            : "paid",
       cookingStartedAt: (raw.cooking_started_at as string | null) ?? null,
       version: Number(raw.version ?? 1),
       paidAt: String(raw.paid_at ?? raw.created_at),
@@ -223,18 +313,15 @@ export async function getKitchenWorkspaceData(): Promise<KitchenWorkspaceData> {
       role: staff.role,
       outletId: staff.outletId,
     },
-    paidTickets: (
-      (paidRes.data ?? []) as Array<Record<string, unknown>>
-    ).map(mapKitchenTicket),
-    readyCount: readyCountRes.count ?? 0,
-    recentCancelledPaidTickets: (
-      (cancelledRes.data ?? []) as Array<Record<string, unknown>>
-    ).map(mapKitchenTicket),
+    paidTickets: sortedPaidRows.map(mapKitchenTicket),
+    readyCount,
+    recentCancelledPaidTickets: (cancelledResData ?? []).map(mapKitchenTicket),
   };
 }
 
 /**
  * Server Action Dapur: Menandai order mulai dimasak (cooking_started_at).
+ * Mendukung order PAID maupun Open Bill (PENDING, is_open_bill = true).
  */
 export async function startOrderCookingAction(rawInput: {
   orderId: string;
@@ -249,14 +336,40 @@ export async function startOrderCookingAction(rawInput: {
     "Dapur menekan tombol Mulai Masak (Cooking)"
   );
 
-  const { error } = await admin
+  const { data: orderRow } = await admin
     .from("orders")
-    .update({
-      cooking_started_at: new Date().toISOString(),
-    })
+    .select("id, status, is_open_bill")
     .eq("id", parsed.data.orderId)
     .eq("outlet_id", staff.outletId)
-    .eq("status", "paid");
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!orderRow) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  const isPendingOpenBill =
+    orderRow.status === "pending" && Boolean(orderRow.is_open_bill);
+  if (orderRow.status !== "paid" && !isPendingOpenBill) {
+    return {
+      ok: false,
+      message: "Order belum memenuhi syarat untuk mulai dimasak di Dapur.",
+    };
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    cooking_started_at: new Date().toISOString(),
+  };
+  if (isPendingOpenBill) {
+    updatePayload.open_bill_kitchen_status = "cooking";
+  }
+
+  const { error } = await admin
+    .from("orders")
+    .update(updatePayload)
+    .eq("id", parsed.data.orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", String(orderRow.status));
 
   if (error) {
     return { ok: false, message: `Gagal memulai masak: ${error.message}` };
@@ -266,7 +379,7 @@ export async function startOrderCookingAction(rawInput: {
     outletId: staff.outletId,
     orderId: parsed.data.orderId,
     eventType: "order.cooking",
-    status: "paid",
+    status: String(orderRow.status),
   });
 
   revalidatePath("/dapur");
@@ -278,7 +391,9 @@ export async function startOrderCookingAction(rawInput: {
 }
 
 /**
- * Server Action Dapur: Menandai order berstatus PAID menjadi READY (Siap Diantar).
+ * Server Action Dapur: Menandai order menjadi READY (Siap Diantar).
+ * Untuk order Open Bill yang masih PENDING, memperbarui `open_bill_kitchen_status = 'ready'`
+ * sambil mempertahankan `status = 'pending'` agar masih bisa ditambah item & dibayar di Kasir.
  */
 export async function markOrderReadyAction(rawInput: {
   orderId: string;
@@ -299,16 +414,44 @@ export async function markOrderReadyAction(rawInput: {
     `Kitchen menandai pesanan siap diantar (READY)`
   );
 
-  const readyAtIso = new Date().toISOString();
-  const { data: updated, error: updErr } = await admin
+  const { data: currentOrder } = await admin
     .from("orders")
-    .update({
-      status: "ready",
-      ready_at: readyAtIso,
-    })
+    .select("id, order_no, status, is_open_bill")
     .eq("id", orderId)
     .eq("outlet_id", staff.outletId)
-    .eq("status", "paid")
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!currentOrder) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  const isPendingOpenBill =
+    currentOrder.status === "pending" && Boolean(currentOrder.is_open_bill);
+  if (currentOrder.status !== "paid" && !isPendingOpenBill) {
+    return {
+      ok: false,
+      message:
+        "Order ini sudah ditandai siap, belum dibayar (bukan Open Bill), atau telah dibatalkan.",
+    };
+  }
+
+  const readyAtIso = new Date().toISOString();
+  const readyUpdatePayload: Record<string, unknown> = {
+    ready_at: readyAtIso,
+  };
+  if (isPendingOpenBill) {
+    readyUpdatePayload.open_bill_kitchen_status = "ready";
+  } else {
+    readyUpdatePayload.status = "ready";
+  }
+
+  const { data: updated, error: updErr } = await admin
+    .from("orders")
+    .update(readyUpdatePayload)
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", String(currentOrder.status))
     .eq("version", expectedVersion)
     .select("id, order_no")
     .maybeSingle();
@@ -318,7 +461,7 @@ export async function markOrderReadyAction(rawInput: {
       ok: false,
       message:
         updErr?.message ??
-        "Order ini sudah ditandai siap atau telah dibatalkan oleh kasir.",
+        "Order ini baru saja diubah oleh perangkat lain. Silakan muat ulang.",
     };
   }
 
@@ -331,13 +474,14 @@ export async function markOrderReadyAction(rawInput: {
     action: "order.marked_ready_by_kitchen",
     entity: "orders",
     entity_id: orderId,
-    before: { status: "paid" },
+    before: { status: currentOrder.status, is_open_bill: Boolean(currentOrder.is_open_bill) },
     after: {
-      status: "ready",
+      status: isPendingOpenBill ? "pending" : "ready",
+      open_bill_kitchen_status: isPendingOpenBill ? "ready" : null,
       ready_at: readyAtIso,
       ready_by_name: staff.fullName,
     },
-    reason: `Dapur (${staff.fullName}) menandai Order #${updated.order_no} siap diantar (READY).`,
+    reason: `Dapur (${staff.fullName}) menandai ${isPendingOpenBill ? "Open Bill " : ""}Order #${updated.order_no} siap diantar (READY).`,
     prev_hash: "",
     hash: "",
   });
@@ -346,7 +490,7 @@ export async function markOrderReadyAction(rawInput: {
     outletId: staff.outletId,
     orderId,
     eventType: "order.ready",
-    status: "ready",
+    status: isPendingOpenBill ? "pending" : "ready",
   });
 
   revalidatePath("/dapur");
@@ -361,21 +505,25 @@ export async function markOrderReadyAction(rawInput: {
 
 /**
  * Mengambil seluruh tiket untuk Layar Antar Pelayan (/antar):
- * - Order berstatus READY (urut ready_at terlama ke terbaru)
+ * - Order berstatus READY maupun Open Bill yang siap diantar (urut ready_at terlama ke terbaru)
  * - TIDAK menyertakan harga atau data pembayaran (PRD 5.9).
  */
 export async function getWaiterWorkspaceData(): Promise<WaiterWorkspaceData> {
   const staff = await requireStaffRole(["owner", "waiter", "cashier", "kitchen"], "antar");
   const admin = createSupabaseAdminClient();
 
-  const [readyRes, tablesRes] = await Promise.all([
+  const baseWaiterCols =
+    "id, order_no, order_type, table_id, version, paid_at, ready_at, created_at";
+  const openBillWaiterCols = `${baseWaiterCols}, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch`;
+
+  const [readyResPrimary, tablesRes] = await Promise.all([
     admin
       .from("orders")
-      .select(
-        "id, order_no, order_type, table_id, version, paid_at, ready_at, created_at"
-      )
+      .select(openBillWaiterCols)
       .eq("outlet_id", staff.outletId)
-      .eq("status", "ready")
+      .or(
+        "status.eq.ready,and(status.eq.pending,is_open_bill.eq.true,open_bill_kitchen_status.eq.ready)"
+      )
       .is("deleted_at", null)
       .order("ready_at", { ascending: true }),
     admin
@@ -383,6 +531,21 @@ export async function getWaiterWorkspaceData(): Promise<WaiterWorkspaceData> {
       .select("id, table_no, name")
       .eq("outlet_id", staff.outletId),
   ]);
+
+  let rawOrders = (readyResPrimary.data ?? []) as Array<Record<string, unknown>>;
+  if (
+    readyResPrimary.error &&
+    isMissingOpenBillSchemaError(readyResPrimary.error.message)
+  ) {
+    const legacyRes = await admin
+      .from("orders")
+      .select(baseWaiterCols)
+      .eq("outlet_id", staff.outletId)
+      .eq("status", "ready")
+      .is("deleted_at", null)
+      .order("ready_at", { ascending: true });
+    rawOrders = (legacyRes.data ?? []) as Array<Record<string, unknown>>;
+  }
 
   const tableMap = new Map<string, { tableNo: number; name: string }>();
   for (const t of tablesRes.data ?? []) {
@@ -392,34 +555,42 @@ export async function getWaiterWorkspaceData(): Promise<WaiterWorkspaceData> {
     });
   }
 
-  const rawOrders = (readyRes.data ?? []) as Array<Record<string, unknown>>;
   const orderIds = rawOrders.map((o) => String(o.id));
 
-  const { data: rawItems } =
-    orderIds.length > 0
-      ? await admin
-          .from("order_items")
-          .select("id, order_id, product_name, qty, note")
-          .in("order_id", orderIds)
-          .order("created_at", { ascending: true })
-      : { data: [] };
+  let rawItemsData: Array<Record<string, unknown>> = [];
+  if (orderIds.length > 0) {
+    const itemsRes = await admin
+      .from("order_items")
+      .select("id, order_id, product_name, qty, note, kitchen_batch")
+      .in("order_id", orderIds)
+      .order("created_at", { ascending: true });
+    if (
+      itemsRes.error &&
+      isMissingOpenBillSchemaError(itemsRes.error.message)
+    ) {
+      const legacyItems = await admin
+        .from("order_items")
+        .select("id, order_id, product_name, qty, note")
+        .in("order_id", orderIds)
+        .order("created_at", { ascending: true });
+      rawItemsData = (legacyItems.data ?? []) as Array<Record<string, unknown>>;
+    } else {
+      rawItemsData = (itemsRes.data ?? []) as Array<Record<string, unknown>>;
+    }
+  }
 
   const itemsByOrder = new Map<string, OperationalTicketItemView[]>();
-  for (const item of (rawItems ?? []) as Array<{
-    id: string;
-    order_id: string;
-    product_name: string;
-    qty: number;
-    note: string | null;
-  }>) {
-    const list = itemsByOrder.get(item.order_id) ?? [];
+  for (const item of rawItemsData) {
+    const orderId = String(item.order_id);
+    const list = itemsByOrder.get(orderId) ?? [];
     list.push({
-      id: item.id,
-      productName: item.product_name,
+      id: String(item.id),
+      productName: String(item.product_name),
       qty: Number(item.qty),
-      note: item.note ?? null,
+      note: (item.note as string | null) ?? null,
+      kitchenBatch: Number(item.kitchen_batch ?? 1),
     });
-    itemsByOrder.set(item.order_id, list);
+    itemsByOrder.set(orderId, list);
   }
 
   return {
@@ -433,14 +604,19 @@ export async function getWaiterWorkspaceData(): Promise<WaiterWorkspaceData> {
       const id = String(raw.id);
       const tableId = (raw.table_id as string | null) ?? null;
       const tbl = tableId ? tableMap.get(tableId) : undefined;
+      const orderType = (raw.order_type as OrderType) ?? "dine_in";
       return {
         id,
         orderNo: String(raw.order_no),
-        orderType: (raw.order_type as OrderType) ?? "dine_in",
+        orderType,
         tableNo: tbl?.tableNo ?? null,
-        tableName:
-          tbl?.name ??
-          (raw.order_type === "takeaway" ? "Takeaway / Bungkus" : "Tanpa Meja"),
+        tableName: formatOrderDestinationLabel({
+          orderType,
+          tableName: tbl?.name ?? null,
+          customerName: (raw.customer_name as string | null) ?? null,
+        }),
+        isOpenBill: Boolean(raw.is_open_bill),
+        currentKitchenBatch: Number(raw.current_kitchen_batch ?? 1),
         version: Number(raw.version ?? 1),
         paidAt: (raw.paid_at as string | null) ?? null,
         readyAt: String(raw.ready_at ?? raw.created_at),
@@ -451,8 +627,9 @@ export async function getWaiterWorkspaceData(): Promise<WaiterWorkspaceData> {
 }
 
 /**
- * Server Action Pelayan: Menandai order berstatus READY menjadi SERVED (Sudah Diantar).
- * Begitu berstatus SERVED, sesi pemantauan order pelanggan pada /m/[token] otomatis berakhir (expired).
+ * Server Action Pelayan: Menandai order READY menjadi SERVED (Sudah Diantar).
+ * Untuk Open Bill yang masih PENDING, menandai `open_bill_kitchen_status = 'served'`
+ * sambil menjaga `status = 'pending'` sampai kasir menerima pembayaran akhir.
  */
 export async function markOrderServedAction(rawInput: {
   orderId: string;
@@ -473,17 +650,47 @@ export async function markOrderServedAction(rawInput: {
     `Pelayan menandai pesanan sudah diantar ke meja (SERVED)`
   );
 
-  const servedAtIso = new Date().toISOString();
-  const { data: updated, error: updErr } = await admin
+  const { data: currentOrder } = await admin
     .from("orders")
-    .update({
-      status: "served",
-      served_at: servedAtIso,
-      served_by: staff.userId,
-    })
+    .select("id, order_no, status, is_open_bill, open_bill_kitchen_status")
     .eq("id", orderId)
     .eq("outlet_id", staff.outletId)
-    .eq("status", "ready")
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!currentOrder) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  const isPendingOpenBillReady =
+    currentOrder.status === "pending" &&
+    Boolean(currentOrder.is_open_bill) &&
+    currentOrder.open_bill_kitchen_status === "ready";
+
+  if (currentOrder.status !== "ready" && !isPendingOpenBillReady) {
+    return {
+      ok: false,
+      message: "Order ini sudah ditandai selesai oleh pelayan lain.",
+    };
+  }
+
+  const servedAtIso = new Date().toISOString();
+  const servedUpdatePayload: Record<string, unknown> = {
+    served_at: servedAtIso,
+    served_by: staff.userId,
+  };
+  if (isPendingOpenBillReady) {
+    servedUpdatePayload.open_bill_kitchen_status = "served";
+  } else {
+    servedUpdatePayload.status = "served";
+  }
+
+  const { data: updated, error: updErr } = await admin
+    .from("orders")
+    .update(servedUpdatePayload)
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", String(currentOrder.status))
     .eq("version", expectedVersion)
     .select("id, order_no, table_id")
     .maybeSingle();
@@ -497,7 +704,7 @@ export async function markOrderServedAction(rawInput: {
     };
   }
 
-  // Catat pengakhiran otomatis sesi pantau layar pelanggan saat pesanan telah disajikan
+  // Catat pengakhiran otomatis sesi pantau layar pelanggan (jika order reguler) atau pengantaran Open Bill
   await admin.from("audit_logs").insert({
     outlet_id: staff.outletId,
     user_id: staff.userId,
@@ -507,14 +714,17 @@ export async function markOrderServedAction(rawInput: {
     action: "order.customer_session_expired_on_served",
     entity: "orders",
     entity_id: orderId,
-    before: { status: "ready", session_expired: false },
+    before: { status: currentOrder.status, session_expired: false },
     after: {
-      status: "served",
+      status: isPendingOpenBillReady ? "pending" : "served",
+      open_bill_kitchen_status: isPendingOpenBillReady ? "served" : null,
       served_at: servedAtIso,
       served_by: staff.fullName,
-      session_expired: true,
+      session_expired: !isPendingOpenBillReady,
     },
-    reason: `Pesanan #${updated.order_no} telah disajikan oleh ${staff.fullName}; sesi pantau pelanggan berakhir otomatis.`,
+    reason: isPendingOpenBillReady
+      ? `Pesanan Open Bill #${updated.order_no} telah diantar oleh ${staff.fullName}; bill tetap terbuka menunggu pembayaran.`
+      : `Pesanan #${updated.order_no} telah disajikan oleh ${staff.fullName}; sesi pantau pelanggan berakhir otomatis.`,
     prev_hash: "",
     hash: "",
   });
@@ -523,7 +733,7 @@ export async function markOrderServedAction(rawInput: {
     outletId: staff.outletId,
     orderId,
     eventType: "order.served",
-    status: "served",
+    status: isPendingOpenBillReady ? "pending" : "served",
   });
 
   revalidatePath("/antar");
@@ -532,7 +742,9 @@ export async function markOrderServedAction(rawInput: {
 
   return {
     ok: true,
-    message: `Order #${updated.order_no} selesai disajikan (SERVED). Sesi pantau pelanggan pada meja tersebut otomatis ditutup.`,
+    message: isPendingOpenBillReady
+      ? `Order Open Bill #${updated.order_no} sudah diantar ke pelanggan. Bill tetap aktif di Layar Kasir.`
+      : `Order #${updated.order_no} selesai disajikan (SERVED). Sesi pantau pelanggan pada meja tersebut otomatis ditutup.`,
   };
 }
 
@@ -554,9 +766,7 @@ export async function getKitchenTicketPrintDetail(
 
   const { data: orderRow } = await admin
     .from("orders")
-    .select(
-      "id, outlet_id, order_no, order_type, table_id, status, created_at, paid_at, paid_by, cancelled_at, cancel_reason"
-    )
+    .select("*")
     .eq("id", orderId)
     .eq("outlet_id", staff.outletId)
     .is("deleted_at", null)
@@ -581,25 +791,35 @@ export async function getKitchenTicketPrintDetail(
       : Promise.resolve({ data: null }),
     admin
       .from("order_items")
-      .select("id, product_id, product_name, qty, note")
+      .select("*")
       .eq("order_id", orderId)
       .order("created_at", { ascending: true }),
     orderRow.paid_by
       ? admin
-          .from("users")
+          .from("profiles")
           .select("full_name")
           .eq("id", orderRow.paid_by)
           .maybeSingle()
       : Promise.resolve({ data: null }),
   ]);
 
-  const rawItems = (itemsRes.data ?? []) as Array<{
-    id: string;
-    product_id: string;
-    product_name: string;
-    qty: number;
-    note: string | null;
-  }>;
+  const rawItems = (itemsRes.data ?? []) as Array<Record<string, unknown>>;
+  const currentBatch = Number(
+    (orderRow as Record<string, unknown>).current_kitchen_batch ?? 1
+  );
+  const { activeItems } = splitKitchenBatchItems(
+    rawItems.map((i) => ({
+      id: String(i.id),
+      productId: String(i.product_id),
+      productName: String(i.product_name),
+      unitPrice: 0,
+      qty: Number(i.qty),
+      note: (i.note as string | null) ?? null,
+      kitchenBatch: Number(i.kitchen_batch ?? 1),
+      lineTotal: 0,
+    })),
+    currentBatch
+  );
 
   return {
     orderId,
@@ -611,9 +831,16 @@ export async function getKitchenTicketPrintDetail(
     wifiName: null,
     wifiPassword: null,
     orderType: (orderRow.order_type as OrderType) ?? "dine_in",
-    tableName:
-      tableRes.data?.name ??
-      (orderRow.order_type === "takeaway" ? "Takeaway / Bungkus" : "-"),
+    tableName: formatOrderDestinationLabel({
+      orderType: String(orderRow.order_type ?? "dine_in"),
+      tableName: tableRes.data?.name ?? null,
+      customerName:
+        ((orderRow as Record<string, unknown>).customer_name as
+          | string
+          | null
+          | undefined) ?? null,
+      fallbackNoTable: "-",
+    }),
     status: orderRow.status as OrderStatus,
     cashierName: String(cashierRes.data?.full_name ?? staff.fullName),
     paymentMethod: "cash",
@@ -633,13 +860,13 @@ export async function getKitchenTicketPrintDetail(
     cancelledAt: (orderRow.cancelled_at as string | null) ?? null,
     cancelReason: (orderRow.cancel_reason as string | null) ?? null,
     refund: null,
-    items: rawItems.map((i) => ({
+    items: activeItems.map((i) => ({
       id: i.id,
-      productId: i.product_id,
-      productName: i.product_name,
+      productId: i.productId,
+      productName: i.productName,
       unitPrice: 0,
-      qty: Number(i.qty),
-      note: i.note ?? null,
+      qty: i.qty,
+      note: i.note,
       lineTotal: 0,
     })),
   };

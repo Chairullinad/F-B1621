@@ -15,6 +15,11 @@ import {
   formatRupiah,
   type TaxAndServiceConfig,
 } from "@/lib/money";
+import {
+  formatOrderDestinationLabel,
+  resolveOrderPaymentNextStatus,
+  type OpenBillKitchenStatus,
+} from "@/lib/order-display";
 import { stripUnwantedBrandSlogan } from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
@@ -135,6 +140,10 @@ export interface CashierOrderCardView {
   tableId: string | null;
   tableNo: number | null;
   tableName: string;
+  customerName: string | null;
+  isOpenBill: boolean;
+  openBillKitchenStatus: OpenBillKitchenStatus | null;
+  currentKitchenBatch: number;
   paymentChoice: PaymentMethod;
   customerClaimedPaidAt: string | null;
   status: OrderStatus;
@@ -260,8 +269,38 @@ async function applyCashierAuditContext(
   return { staff, admin, ip, device };
 }
 
-const CASHIER_ORDER_SELECT_COLUMNS =
+const LEGACY_CASHIER_ORDER_SELECT_COLUMNS =
   "id, outlet_id, order_no, source, order_type, table_id, payment_choice, status, subtotal, discount, discount_reason, service_rate, service_amount, tax_rate, tax_amount, price_includes_tax, total, version, expires_at, created_at, paid_at, ready_at, served_at, cancelled_at, cancel_reason";
+
+const CASHIER_ORDER_SELECT_COLUMNS = `${LEGACY_CASHIER_ORDER_SELECT_COLUMNS}, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch`;
+
+function isMissingOpenBillColumnError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("customer_name") ||
+    lower.includes("is_open_bill") ||
+    lower.includes("open_bill_kitchen_status") ||
+    lower.includes("current_kitchen_batch")
+  );
+}
+
+async function fetchCashierOrderRowsSafe(
+  runQuery: (columns: string) => PromiseLike<{
+    data: unknown[] | null;
+    error: { message?: string | null } | null;
+  }>
+): Promise<Array<Record<string, unknown>>> {
+  const res = await runQuery(CASHIER_ORDER_SELECT_COLUMNS);
+  if (!res.error) {
+    return (res.data ?? []) as Array<Record<string, unknown>>;
+  }
+  if (isMissingOpenBillColumnError(res.error.message)) {
+    const legacy = await runQuery(LEGACY_CASHIER_ORDER_SELECT_COLUMNS);
+    return (legacy.data ?? []) as Array<Record<string, unknown>>;
+  }
+  return (res.data ?? []) as Array<Record<string, unknown>>;
+}
 
 /**
  * Mengambil seluruh data yang dibutuhkan Layar Kasir:
@@ -276,8 +315,8 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
 
   const [
     outletRes,
-    pendingRes,
-    recentRes,
+    rawPendingRows,
+    initialRecentRows,
     tablesRes,
     liteCatalog,
   ] = await Promise.all([
@@ -288,21 +327,25 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
       )
       .eq("id", staff.outletId)
       .single(),
-    admin
-      .from("orders")
-      .select(CASHIER_ORDER_SELECT_COLUMNS)
-      .eq("outlet_id", staff.outletId)
-      .eq("status", "pending")
-      .is("deleted_at", null)
-      .order("created_at", { ascending: true }),
-    admin
-      .from("orders")
-      .select(CASHIER_ORDER_SELECT_COLUMNS)
-      .eq("outlet_id", staff.outletId)
-      .in("status", ["paid", "ready", "served", "cancelled", "expired"])
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false })
-      .limit(25),
+    fetchCashierOrderRowsSafe((cols) =>
+      admin
+        .from("orders")
+        .select(cols)
+        .eq("outlet_id", staff.outletId)
+        .eq("status", "pending")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true })
+    ),
+    fetchCashierOrderRowsSafe((cols) =>
+      admin
+        .from("orders")
+        .select(cols)
+        .eq("outlet_id", staff.outletId)
+        .in("status", ["paid", "ready", "served", "cancelled", "expired"])
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(25)
+    ),
     admin
       .from("tables")
       .select("id, table_no, name")
@@ -321,15 +364,13 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
     });
   }
 
-  // Kedaluwarsakan order PENDING hanya jika di hasil query memang ada yang sudah lewat expires_at
+  // Kedaluwarsakan order PENDING hanya jika di hasil query memang ada yang sudah lewat expires_at (bukan Open Bill)
   const nowMs = Date.now();
-  const rawPendingRows = (pendingRes.data ?? []) as Array<
-    Record<string, unknown>
-  >;
   let pendingRows = rawPendingRows;
-  let recentRows = (recentRes.data ?? []) as Array<Record<string, unknown>>;
+  let recentRows = initialRecentRows;
 
   const hasOverduePending = rawPendingRows.some((row) => {
+    if (Boolean(row.is_open_bill)) return false;
     const exp = row.expires_at ? Date.parse(String(row.expires_at)) : NaN;
     return Number.isFinite(exp) && exp <= nowMs;
   });
@@ -341,16 +382,18 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
       pendingRows = rawPendingRows.filter(
         (row) => !expiredSet.has(String(row.id))
       );
-      const { data: refreshedRecent } = await admin
-        .from("orders")
-        .select(CASHIER_ORDER_SELECT_COLUMNS)
-        .eq("outlet_id", staff.outletId)
-        .in("status", ["paid", "ready", "served", "cancelled", "expired"])
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false })
-        .limit(25);
-      if (refreshedRecent) {
-        recentRows = refreshedRecent as Array<Record<string, unknown>>;
+      const refreshedRecent = await fetchCashierOrderRowsSafe((cols) =>
+        admin
+          .from("orders")
+          .select(cols)
+          .eq("outlet_id", staff.outletId)
+          .in("status", ["paid", "ready", "served", "cancelled", "expired"])
+          .is("deleted_at", null)
+          .order("created_at", { ascending: false })
+          .limit(25)
+      );
+      if (refreshedRecent.length > 0) {
+        recentRows = refreshedRecent;
       }
     }
   }
@@ -478,6 +521,11 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
     const id = String(raw.id);
     const tableId = (raw.table_id as string | null) ?? null;
     const tbl = tableId ? tableMap.get(tableId) : undefined;
+    const customerName =
+      typeof raw.customer_name === "string" && raw.customer_name.trim().length > 0
+        ? raw.customer_name.trim()
+        : null;
+    const orderType = (raw.order_type as OrderType) ?? "dine_in";
     const paymentChoice =
       (raw.payment_choice as PaymentMethod | undefined) ??
       choiceByOrder.get(id) ??
@@ -491,12 +539,20 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
       id,
       orderNo: String(raw.order_no),
       source: (raw.source as OrderSource) ?? "customer_qr",
-      orderType: (raw.order_type as OrderType) ?? "dine_in",
+      orderType,
       tableId,
       tableNo: tbl?.tableNo ?? null,
-      tableName:
-        tbl?.name ??
-        (raw.order_type === "takeaway" ? "Takeaway / Bungkus" : "Tanpa Meja"),
+      tableName: formatOrderDestinationLabel({
+        orderType,
+        tableName: tbl?.name ?? null,
+        customerName,
+      }),
+      customerName,
+      isOpenBill: Boolean(raw.is_open_bill),
+      openBillKitchenStatus:
+        (raw.open_bill_kitchen_status as OpenBillKitchenStatus | null | undefined) ??
+        null,
+      currentKitchenBatch: Number(raw.current_kitchen_batch ?? 1),
       paymentChoice,
       customerClaimedPaidAt,
       status: raw.status as OrderStatus,
@@ -618,9 +674,14 @@ async function resolveTableNameForVoid(
   outletId: string,
   tableId: string | null | undefined,
   orderType: string | null | undefined,
+  customerName?: string | null
 ): Promise<string> {
   if (!tableId) {
-    return orderType === "takeaway" ? "Takeaway" : "-";
+    return formatOrderDestinationLabel({
+      orderType: orderType ?? "dine_in",
+      customerName,
+      fallbackNoTable: "-",
+    });
   }
   const { data } = await admin
     .from("tables")
@@ -628,7 +689,12 @@ async function resolveTableNameForVoid(
     .eq("outlet_id", outletId)
     .eq("id", tableId)
     .maybeSingle();
-  return data?.name ? String(data.name) : orderType === "takeaway" ? "Takeaway" : "-";
+  return formatOrderDestinationLabel({
+    orderType: orderType ?? "dine_in",
+    tableName: data?.name ? String(data.name) : null,
+    customerName,
+    fallbackNoTable: "-",
+  });
 }
 
 async function insertOrderVoidRecordsSafe(
@@ -887,6 +953,7 @@ export async function revisePendingOrderItemsAction(rawInput: {
       staff.outletId,
       orderRow.table_id ? String(orderRow.table_id) : null,
       orderRow.order_type ? String(orderRow.order_type) : null,
+      (orderRow as Record<string, unknown>).customer_name as string | null | undefined,
     );
     await insertOrderVoidRecordsSafe(
       admin,
@@ -920,6 +987,7 @@ export async function revisePendingOrderItemsAction(rawInput: {
   });
 
   revalidatePath("/kasir");
+  revalidatePath("/dapur");
   revalidatePath("/dashboard/transaksi");
   return {
     ok: true,
@@ -1213,14 +1281,34 @@ export async function processOrderPaymentAction(rawInput: {
 
   // 2. Atomic conditional UPDATE dengan pengecekan status = 'pending' DAN version = expectedVersion.
   //    Jika 5 kasir menekan tombol Bayar bersamaan, hanya 1 request yang berhasil meng-update baris ini!
+  //    Untuk Open Bill yang sudah sempat selesai dimasak/diantar, status langsung disesuaikan agar tidak dimasak ulang.
   const paidAtIso = new Date().toISOString();
+  const isOpenBillOrder = Boolean(
+    (orderRow as Record<string, unknown>).is_open_bill
+  );
+  const openBillKitchenStatus =
+    ((orderRow as Record<string, unknown>).open_bill_kitchen_status as
+      | string
+      | null
+      | undefined) ?? null;
+  const nextPaidStatus = resolveOrderPaymentNextStatus({
+    isOpenBill: isOpenBillOrder,
+    openBillKitchenStatus,
+  });
+
+  const paymentUpdatePayload: Record<string, unknown> = {
+    status: nextPaidStatus,
+    paid_at: paidAtIso,
+    paid_by: staff.userId,
+  };
+  if (nextPaidStatus === "served" && !orderRow.served_at) {
+    paymentUpdatePayload.served_at = paidAtIso;
+    paymentUpdatePayload.served_by = staff.userId;
+  }
+
   const { data: lockedPaidOrder, error: lockErr } = await admin
     .from("orders")
-    .update({
-      status: "paid",
-      paid_at: paidAtIso,
-      paid_by: staff.userId,
-    })
+    .update(paymentUpdatePayload)
     .eq("id", orderId)
     .eq("outlet_id", staff.outletId)
     .eq("status", "pending")
@@ -1311,20 +1399,25 @@ export async function processOrderPaymentAction(rawInput: {
     outletId: staff.outletId,
     orderId,
     eventType: "order.paid",
-    status: "paid",
+    status: nextPaidStatus,
   });
 
   revalidatePath("/kasir");
   revalidatePath("/dapur");
+  revalidatePath("/antar");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
   return {
     ok: true,
     orderId,
     message:
-      method === "qris"
-        ? `Pembayaran QRIS Order #${orderRow.order_no} (${formatRupiah(total)}) terverifikasi! Pesanan otomatis masuk ke Layar Kitchen.`
-        : `Pembayaran Tunai Order #${orderRow.order_no} berhasil! Kembalian: ${formatRupiah(changeAmount)}. Pesanan masuk ke Layar Kitchen.`,
+      isOpenBillOrder && nextPaidStatus !== "paid"
+        ? method === "qris"
+          ? `Pembayaran QRIS Open Bill #${orderRow.order_no} (${formatRupiah(total)}) berhasil ditutup!`
+          : `Pembayaran Tunai Open Bill #${orderRow.order_no} berhasil ditutup! Kembalian: ${formatRupiah(changeAmount)}.`
+        : method === "qris"
+          ? `Pembayaran QRIS Order #${orderRow.order_no} (${formatRupiah(total)}) terverifikasi! Pesanan otomatis masuk ke Layar Kitchen.`
+          : `Pembayaran Tunai Order #${orderRow.order_no} berhasil! Kembalian: ${formatRupiah(changeAmount)}. Pesanan masuk ke Layar Kitchen.`,
   };
 }
 
@@ -1443,6 +1536,7 @@ export async function cancelOrderWithRefundAction(rawInput: {
       staff.outletId,
       orderRow.table_id ? String(orderRow.table_id) : null,
       orderRow.order_type ? String(orderRow.order_type) : null,
+      (orderRow as Record<string, unknown>).customer_name as string | null | undefined,
     ),
   ]);
 
@@ -1563,6 +1657,7 @@ export async function cancelOrderWithRefundAction(rawInput: {
 
   revalidatePath("/kasir");
   revalidatePath("/dapur");
+  revalidatePath("/antar");
   revalidatePath("/dashboard/produk");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
@@ -1809,6 +1904,9 @@ export async function rebillOrderAction(rawInput: {
     .insert({
       outlet_id: staff.outletId,
       table_id: orderRow.table_id,
+      customer_name:
+        ((orderRow as Record<string, unknown>).customer_name as string | null) ??
+        null,
       order_no: newOrderNo,
       source: orderRow.source,
       order_type: orderRow.order_type,
@@ -1921,6 +2019,7 @@ export async function rebillOrderAction(rawInput: {
 
   revalidatePath("/kasir");
   revalidatePath("/dapur");
+  revalidatePath("/antar");
   revalidatePath("/dashboard/produk");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
@@ -2064,9 +2163,16 @@ export async function getOrderReceiptDetail(
         ? outletRow.wifi_password.trim()
         : null,
     orderType: (orderRow.order_type as OrderType) ?? "dine_in",
-    tableName:
-      tableRow?.name ??
-      (orderRow.order_type === "takeaway" ? "Takeaway / Bungkus" : "-"),
+    tableName: formatOrderDestinationLabel({
+      orderType: String(orderRow.order_type ?? "dine_in"),
+      tableName: tableRow?.name ?? null,
+      customerName:
+        ((orderRow as Record<string, unknown>).customer_name as
+          | string
+          | null
+          | undefined) ?? null,
+      fallbackNoTable: "-",
+    }),
     status: orderRow.status as OrderStatus,
     cashierName: String(cashierProfile?.full_name ?? staff.fullName),
     paymentMethod: resolvedPaymentMethod,

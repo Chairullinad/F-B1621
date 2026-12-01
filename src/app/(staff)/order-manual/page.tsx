@@ -3,8 +3,13 @@ import { getManualOrderWorkspaceData } from "@/server/manual-order-and-transacti
 
 export const dynamic = "force-dynamic";
 
-export default async function OrderManualPage() {
-  const data = await getManualOrderWorkspaceData();
+export default async function OrderManualPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ openBillId?: string }>;
+}) {
+  const sp = await searchParams;
+  const data = await getManualOrderWorkspaceData(sp.openBillId);
 
   return <ManualOrderPos initialData={data} />;
 }

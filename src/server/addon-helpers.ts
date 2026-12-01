@@ -186,14 +186,16 @@ export function resolveServerOrderItemsWithAddons(params: {
 }
 
 /**
- * Menyimpan baris `order_items` beserta `addons_snapshot`, dengan fallback aman
- * bila kolom `addons_snapshot` belum dimigrasi.
+ * Menyimpan baris `order_items` beserta `addons_snapshot` & `kitchen_batch`,
+ * dengan fallback aman bila kolom baru belum dimigrasi.
  */
 export async function insertOrderItemsWithAddonFallback(
   orderId: string,
-  items: ReadonlyArray<ServerNormalizedOrderItem>
+  items: ReadonlyArray<ServerNormalizedOrderItem>,
+  options?: { kitchenBatch?: number }
 ): Promise<{ error: { message: string } | null }> {
   const admin = createSupabaseAdminClient();
+  const batch = options?.kitchenBatch;
   const payloadWithAddons = items.map((item) => ({
     order_id: orderId,
     product_id: item.productId,
@@ -202,6 +204,7 @@ export async function insertOrderItemsWithAddonFallback(
     qty: item.qty,
     note: item.note,
     addons_snapshot: item.addonsSnapshot,
+    ...(typeof batch === "number" ? { kitchen_batch: batch } : {}),
     line_total: item.lineTotal,
   }));
 
@@ -210,9 +213,12 @@ export async function insertOrderItemsWithAddonFallback(
     return { error: null };
   }
 
+  const errLower = firstTry.error.message.toLowerCase();
   if (
-    firstTry.error.message.toLowerCase().includes("addons_snapshot") ||
-    firstTry.error.message.toLowerCase().includes("column")
+    errLower.includes("addons_snapshot") ||
+    errLower.includes("kitchen_batch") ||
+    errLower.includes("column") ||
+    errLower.includes("schema cache")
   ) {
     const fallbackPayload = items.map((item) => ({
       order_id: orderId,
