@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   SHIFT_EXPENSE_CATEGORIES,
+  buildDefaultShiftDraft,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   isValidShiftExpenseCategory,
   mapShiftExpenseCategoryToAccounting,
+  normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
@@ -179,5 +181,55 @@ describe("src/lib/shift-closing.ts", () => {
       category: "Transportasi",
       description: "Beli BBM kurir antar bahan",
     });
+  });
+
+  it("membentuk default draft kas awal 0 dan menormalisasi draft tersimpan tanpa item rusak", () => {
+    const def = buildDefaultShiftDraft({
+      defaultInCashierName: "Kasir Pagi",
+      defaultOutCashierName: "Kasir Sore",
+      defaultStartIso: "2026-12-02T00:00:00.000Z",
+    });
+    assert.equal(def.openingCash, 0);
+    assert.equal(def.actualClosingCash, null);
+    assert.deepEqual(def.incomes, []);
+    assert.deepEqual(def.expenses, []);
+
+    const normalized = normalizeShiftDraftRow(
+      {
+        shift_in_cashier_name: "Budi",
+        opening_cash: 150000,
+        actual_closing_cash: null,
+        incomes: [
+          { id: "i1", itemName: "Modal Receh", qtyLabel: "1x", amount: 50000 },
+          { id: "bad", itemName: "", amount: -10 },
+        ],
+        expenses: [
+          {
+            id: "e1",
+            category: "Operasional Bahan Bar",
+            itemName: "Es Batu",
+            qtyLabel: "2 bar",
+            amount: 20000,
+          },
+          {
+            id: "bad-cat",
+            category: "TidakValid",
+            itemName: "Salah",
+            qtyLabel: "1x",
+            amount: 5000,
+          },
+        ],
+        updated_at: "2026-12-02T03:00:00.000Z",
+      },
+      def,
+      "Budi"
+    );
+
+    assert.equal(normalized.shiftInCashierName, "Budi");
+    assert.equal(normalized.openingCash, 150000);
+    assert.equal(normalized.actualClosingCash, null);
+    assert.equal(normalized.incomes.length, 1);
+    assert.equal(normalized.expenses.length, 1);
+    assert.equal(normalized.updatedByName, "Budi");
   });
 });

@@ -326,3 +326,140 @@ export function parseTransferBookkeepingDescription(rawDescription: string): {
   };
 }
 
+export const DEFAULT_SHIFT_CLOSING_NOTES =
+  "Laci kasir, tablet POS, dan area kasir diserahkan dalam kondisi baik.";
+
+export interface ShiftClosingDraftData {
+  shiftInCashierName: string;
+  shiftOutCashierName: string;
+  shiftStartIso: string;
+  shiftEndIso: string | null;
+  openingCash: number;
+  actualClosingCash: number | null;
+  closingNotes: string;
+  incomes: ShiftCashAdjustmentItem[];
+  expenses: ShiftCashAdjustmentItem[];
+  updatedAt: string | null;
+  updatedByName: string | null;
+}
+
+export function buildDefaultShiftDraft(params: {
+  defaultInCashierName: string;
+  defaultOutCashierName: string;
+  defaultStartIso: string;
+}): ShiftClosingDraftData {
+  return {
+    shiftInCashierName: params.defaultInCashierName,
+    shiftOutCashierName: params.defaultOutCashierName,
+    shiftStartIso: params.defaultStartIso,
+    shiftEndIso: null,
+    openingCash: 0,
+    actualClosingCash: null,
+    closingNotes: DEFAULT_SHIFT_CLOSING_NOTES,
+    incomes: [],
+    expenses: [],
+    updatedAt: null,
+    updatedByName: null,
+  };
+}
+
+function sanitizeDraftItems(
+  rawList: unknown,
+  requireValidCategory: boolean
+): ShiftCashAdjustmentItem[] {
+  if (!Array.isArray(rawList)) return [];
+  const clean: ShiftCashAdjustmentItem[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const itemName =
+      typeof obj.itemName === "string" ? obj.itemName.trim() : "";
+    const qtyLabel =
+      typeof obj.qtyLabel === "string" && obj.qtyLabel.trim()
+        ? obj.qtyLabel.trim()
+        : "1x";
+    const amount = Math.round(Number(obj.amount ?? 0));
+    const category =
+      typeof obj.category === "string" ? obj.category.trim() : undefined;
+
+    if (!id || !itemName || !Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    if (requireValidCategory && !isValidShiftExpenseCategory(category)) {
+      continue;
+    }
+    clean.push({
+      id,
+      ...(category ? { category } : {}),
+      itemName,
+      qtyLabel,
+      amount,
+    });
+  }
+  return clean;
+}
+
+export function normalizeShiftDraftRow(
+  rawRow: Record<string, unknown>,
+  fallback: ShiftClosingDraftData,
+  updatedByName: string | null
+): ShiftClosingDraftData {
+  const shiftIn =
+    typeof rawRow.shift_in_cashier_name === "string" &&
+    rawRow.shift_in_cashier_name.trim()
+      ? rawRow.shift_in_cashier_name.trim()
+      : fallback.shiftInCashierName;
+
+  const shiftOut =
+    typeof rawRow.shift_out_cashier_name === "string" &&
+    rawRow.shift_out_cashier_name.trim()
+      ? rawRow.shift_out_cashier_name.trim()
+      : fallback.shiftOutCashierName;
+
+  const shiftStartIso =
+    typeof rawRow.shift_start_iso === "string" &&
+    !Number.isNaN(Date.parse(rawRow.shift_start_iso))
+      ? new Date(rawRow.shift_start_iso).toISOString()
+      : fallback.shiftStartIso;
+
+  const shiftEndIso =
+    typeof rawRow.shift_end_iso === "string" &&
+    !Number.isNaN(Date.parse(rawRow.shift_end_iso))
+      ? new Date(rawRow.shift_end_iso).toISOString()
+      : null;
+
+  const rawOpening = Math.round(Number(rawRow.opening_cash ?? 0));
+  const openingCash =
+    Number.isFinite(rawOpening) && rawOpening >= 0 ? rawOpening : 0;
+
+  const actualClosingCash =
+    rawRow.actual_closing_cash !== null &&
+    rawRow.actual_closing_cash !== undefined &&
+    Number.isFinite(Number(rawRow.actual_closing_cash)) &&
+    Number(rawRow.actual_closing_cash) >= 0
+      ? Math.round(Number(rawRow.actual_closing_cash))
+      : null;
+
+  const closingNotes =
+    typeof rawRow.closing_notes === "string"
+      ? rawRow.closing_notes
+      : fallback.closingNotes;
+
+  return {
+    shiftInCashierName: shiftIn,
+    shiftOutCashierName: shiftOut,
+    shiftStartIso,
+    shiftEndIso,
+    openingCash,
+    actualClosingCash,
+    closingNotes,
+    incomes: sanitizeDraftItems(rawRow.incomes, false),
+    expenses: sanitizeDraftItems(rawRow.expenses, true),
+    updatedAt:
+      typeof rawRow.updated_at === "string" ? rawRow.updated_at : null,
+    updatedByName,
+  };
+}
+
+

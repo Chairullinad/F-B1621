@@ -7,13 +7,17 @@ import { z } from "zod";
 import { formatRupiah } from "@/lib/money";
 import { formatOrderDestinationLabel } from "@/lib/order-display";
 import {
+  DEFAULT_SHIFT_CLOSING_NOTES,
   SHIFT_EXPENSE_CATEGORIES,
+  buildDefaultShiftDraft,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   mapShiftExpenseCategoryToAccounting,
+  normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   summarizeShiftOrderFinancials,
   type ShiftCashAdjustmentItem,
+  type ShiftClosingDraftData,
   type ShiftExpenseCategory,
   type ShiftOrderFinancialRow,
   type TransferBookkeepingEntryView,
@@ -139,6 +143,8 @@ export interface ShiftClosingWorkspaceData {
   currentMetrics: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
+  activeDraft: ShiftClosingDraftData;
+  draftTableReady: boolean;
 }
 
 // ============================================================================
@@ -196,6 +202,29 @@ const saveShiftClosingSchema = z.object({
     .min(0, "Kas akhir aktual tidak boleh negatif.")
     .max(500_000_000),
   closingNotes: z.string().trim().max(500).default(""),
+  incomes: z.array(shiftCashAdjustmentItemSchema).max(100).default([]),
+  expenses: z.array(shiftExpenseItemSchema).max(100).default([]),
+});
+
+const saveShiftDraftSchema = z.object({
+  shiftInCashierName: z.string().trim().max(100).default(""),
+  shiftOutCashierName: z.string().trim().max(100).default(""),
+  shiftStartIso: z.string().datetime({ offset: true }).nullable().default(null),
+  shiftEndIso: z.string().datetime({ offset: true }).nullable().default(null),
+  openingCash: z
+    .number()
+    .int("Kas awal harus bilangan bulat Rupiah.")
+    .min(0, "Kas awal tidak boleh negatif.")
+    .max(500_000_000)
+    .default(0),
+  actualClosingCash: z
+    .number()
+    .int("Kas akhir aktual harus bilangan bulat Rupiah.")
+    .min(0, "Kas akhir aktual tidak boleh negatif.")
+    .max(500_000_000)
+    .nullable()
+    .default(null),
+  closingNotes: z.string().trim().max(500).default(DEFAULT_SHIFT_CLOSING_NOTES),
   incomes: z.array(shiftCashAdjustmentItemSchema).max(100).default([]),
   expenses: z.array(shiftExpenseItemSchema).max(100).default([]),
 });
@@ -533,8 +562,8 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
     outletRes,
     profilesRes,
     shiftLogsRes,
-    currentMetrics,
     transferJournalsRes,
+    draftRes,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -556,11 +585,6 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       .eq("action", "shift.closed")
       .order("id", { ascending: false })
       .limit(50),
-    computeShiftTransactionMetrics({
-      outletId: staff.outletId,
-      shiftStartIso: todayStartIso,
-      shiftEndIso: nowIso,
-    }),
     admin
       .from("accounting_journals")
       .select("id, journal_no, entry_date, description, amount, created_by, created_at")
@@ -569,6 +593,11 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       .gte("created_at", todayStartIso)
       .order("created_at", { ascending: false })
       .limit(100),
+    admin
+      .from("cashier_shift_drafts")
+      .select("*")
+      .eq("outlet_id", staff.outletId)
+      .maybeSingle(),
   ]);
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
@@ -589,6 +618,38 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       ),
     ])
   ).filter(Boolean);
+
+  const fallbackDraft = buildDefaultShiftDraft({
+    defaultInCashierName: staff.fullName,
+    defaultOutCashierName:
+      staffNames.find((n) => n !== staff.fullName) ?? staff.fullName,
+    defaultStartIso: todayStartIso,
+  });
+
+  const draftMissing = Boolean(
+    draftRes.error &&
+      (draftRes.error.message.toLowerCase().includes("cashier_shift_drafts") ||
+        draftRes.error.message.toLowerCase().includes("schema cache") ||
+        draftRes.error.message.toLowerCase().includes("relation"))
+  );
+  const draftTableReady = !draftMissing;
+
+  const activeDraft: ShiftClosingDraftData =
+    draftTableReady && draftRes.data
+      ? normalizeShiftDraftRow(
+          draftRes.data as Record<string, unknown>,
+          fallbackDraft,
+          draftRes.data.updated_by
+            ? (profileNameMap.get(String(draftRes.data.updated_by)) ?? staff.fullName)
+            : null
+        )
+      : fallbackDraft;
+
+  const currentMetrics = await computeShiftTransactionMetrics({
+    outletId: staff.outletId,
+    shiftStartIso: activeDraft.shiftStartIso,
+    shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
+  });
 
   const transferBookkeepingEntries: TransferBookkeepingEntryView[] = (
     (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
@@ -651,6 +712,119 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
     currentMetrics,
     recentReports,
     transferBookkeepingEntries,
+    activeDraft,
+    draftTableReady,
+  };
+}
+
+/**
+ * Server Action: Menyimpan/memperbarui Draft Aktif Closing Shift per outlet agar kasir
+ * bisa menyimpan berkali-kali (kas awal pagi, pemasukan, pengeluaran, dan penutup akhir).
+ */
+export async function saveShiftDraftAction(rawInput: {
+  shiftInCashierName?: string;
+  shiftOutCashierName?: string;
+  shiftStartIso?: string | null;
+  shiftEndIso?: string | null;
+  openingCash: number;
+  actualClosingCash: number | null;
+  closingNotes: string;
+  incomes: ShiftCashIncomeItem[];
+  expenses: ShiftExpenseItem[];
+}): Promise<
+  ActionResult & {
+    draft?: ShiftClosingDraftData;
+    metrics?: ShiftTransactionMetrics;
+  }
+> {
+  const parsed = saveShiftDraftSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data draft Closing Shift tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+  const admin = createSupabaseAdminClient();
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Simpan draft Closing Shift (Kas Awal ${formatRupiah(parsed.data.openingCash)})`,
+  });
+
+  const { data: upserted, error: upsertErr } = await admin
+    .from("cashier_shift_drafts")
+    .upsert(
+      {
+        outlet_id: staff.outletId,
+        shift_in_cashier_name: parsed.data.shiftInCashierName,
+        shift_out_cashier_name: parsed.data.shiftOutCashierName,
+        shift_start_iso: parsed.data.shiftStartIso,
+        shift_end_iso: parsed.data.shiftEndIso,
+        opening_cash: parsed.data.openingCash,
+        actual_closing_cash: parsed.data.actualClosingCash,
+        closing_notes: parsed.data.closingNotes,
+        incomes: parsed.data.incomes,
+        expenses: parsed.data.expenses,
+        updated_by: staff.userId,
+      },
+      { onConflict: "outlet_id" }
+    )
+    .select("*")
+    .single();
+
+  if (upsertErr || !upserted) {
+    const errMsg = upsertErr?.message ?? "Gagal menyimpan draft Closing Shift.";
+    const isMissingTable =
+      errMsg.toLowerCase().includes("cashier_shift_drafts") ||
+      errMsg.toLowerCase().includes("schema cache") ||
+      errMsg.toLowerCase().includes("relation");
+    return {
+      ok: false,
+      message: isMissingTable
+        ? "Tabel draft Closing Shift belum dibuat di database. Jalankan migrasi 0019 terlebih dahulu."
+        : `Gagal menyimpan draft Closing Shift: ${errMsg}`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const todayStartIso = getTodayStartIsoWIB();
+  const fallbackDraft = buildDefaultShiftDraft({
+    defaultInCashierName: staff.fullName,
+    defaultOutCashierName: staff.fullName,
+    defaultStartIso: todayStartIso,
+  });
+
+  const draft = normalizeShiftDraftRow(
+    upserted as Record<string, unknown>,
+    fallbackDraft,
+    staff.fullName
+  );
+
+  const metrics = await computeShiftTransactionMetrics({
+    outletId: staff.outletId,
+    shiftStartIso: draft.shiftStartIso,
+    shiftEndIso: draft.shiftEndIso ?? nowIso,
+  });
+
+  revalidatePath("/closing-shift", "layout");
+  return {
+    ok: true,
+    message: `Draft Closing Shift tersimpan (Kas Awal ${formatRupiah(draft.openingCash)}).`,
+    draft,
+    metrics,
   };
 }
 
@@ -888,6 +1062,30 @@ export async function saveShiftClosingReportAction(rawInput: {
     };
   }
 
+  try {
+    await admin
+      .from("cashier_shift_drafts")
+      .upsert(
+        {
+          outlet_id: staff.outletId,
+          shift_in_cashier_name: parsed.data.shiftOutCashierName,
+          shift_out_cashier_name: parsed.data.shiftOutCashierName,
+          shift_start_iso: null,
+          shift_end_iso: null,
+          opening_cash: 0,
+          actual_closing_cash: null,
+          closing_notes: DEFAULT_SHIFT_CLOSING_NOTES,
+          incomes: [],
+          expenses: [],
+          updated_by: staff.userId,
+        },
+        { onConflict: "outlet_id" }
+      );
+  } catch {
+    // Abaikan jika tabel migrasi 0019 belum dijalankan
+  }
+
+  revalidatePath("/closing-shift", "layout");
   revalidatePath("/kasir");
   revalidatePath("/dashboard/audit");
 
