@@ -8,6 +8,7 @@ import {
   diffOrderItemsForVoid,
   type OrderVoidScope,
 } from "@/lib/cashier-voids";
+import { resolveCashierHistoryDateRange } from "@/lib/datetime";
 import {
   calculateCashChange,
   calculateDiscountAmount,
@@ -93,6 +94,23 @@ const cancelOrderSchema = z.object({
     .max(240, "Alasan pembatalan maksimal 240 karakter."),
   outOfStockProductIds: z.array(z.string().uuid()).optional(),
 });
+
+const cashierHistoryFilterSchema = z
+  .object({
+    historyStartDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+    historyEndDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+  })
+  .optional();
 
 const rebillOrderSchema = z.object({
   orderId: z.string().uuid("ID order tidak valid."),
@@ -202,6 +220,11 @@ export interface CashierWorkspaceData {
   };
   pendingOrders: CashierOrderCardView[];
   recentOrders: CashierOrderCardView[];
+  historyFilter: {
+    startDate: string;
+    endDate: string;
+    label: string;
+  };
   categories: CategoryRow[];
   products: ProductRow[];
 }
@@ -305,13 +328,21 @@ async function fetchCashierOrderRowsSafe(
 /**
  * Mengambil seluruh data yang dibutuhkan Layar Kasir:
  * - Order PENDING (urut dari yang terlama sesuai PRD 5.4)
- * - Order terbaru (PAID, READY, SERVED, CANCELLED, EXPIRED)
+ * - Order riwayat/status (PAID, READY, SERVED, CANCELLED, EXPIRED) difilter berdasarkan rentang tanggal WIB (default Hari Ini)
  * - Produk aktif (tanpa image_url berat) untuk keperluan revisi item
  * - Batas diskon kasir & konfigurasi pajak outlet
  */
-export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
+export async function getCashierWorkspaceData(rawOptions?: {
+  historyStartDate?: string | null;
+  historyEndDate?: string | null;
+}): Promise<CashierWorkspaceData> {
   const staff = await requireStaffRole(["owner", "cashier"], "kasir");
   const admin = createSupabaseAdminClient();
+  const parsedFilter = cashierHistoryFilterSchema.safeParse(rawOptions);
+  const historyRange = resolveCashierHistoryDateRange(
+    parsedFilter.success ? parsedFilter.data?.historyStartDate : undefined,
+    parsedFilter.success ? parsedFilter.data?.historyEndDate : undefined
+  );
 
   const [
     outletRes,
@@ -343,8 +374,10 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
         .eq("outlet_id", staff.outletId)
         .in("status", ["paid", "ready", "served", "cancelled", "expired"])
         .is("deleted_at", null)
+        .gte("created_at", historyRange.startIso)
+        .lte("created_at", historyRange.endIso)
         .order("created_at", { ascending: false })
-        .limit(25)
+        .limit(200)
     ),
     admin
       .from("tables")
@@ -389,8 +422,10 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
           .eq("outlet_id", staff.outletId)
           .in("status", ["paid", "ready", "served", "cancelled", "expired"])
           .is("deleted_at", null)
+          .gte("created_at", historyRange.startIso)
+          .lte("created_at", historyRange.endIso)
           .order("created_at", { ascending: false })
-          .limit(25)
+          .limit(200)
       );
       if (refreshedRecent.length > 0) {
         recentRows = refreshedRecent;
@@ -631,6 +666,11 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
     },
     pendingOrders: pendingRows.map(mapOrderToCardView),
     recentOrders: recentRows.map(mapOrderToCardView),
+    historyFilter: {
+      startDate: historyRange.startDate,
+      endDate: historyRange.endDate,
+      label: historyRange.label,
+    },
     categories: (catRes.data ?? []) as CategoryRow[],
     products: ((prodRes.data ?? []) as Array<Omit<ProductRow, "image_url">>).map(
       (p) => ({
@@ -643,10 +683,13 @@ export async function getCashierWorkspaceData(): Promise<CashierWorkspaceData> {
 
 /**
  * Server Action ringan untuk sinkronisasi langsung state Layar Kasir dari klien
- * saat sinyal Realtime tiba, tanpa harus menunggu reload / SSR penuh halaman.
+ * saat sinyal Realtime tiba atau filter tanggal riwayat berubah, tanpa harus reload / SSR penuh.
  */
-export async function syncCashierWorkspaceAction(): Promise<CashierWorkspaceData> {
-  return getCashierWorkspaceData();
+export async function syncCashierWorkspaceAction(options?: {
+  historyStartDate?: string | null;
+  historyEndDate?: string | null;
+}): Promise<CashierWorkspaceData> {
+  return getCashierWorkspaceData(options);
 }
 
 interface InsertOrderVoidRowInput {

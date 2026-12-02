@@ -257,3 +257,74 @@ export function getWibPeriodBounds(
   };
 }
 
+export type CashierHistoryPresetKey = "today" | "yesterday" | "7d";
+
+export interface CashierHistoryDateRange {
+  startDate: string;
+  endDate: string;
+  startIso: string;
+  endIso: string;
+  label: string;
+}
+
+/**
+ * Menghitung pasangan tanggal `YYYY-MM-DD` (WIB) untuk preset filter riwayat kasir.
+ */
+export function getCashierHistoryPresetRange(
+  preset: CashierHistoryPresetKey,
+  nowMs: number = Date.now()
+): { startDate: string; endDate: string } {
+  const wibOffsetMs = 7 * 60 * 60 * 1000;
+  const nowWib = new Date(nowMs + wibOffsetMs);
+  const year = nowWib.getUTCFullYear();
+  const month = nowWib.getUTCMonth();
+  const date = nowWib.getUTCDate();
+  const startTodayWibMs = Date.UTC(year, month, date, 0, 0, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  if (preset === "yesterday") {
+    const yesterdayStr = formatWibIsoDate(startTodayWibMs - dayMs);
+    return { startDate: yesterdayStr, endDate: yesterdayStr };
+  }
+
+  if (preset === "7d") {
+    return {
+      startDate: formatWibIsoDate(startTodayWibMs - 6 * dayMs),
+      endDate: formatWibIsoDate(startTodayWibMs),
+    };
+  }
+
+  const todayStr = formatWibIsoDate(startTodayWibMs);
+  return { startDate: todayStr, endDate: todayStr };
+}
+
+/**
+ * Menentukan rentang tanggal riwayat kasir (WIB) dengan fallback default ke Hari Ini (WIB).
+ */
+export function resolveCashierHistoryDateRange(
+  rawStart?: string | null,
+  rawEnd?: string | null,
+  nowMs: number = Date.now()
+): CashierHistoryDateRange {
+  const custom = parseWibDateRange(rawStart, rawEnd);
+  if (custom) {
+    return {
+      startDate: custom.startDateWib,
+      endDate: custom.endDateWib,
+      startIso: custom.startIso,
+      endIso: custom.endIso,
+      label: custom.label,
+    };
+  }
+
+  const today = getCashierHistoryPresetRange("today", nowMs);
+  const todayRange = parseWibDateRange(today.startDate, today.endDate)!;
+  return {
+    startDate: todayRange.startDateWib,
+    endDate: todayRange.endDateWib,
+    startIso: todayRange.startIso,
+    endIso: todayRange.endIso,
+    label: todayRange.label,
+  };
+}
+

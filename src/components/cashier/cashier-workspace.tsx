@@ -13,13 +13,16 @@ import {
 import {
   Banknote,
   Bell,
+  CalendarRange,
   CheckCircle2,
   Eye,
+  Loader2,
   Maximize2,
   PlusCircle,
   Printer,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Volume2,
   VolumeX,
   Wifi,
@@ -36,7 +39,12 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { formatDateTimeWIB, formatTimeWIB } from "@/lib/datetime";
+import {
+  formatDateTimeWIB,
+  formatTimeWIB,
+  getCashierHistoryPresetRange,
+  type CashierHistoryPresetKey,
+} from "@/lib/datetime";
 import {
   isAudioContextUnlocked,
   playToneSequence,
@@ -211,13 +219,53 @@ export function CashierWorkspace({
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [initialData, setLiveData] = useState<CashierWorkspaceData>(propData);
+  const historyFilterRef = useRef({
+    startDate: propData.historyFilter.startDate,
+    endDate: propData.historyFilter.endDate,
+  });
+  const [draftHistoryStart, setDraftHistoryStart] = useState(
+    propData.historyFilter.startDate
+  );
+  const [draftHistoryEnd, setDraftHistoryEnd] = useState(
+    propData.historyFilter.endDate
+  );
+  const [isFilteringHistory, setIsFilteringHistory] = useState(false);
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
 
   useEffect(() => {
-    setLiveData(propData);
+    const activeFilter = historyFilterRef.current;
+    if (
+      activeFilter.startDate === propData.historyFilter.startDate &&
+      activeFilter.endDate === propData.historyFilter.endDate
+    ) {
+      setLiveData(propData);
+      return;
+    }
+
+    // Pertahankan filter tanggal riwayat yang sedang dipilih kasir saat router.refresh() SSR datang
+    setLiveData((prev) => ({
+      ...propData,
+      recentOrders: prev.recentOrders,
+      historyFilter: prev.historyFilter,
+    }));
+    void syncCashierWorkspaceAction({
+      historyStartDate: activeFilter.startDate,
+      historyEndDate: activeFilter.endDate,
+    })
+      .then((latest) => {
+        if (
+          historyFilterRef.current.startDate === activeFilter.startDate &&
+          historyFilterRef.current.endDate === activeFilter.endDate
+        ) {
+          setLiveData(latest);
+        }
+      })
+      .catch(() => {
+        // Abaikan error sementara; sinkronisasi realtime/polling akan menyegarkan ulang
+      });
   }, [propData]);
 
   useEffect(() => {
@@ -608,7 +656,10 @@ export function CashierWorkspace({
       }
       syncInFlightRef.current = true;
       try {
-        const latest = await syncCashierWorkspaceAction();
+        const latest = await syncCashierWorkspaceAction({
+          historyStartDate: historyFilterRef.current.startDate,
+          historyEndDate: historyFilterRef.current.endDate,
+        });
         if (!disposed) {
           setLiveData(latest);
           onPendingCountChangeRef.current?.(latest.pendingOrders.length);
@@ -871,6 +922,103 @@ export function CashierWorkspace({
     initialData.recentOrders,
     searchQuery,
   ]);
+
+  const todayHistoryPreset = getCashierHistoryPresetRange("today");
+  const yesterdayHistoryPreset = getCashierHistoryPresetRange("yesterday");
+  const sevenDayHistoryPreset = getCashierHistoryPresetRange("7d");
+
+  const activeHistoryPreset: CashierHistoryPresetKey | null =
+    initialData.historyFilter.startDate === todayHistoryPreset.startDate &&
+    initialData.historyFilter.endDate === todayHistoryPreset.endDate
+      ? "today"
+      : initialData.historyFilter.startDate ===
+            yesterdayHistoryPreset.startDate &&
+          initialData.historyFilter.endDate === yesterdayHistoryPreset.endDate
+        ? "yesterday"
+        : initialData.historyFilter.startDate ===
+              sevenDayHistoryPreset.startDate &&
+            initialData.historyFilter.endDate === sevenDayHistoryPreset.endDate
+          ? "7d"
+          : null;
+
+  const handleApplyHistoryDateRange = useCallback(
+    async (rawStart: string, rawEnd: string) => {
+      const start = rawStart || rawEnd;
+      const end = rawEnd || rawStart;
+      if (!start || !end) return;
+
+      const [resolvedStart, resolvedEnd] =
+        start <= end ? [start, end] : [end, start];
+      historyFilterRef.current = {
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+      };
+      setDraftHistoryStart(resolvedStart);
+      setDraftHistoryEnd(resolvedEnd);
+      setIsFilteringHistory(true);
+      try {
+        const latest = await syncCashierWorkspaceAction({
+          historyStartDate: resolvedStart,
+          historyEndDate: resolvedEnd,
+        });
+        setLiveData(latest);
+        historyFilterRef.current = {
+          startDate: latest.historyFilter.startDate,
+          endDate: latest.historyFilter.endDate,
+        };
+        setDraftHistoryStart(latest.historyFilter.startDate);
+        setDraftHistoryEnd(latest.historyFilter.endDate);
+        onPendingCountChangeRef.current?.(latest.pendingOrders.length);
+        const firstRecent = latest.recentOrders[0];
+        if (firstRecent) {
+          const keepSelected = latest.recentOrders.find(
+            (o) => o.id === selectedOrderIdRef.current
+          );
+          if (!keepSelected) {
+            selectOrder(firstRecent);
+          }
+        } else {
+          setSelectedOrderId(null);
+        }
+      } catch {
+        setFeedback({
+          type: "error",
+          text: "Gagal memuat riwayat order untuk tanggal tersebut. Coba lagi.",
+        });
+      } finally {
+        setIsFilteringHistory(false);
+      }
+    },
+    [selectOrder]
+  );
+
+  function handleSelectHistoryPreset(preset: CashierHistoryPresetKey) {
+    const range = getCashierHistoryPresetRange(preset);
+    void handleApplyHistoryDateRange(range.startDate, range.endDate);
+  }
+
+  function handleSubmitHistoryDateRange(e: React.FormEvent) {
+    e.preventDefault();
+    if (!draftHistoryStart && !draftHistoryEnd) return;
+    void handleApplyHistoryDateRange(draftHistoryStart, draftHistoryEnd);
+  }
+
+  function handleSwitchTab(nextTab: "pending" | "history") {
+    setActiveTab(nextTab);
+    const list =
+      nextTab === "pending"
+        ? initialData.pendingOrders
+        : initialData.recentOrders;
+    const firstItem = list[0];
+    if (firstItem) {
+      const existsInTab = list.some((o) => o.id === selectedOrderId);
+      if (!existsInTab) {
+        selectOrder(firstItem);
+      }
+    } else {
+      setSelectedOrderId(null);
+    }
+  }
 
   const qrisPopupSvgMarkup = useMemo(() => {
     const raw = (initialData.outlet.qrisRawPayload ?? "").trim();
@@ -1250,14 +1398,14 @@ export function CashierWorkspace({
           <Button
             type="button"
             variant={activeTab === "pending" ? "default" : "outline"}
-            onClick={() => setActiveTab("pending")}
+            onClick={() => handleSwitchTab("pending")}
           >
             Menunggu Pembayaran ({initialData.pendingOrders.length})
           </Button>
           <Button
             type="button"
             variant={activeTab === "history" ? "default" : "outline"}
-            onClick={() => setActiveTab("history")}
+            onClick={() => handleSwitchTab("history")}
           >
             Riwayat &amp; Status Order ({initialData.recentOrders.length})
           </Button>
@@ -1329,6 +1477,118 @@ export function CashierWorkspace({
         </div>
       </div>
 
+      {activeTab === "history" && (
+        <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-slate-300">
+              <CalendarRange className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+              Filter Tanggal:
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant={activeHistoryPreset === "today" ? "default" : "outline"}
+              disabled={isFilteringHistory}
+              onClick={() => handleSelectHistoryPreset("today")}
+              className="min-h-[44px]"
+            >
+              Hari Ini
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={
+                activeHistoryPreset === "yesterday" ? "default" : "outline"
+              }
+              disabled={isFilteringHistory}
+              onClick={() => handleSelectHistoryPreset("yesterday")}
+              className="min-h-[44px]"
+            >
+              Kemarin
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={activeHistoryPreset === "7d" ? "default" : "outline"}
+              disabled={isFilteringHistory}
+              onClick={() => handleSelectHistoryPreset("7d")}
+              className="min-h-[44px]"
+            >
+              7 Hari Terakhir
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              onSubmit={handleSubmitHistoryDateRange}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-slate-950 px-2.5 min-h-[44px]">
+                <input
+                  type="date"
+                  aria-label="Dari tanggal riwayat"
+                  value={draftHistoryStart}
+                  disabled={isFilteringHistory}
+                  onChange={(e) => setDraftHistoryStart(e.target.value)}
+                  className="bg-transparent text-xs font-semibold text-zinc-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+                />
+                <span className="text-xs text-zinc-400">–</span>
+                <input
+                  type="date"
+                  aria-label="Sampai tanggal riwayat"
+                  value={draftHistoryEnd}
+                  disabled={isFilteringHistory}
+                  onChange={(e) => setDraftHistoryEnd(e.target.value)}
+                  className="bg-transparent text-xs font-semibold text-zinc-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+                />
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="secondary"
+                disabled={
+                  isFilteringHistory || (!draftHistoryStart && !draftHistoryEnd)
+                }
+                className="min-h-[44px]"
+              >
+                Terapkan
+              </Button>
+              {activeHistoryPreset !== "today" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isFilteringHistory}
+                  onClick={() => handleSelectHistoryPreset("today")}
+                  title="Kembali ke Hari Ini"
+                  className="min-h-[44px]"
+                >
+                  <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                  Hari Ini
+                </Button>
+              )}
+            </form>
+
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-slate-700 bg-zinc-50 dark:bg-slate-800 px-3 py-1 text-xs font-medium text-zinc-600 dark:text-slate-300">
+              {isFilteringHistory ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-600" />
+                  Memuat...
+                </>
+              ) : (
+                <>
+                  Periode:{" "}
+                  <strong className="text-zinc-900 dark:text-slate-100">
+                    {initialData.historyFilter.label}
+                  </strong>{" "}
+                  ({displayedOrders.length} order)
+                </>
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Grid Utama 2 Kolom: Daftar Order (Kiri) & Detail + Aksi Pembayaran (Kanan) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Kolom Kiri: Daftar Kartu Order */}
@@ -1338,7 +1598,7 @@ export function CashierWorkspace({
               <CardContent className="py-10 text-center text-sm text-zinc-500 dark:text-slate-400">
                 {activeTab === "pending"
                   ? "Belum ada order yang menunggu pembayaran saat ini."
-                  : "Belum ada riwayat order yang cocok."}
+                  : `Belum ada riwayat order pada periode ${initialData.historyFilter.label}.`}
               </CardContent>
             </Card>
           ) : (

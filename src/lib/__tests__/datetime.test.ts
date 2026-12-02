@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  getCashierHistoryPresetRange,
   getWibPeriodBounds,
   normalizeFinancialPeriod,
   parseWibDateRange,
+  resolveCashierHistoryDateRange,
 } from "../datetime.ts";
 
 describe("src/lib/datetime.ts", () => {
@@ -62,5 +64,46 @@ describe("src/lib/datetime.ts", () => {
     assert.equal(reversed.startDateWib, "2026-11-21");
     assert.equal(reversed.endDateWib, "2026-11-25");
     assert.equal(reversed.dayCount, 5);
+  });
+
+  it("menghitung preset dan fallback default Hari Ini (WIB) untuk filter riwayat kasir", () => {
+    // 2026-12-02 01:00:00 WIB == 2026-12-01T18:00:00.000Z
+    const sampleEarlyWibUtc = Date.parse("2026-12-01T18:00:00.000Z");
+
+    assert.deepEqual(getCashierHistoryPresetRange("today", sampleEarlyWibUtc), {
+      startDate: "2026-12-02",
+      endDate: "2026-12-02",
+    });
+    assert.deepEqual(
+      getCashierHistoryPresetRange("yesterday", sampleEarlyWibUtc),
+      {
+        startDate: "2026-12-01",
+        endDate: "2026-12-01",
+      }
+    );
+    assert.deepEqual(getCashierHistoryPresetRange("7d", sampleEarlyWibUtc), {
+      startDate: "2026-11-26",
+      endDate: "2026-12-02",
+    });
+
+    const fallbackToday = resolveCashierHistoryDateRange(
+      undefined,
+      undefined,
+      sampleEarlyWibUtc
+    );
+    assert.equal(fallbackToday.startDate, "2026-12-02");
+    assert.equal(fallbackToday.endDate, "2026-12-02");
+    assert.equal(fallbackToday.startIso, "2026-12-01T17:00:00.000Z");
+    assert.equal(fallbackToday.endIso, "2026-12-02T16:59:59.999Z");
+
+    const customRange = resolveCashierHistoryDateRange(
+      "2026-11-29",
+      "2026-11-30",
+      sampleEarlyWibUtc
+    );
+    assert.equal(customRange.startDate, "2026-11-29");
+    assert.equal(customRange.endDate, "2026-11-30");
+    assert.equal(customRange.startIso, "2026-11-28T17:00:00.000Z");
+    assert.equal(customRange.endIso, "2026-11-30T16:59:59.999Z");
   });
 });
