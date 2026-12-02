@@ -39,6 +39,11 @@ describe("src/lib/auth.ts", () => {
     // Kasir dapat mengakses /kasir, /order-manual, /struk/*, /dashboard/transaksi, /dashboard/printer, dan Daftar Menu & Kategori (/dashboard/produk, /dashboard/kategori),
     // namun tetap diblokir dari pengaturan cabang/meja/landing-page, dashboard analitik, dan laporan keuangan laba rugi.
     assert.equal(canRoleAccessPathname("cashier", "/kasir"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift/kas"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pemasukan"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pengeluaran"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pembukuan"), true);
     assert.equal(canRoleAccessPathname("cashier", "/order-manual"), true);
     assert.equal(canRoleAccessPathname("cashier", "/struk/ord-1"), true);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/transaksi"), true);
@@ -67,6 +72,7 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/printer"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/kasir"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/closing-shift"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dapur"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/antar"), false);
 
@@ -74,6 +80,7 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("kitchen", "/dapur"), true);
     assert.equal(canRoleAccessPathname("kitchen", "/dapur/struk/ord-1"), true);
     assert.equal(canRoleAccessPathname("kitchen", "/kasir"), false);
+    assert.equal(canRoleAccessPathname("kitchen", "/closing-shift"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/struk/ord-1"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/dashboard/produk"), false);
     assert.equal(canRoleAccessPathname("kitchen", "/dashboard/printer"), false);

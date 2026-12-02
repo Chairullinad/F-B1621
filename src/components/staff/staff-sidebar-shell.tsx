@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Smartphone,
+  ClipboardCheck,
   Boxes,
   Receipt,
   Building2,
@@ -241,7 +242,6 @@ export function StaffSidebarShell({
                   badgeCount: badges.pending_orders,
                 },
                 { href: "/order-manual", label: "POS / Order Manual" },
-                { href: "/kasir?tab=shift", label: "Tutupan Shift & Struk" },
               ]
             : []),
           ...(staff.role === "kitchen"
@@ -250,6 +250,19 @@ export function StaffSidebarShell({
           ...(staff.role === "waiter"
             ? [{ href: "/antar", label: "Layar Antar Meja" }]
             : []),
+        ],
+      },
+      {
+        id: "closing-shift",
+        label: "CLOSING SHIFT",
+        icon: <ClipboardCheck className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: ["owner", "cashier"],
+        items: [
+          { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
+          { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
+          { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
+          { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
+          { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
         ],
       },
       {
@@ -388,9 +401,21 @@ export function StaffSidebarShell({
             badgeCount: badges.pending_orders,
           },
           { href: "/order-manual", label: "POS / Order Manual" },
-          { href: "/kasir?tab=shift", label: "Tutupan Shift & Struk" },
           { href: "/dapur", label: "Layar Kitchen (KDS)" },
           { href: "/antar", label: "Layar Antar Meja" },
+        ],
+      },
+      {
+        id: "closing-shift",
+        label: "CLOSING SHIFT",
+        icon: <ClipboardCheck className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: [staff.role],
+        items: [
+          { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
+          { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
+          { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
+          { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
+          { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
         ],
       },
       {
@@ -615,6 +640,9 @@ export function StaffSidebarShell({
     }
     if (href === "/dashboard") {
       return pathname === "/dashboard";
+    }
+    if (href === "/closing-shift") {
+      return pathname === "/closing-shift";
     }
     if (isHoldingMode && href.startsWith("/dashboard/keuangan")) {
       return pathname === "/dashboard/keuangan";

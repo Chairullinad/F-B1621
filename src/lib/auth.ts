@@ -238,6 +238,8 @@ export function getRequiredPermissionForPathname(
   if (
     normalized === "/kasir" ||
     normalized.startsWith("/kasir/") ||
+    normalized === "/closing-shift" ||
+    normalized.startsWith("/closing-shift/") ||
     normalized.startsWith("/struk/")
   ) {
     return "kasir";

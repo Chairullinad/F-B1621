@@ -1,8 +1,8 @@
+import { redirect } from "next/navigation";
 import { OperationalTabsShell } from "@/components/cashier/operational-tabs-shell";
 import { hasUserPermission } from "@/lib/auth";
 import { requireStaffRole } from "@/server/auth";
 import { getCashierWorkspaceData } from "@/server/cashier";
-import { getShiftClosingWorkspaceData } from "@/server/cashier-shift";
 import {
   getKitchenWorkspaceData,
   getWaiterWorkspaceData,
@@ -15,10 +15,12 @@ export default async function KasirPage({
 }: {
   searchParams: Promise<{ tab?: string; orderId?: string }>;
 }) {
-  const [{ tab, orderId }, staff] = await Promise.all([
-    searchParams,
-    requireStaffRole(["owner", "cashier"], "kasir"),
-  ]);
+  const { tab, orderId } = await searchParams;
+  if (tab === "shift") {
+    redirect("/closing-shift");
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"], "kasir");
 
   const canAccessKitchen = hasUserPermission(
     staff.role,
@@ -36,15 +38,12 @@ export default async function KasirPage({
       ? "kitchen"
       : tab === "antar" && canAccessWaiter
         ? "antar"
-        : tab === "shift"
-          ? "shift"
-          : "kasir";
+        : "kasir";
 
-  const [cashierData, kitchenData, waiterData, shiftData] = await Promise.all([
+  const [cashierData, kitchenData, waiterData] = await Promise.all([
     getCashierWorkspaceData(),
     canAccessKitchen ? getKitchenWorkspaceData() : Promise.resolve(null),
     canAccessWaiter ? getWaiterWorkspaceData() : Promise.resolve(null),
-    initialTab === "shift" ? getShiftClosingWorkspaceData() : Promise.resolve(null),
   ]);
 
   return (
@@ -52,7 +51,6 @@ export default async function KasirPage({
       cashierData={cashierData}
       kitchenData={kitchenData}
       waiterData={waiterData}
-      shiftData={shiftData}
       initialTab={initialTab}
       initialOrderId={orderId ?? null}
     />

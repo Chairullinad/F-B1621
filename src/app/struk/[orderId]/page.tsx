@@ -27,8 +27,12 @@ const ALLOWED_BACK_TARGETS = new Map<
     { href: "/kasir?tab=antar", label: "Kembali ke Layar Antar" },
   ],
   [
+    "/closing-shift",
+    { href: "/closing-shift", label: "Kembali ke Closing Shift" },
+  ],
+  [
     "/kasir?tab=shift",
-    { href: "/kasir?tab=shift", label: "Kembali ke Tutupan Shift" },
+    { href: "/closing-shift", label: "Kembali ke Closing Shift" },
   ],
   [
     "/dashboard/transaksi",
