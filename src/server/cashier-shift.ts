@@ -10,6 +10,7 @@ import {
   DEFAULT_SHIFT_CLOSING_NOTES,
   SHIFT_EXPENSE_CATEGORIES,
   buildDefaultShiftDraft,
+  buildDefaultShiftExpenseCategoryOptions,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   mapShiftExpenseCategoryToAccounting,
@@ -19,6 +20,7 @@ import {
   type ShiftCashAdjustmentItem,
   type ShiftClosingDraftData,
   type ShiftExpenseCategory,
+  type ShiftExpenseCategoryOption,
   type ShiftOrderFinancialRow,
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
@@ -145,6 +147,8 @@ export interface ShiftClosingWorkspaceData {
   currentMetrics: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
+  expenseCategories: ShiftExpenseCategoryOption[];
+  expenseCategoryTableReady: boolean;
   activeDraft: ShiftClosingDraftData;
   draftTableReady: boolean;
 }
@@ -173,11 +177,11 @@ const shiftCashAdjustmentItemSchema = z.object({
 });
 
 const shiftExpenseItemSchema = shiftCashAdjustmentItemSchema.extend({
-  category: z.enum(SHIFT_EXPENSE_CATEGORIES, {
-    errorMap: () => ({
-      message: "Pilih kategori pengeluaran yang valid.",
-    }),
-  }),
+  category: z
+    .string()
+    .trim()
+    .min(1, "Pilih kategori pengeluaran yang valid.")
+    .max(80, "Nama kategori pengeluaran maksimal 80 karakter."),
 });
 
 const saveShiftClosingSchema = z.object({
@@ -232,11 +236,11 @@ const saveShiftDraftSchema = z.object({
 });
 
 const createTransferBookkeepingSchema = z.object({
-  category: z.enum(SHIFT_EXPENSE_CATEGORIES, {
-    errorMap: () => ({
-      message: "Pilih kategori pengeluaran pembukuan yang valid.",
-    }),
-  }),
+  category: z
+    .string()
+    .trim()
+    .min(1, "Pilih kategori pengeluaran pembukuan yang valid.")
+    .max(80, "Nama kategori pengeluaran maksimal 80 karakter."),
   description: z
     .string()
     .trim()
@@ -247,6 +251,18 @@ const createTransferBookkeepingSchema = z.object({
     .int("Nominal harus berupa bilangan bulat Rupiah.")
     .min(1, "Nominal harus lebih besar dari Rp 0.")
     .max(1_000_000_000, "Nominal melebihi batas maksimum."),
+});
+
+const createExpenseCategorySchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Nama kategori pengeluaran wajib diisi.")
+    .max(80, "Nama kategori maksimal 80 karakter."),
+});
+
+const deleteExpenseCategorySchema = z.object({
+  id: z.string().uuid("ID kategori pengeluaran tidak valid."),
 });
 
 // ============================================================================
@@ -550,8 +566,98 @@ export async function getShiftClosingPreviewAction(rawInput: {
   };
 }
 
+function isMissingExpenseCategoryTableError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("shift_expense_categories") ||
+    lower.includes("schema cache") ||
+    lower.includes("relation")
+  );
+}
+
+async function fetchActiveOutletExpenseCategories(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  outletId: string
+): Promise<{
+  categories: ShiftExpenseCategoryOption[];
+  tableReady: boolean;
+}> {
+  const res = await admin
+    .from("shift_expense_categories")
+    .select("id, name, sort_order")
+    .eq("outlet_id", outletId)
+    .is("deleted_at", null)
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true });
+
+  if (res.error && isMissingExpenseCategoryTableError(res.error.message)) {
+    return {
+      categories: buildDefaultShiftExpenseCategoryOptions(),
+      tableReady: false,
+    };
+  }
+
+  if (res.error) {
+    return {
+      categories: buildDefaultShiftExpenseCategoryOptions(),
+      tableReady: true,
+    };
+  }
+
+  const rows = (res.data ?? []) as Array<Record<string, unknown>>;
+  if (rows.length > 0) {
+    return {
+      categories: rows.map((row, idx) => ({
+        id: String(row.id),
+        name: String(row.name),
+        sortOrder: Number(row.sort_order ?? idx + 1),
+      })),
+      tableReady: true,
+    };
+  }
+
+  // Seed 7 kategori bawaan hanya jika cabang ini belum pernah memiliki baris kategori sama sekali
+  const { count } = await admin
+    .from("shift_expense_categories")
+    .select("id", { count: "exact", head: true })
+    .eq("outlet_id", outletId);
+
+  if ((count ?? 0) === 0) {
+    const seedRows = SHIFT_EXPENSE_CATEGORIES.map((name, idx) => ({
+      outlet_id: outletId,
+      name,
+      sort_order: idx + 1,
+      is_active: true,
+    }));
+    const seeded = await admin
+      .from("shift_expense_categories")
+      .insert(seedRows)
+      .select("id, name, sort_order");
+
+    if (!seeded.error && seeded.data) {
+      return {
+        categories: (seeded.data as Array<Record<string, unknown>>)
+          .map((row, idx) => ({
+            id: String(row.id),
+            name: String(row.name),
+            sortOrder: Number(row.sort_order ?? idx + 1),
+          }))
+          .sort((a, b) => a.sortOrder - b.sortOrder),
+        tableReady: true,
+      };
+    }
+  }
+
+  return {
+    categories: [],
+    tableReady: true,
+  };
+}
+
 /**
- * Mengambil data awal untuk Tab Tutupan Shift Kasir (/kasir).
+ * Mengambil data awal untuk Tab Tutupan Shift Kasir (/closing-shift).
  */
 export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorkspaceData> {
   const staff = await requireStaffRole(["owner", "cashier"]);
@@ -566,6 +672,7 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
     shiftLogsRes,
     transferJournalsRes,
     draftRes,
+    expenseCategoryState,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -600,6 +707,7 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       .select("*")
       .eq("outlet_id", staff.outletId)
       .maybeSingle(),
+    fetchActiveOutletExpenseCategories(admin, staff.outletId),
   ]);
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
@@ -727,6 +835,8 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
     currentMetrics,
     recentReports,
     transferBookkeepingEntries,
+    expenseCategories: expenseCategoryState.categories,
+    expenseCategoryTableReady: expenseCategoryState.tableReady,
     activeDraft,
     draftTableReady,
   };
@@ -1158,6 +1268,175 @@ export async function saveShiftClosingReportAction(rawInput: {
     ok: true,
     message: `Laporan Tutupan Shift #${reportNo} berhasil disimpan dan siap dicetak!`,
     report,
+  };
+}
+
+/**
+ * Tambah kategori pengeluaran shift baru untuk cabang aktif.
+ */
+export async function createShiftExpenseCategoryAction(rawInput: {
+  name: string;
+}): Promise<
+  ActionResult & {
+    category?: ShiftExpenseCategoryOption;
+    categories?: ShiftExpenseCategoryOption[];
+  }
+> {
+  const parsed = createExpenseCategorySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Nama kategori pengeluaran tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const current = await fetchActiveOutletExpenseCategories(admin, staff.outletId);
+  if (!current.tableReady) {
+    return {
+      ok: false,
+      message:
+        "Tabel kategori pengeluaran belum tersedia. Jalankan migrasi database 0020 terlebih dahulu.",
+    };
+  }
+
+  const normalizedLower = parsed.data.name.toLowerCase();
+  if (
+    current.categories.some(
+      (cat) => cat.name.trim().toLowerCase() === normalizedLower
+    )
+  ) {
+    return {
+      ok: false,
+      message: `Kategori "${parsed.data.name}" sudah ada di cabang ini.`,
+    };
+  }
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Tambah kategori pengeluaran shift: ${parsed.data.name}`,
+  });
+
+  const nextSortOrder =
+    current.categories.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 1;
+
+  const { data: created, error } = await admin
+    .from("shift_expense_categories")
+    .insert({
+      outlet_id: staff.outletId,
+      name: parsed.data.name,
+      sort_order: nextSortOrder,
+      is_active: true,
+    })
+    .select("id, name, sort_order")
+    .single();
+
+  if (error || !created) {
+    return {
+      ok: false,
+      message: `Gagal menambah kategori pengeluaran: ${error?.message ?? "Unknown error"}`,
+    };
+  }
+
+  const refreshed = await fetchActiveOutletExpenseCategories(admin, staff.outletId);
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/dashboard/audit");
+
+  return {
+    ok: true,
+    message: `Kategori "${parsed.data.name}" berhasil ditambahkan.`,
+    category: {
+      id: String(created.id),
+      name: String(created.name),
+      sortOrder: Number(created.sort_order ?? nextSortOrder),
+    },
+    categories: refreshed.categories,
+  };
+}
+
+/**
+ * Hapus (soft delete) kategori pengeluaran shift untuk cabang aktif.
+ */
+export async function deleteShiftExpenseCategoryAction(rawInput: {
+  id: string;
+}): Promise<
+  ActionResult & {
+    categories?: ShiftExpenseCategoryOption[];
+  }
+> {
+  const parsed = deleteExpenseCategorySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "ID kategori tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const current = await fetchActiveOutletExpenseCategories(admin, staff.outletId);
+  if (!current.tableReady) {
+    return {
+      ok: false,
+      message:
+        "Tabel kategori pengeluaran belum tersedia. Jalankan migrasi database 0020 terlebih dahulu.",
+    };
+  }
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: "Soft delete kategori pengeluaran shift",
+  });
+
+  const { error } = await admin
+    .from("shift_expense_categories")
+    .update({
+      is_active: false,
+      deleted_at: new Date().toISOString(),
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal menghapus kategori pengeluaran: ${error.message}`,
+    };
+  }
+
+  const refreshed = await fetchActiveOutletExpenseCategories(admin, staff.outletId);
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/dashboard/audit");
+
+  return {
+    ok: true,
+    message: "Kategori pengeluaran berhasil dihapus.",
+    categories: refreshed.categories,
   };
 }
 

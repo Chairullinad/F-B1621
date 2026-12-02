@@ -8,17 +8,45 @@ export const SHIFT_EXPENSE_CATEGORIES = [
   "Gaji Staff",
 ] as const;
 
-export type ShiftExpenseCategory = (typeof SHIFT_EXPENSE_CATEGORIES)[number];
+export type DefaultShiftExpenseCategory =
+  (typeof SHIFT_EXPENSE_CATEGORIES)[number];
+
+export type ShiftExpenseCategory = string;
+
+export interface ShiftExpenseCategoryOption {
+  id: string;
+  name: string;
+  sortOrder: number;
+}
+
+export function buildDefaultShiftExpenseCategoryOptions(): ShiftExpenseCategoryOption[] {
+  return SHIFT_EXPENSE_CATEGORIES.map((name, idx) => ({
+    id: `default-${idx + 1}`,
+    name,
+    sortOrder: idx + 1,
+  }));
+}
 
 const SHIFT_EXPENSE_CATEGORY_SET = new Set<string>(SHIFT_EXPENSE_CATEGORIES);
 
 /**
- * Mengecek apakah string kategori termasuk salah satu kategori pengeluaran kas shift resmi.
+ * Mengecek apakah string kategori termasuk salah satu dari 7 kategori bawaan.
  */
 export function isValidShiftExpenseCategory(
   value: string | null | undefined
-): value is ShiftExpenseCategory {
+): value is DefaultShiftExpenseCategory {
   return typeof value === "string" && SHIFT_EXPENSE_CATEGORY_SET.has(value);
+}
+
+/**
+ * Mengecek apakah nama kategori pengeluaran tidak kosong dan panjangnya wajar (1–80 karakter).
+ */
+export function isValidExpenseCategoryName(
+  value: string | null | undefined
+): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && trimmed.length <= 80;
 }
 
 export interface ShiftCashAdjustmentItem {
@@ -37,10 +65,11 @@ export interface ShiftExpenseCategorySummary {
 
 /**
  * Mengelompokkan dan menjumlahkan pengeluaran kas shift per kategori
- * mengikuti urutan kategori resmi lalu kategori historis lain (jika ada).
+ * mengikuti urutan kategori aktif outlet lalu kategori historis lain (jika ada).
  */
 export function summarizeShiftExpensesByCategory(
-  expenses: ReadonlyArray<Pick<ShiftCashAdjustmentItem, "category" | "amount">>
+  expenses: ReadonlyArray<Pick<ShiftCashAdjustmentItem, "category" | "amount">>,
+  preferredOrder: ReadonlyArray<string> = SHIFT_EXPENSE_CATEGORIES
 ): ShiftExpenseCategorySummary[] {
   const totals = new Map<string, { count: number; totalAmount: number }>();
 
@@ -57,7 +86,7 @@ export function summarizeShiftExpensesByCategory(
   }
 
   const ordered: ShiftExpenseCategorySummary[] = [];
-  for (const category of SHIFT_EXPENSE_CATEGORIES) {
+  for (const category of preferredOrder) {
     const bucket = totals.get(category);
     if (bucket) {
       ordered.push({ category, ...bucket });
@@ -276,7 +305,7 @@ export interface TransferBookkeepingEntryView {
 }
 
 /**
- * Memetakan 7 kategori pengeluaran resmi ke `source_type` dan akun beban
+ * Memetakan kategori pengeluaran ke `source_type` dan akun beban
  * di tabel `accounting_journals` agar otomatis masuk ke Backend Admin Pembukuan.
  */
 export function mapShiftExpenseCategoryToAccounting(
@@ -286,7 +315,8 @@ export function mapShiftExpenseCategoryToAccounting(
   debitAccount: string;
   creditAccount: "Bank / Transfer";
 } {
-  if (category === "Gaji Staff") {
+  const normalized = category.trim();
+  if (normalized.toLowerCase() === "gaji staff") {
     return {
       sourceType: "expense_salary",
       debitAccount: "Beban Gaji Karyawan (TF)",
@@ -295,7 +325,7 @@ export function mapShiftExpenseCategoryToAccounting(
   }
   return {
     sourceType: "expense_other",
-    debitAccount: `Beban ${category} (TF)`,
+    debitAccount: `Beban ${normalized} (TF)`,
     creditAccount: "Bank / Transfer",
   };
 }
@@ -304,7 +334,7 @@ export function formatTransferBookkeepingDescription(params: {
   category: ShiftExpenseCategory;
   description: string;
 }): string {
-  return `[TF - ${params.category}] ${params.description.trim()}`;
+  return `[TF - ${params.category.trim()}] ${params.description.trim()}`;
 }
 
 export function parseTransferBookkeepingDescription(rawDescription: string): {
@@ -314,7 +344,7 @@ export function parseTransferBookkeepingDescription(rawDescription: string): {
   const match = rawDescription.match(/^\[TF - ([^\]]+)\]\s*(.*)$/);
   const matchedCat = match?.[1]?.trim();
   const matchedDesc = match?.[2]?.trim();
-  if (isValidShiftExpenseCategory(matchedCat) && matchedDesc) {
+  if (matchedCat && matchedDesc) {
     return {
       category: matchedCat,
       description: matchedDesc,
@@ -386,7 +416,7 @@ function sanitizeDraftItems(
     if (!id || !itemName || !Number.isFinite(amount) || amount <= 0) {
       continue;
     }
-    if (requireValidCategory && !isValidShiftExpenseCategory(category)) {
+    if (requireValidCategory && !isValidExpenseCategoryName(category)) {
       continue;
     }
     clean.push({

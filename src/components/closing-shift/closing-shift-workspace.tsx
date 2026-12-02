@@ -18,8 +18,10 @@ import {
   RefreshCw,
   Save,
   Smartphone,
+  Tag,
   Trash2,
   Wallet,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ClosingShiftReceiptPreview } from "@/components/closing-shift/closing-shift-receipt-preview";
@@ -48,15 +50,17 @@ import {
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
 import {
-  SHIFT_EXPENSE_CATEGORIES,
   calculateShiftCashSummary,
-  isValidShiftExpenseCategory,
+  isValidExpenseCategoryName,
   summarizeShiftExpensesByCategory,
   type ShiftExpenseCategory,
+  type ShiftExpenseCategoryOption,
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 import {
+  createShiftExpenseCategoryAction,
   createTransferBookkeepingExpenseAction,
+  deleteShiftExpenseCategoryAction,
   getShiftClosingPreviewAction,
   saveShiftClosingReportAction,
   saveShiftDraftAction,
@@ -233,6 +237,16 @@ export function ClosingShiftWorkspace({
   const [isSaving, setIsSaving] = React.useState(false);
   const [isSavingTf, setIsSavingTf] = React.useState(false);
 
+  const [expenseCategories, setExpenseCategories] = React.useState<
+    ShiftExpenseCategoryOption[]
+  >(initialData.expenseCategories);
+  const [showExpenseCategoryModal, setShowExpenseCategoryModal] =
+    React.useState(false);
+  const [newExpenseCategoryName, setNewExpenseCategoryName] =
+    React.useState("");
+  const [isManagingExpenseCategory, setIsManagingExpenseCategory] =
+    React.useState(false);
+
   const [btPaperSize, setBtPaperSize] =
     React.useState<ReceiptPaperSize>("58mm");
   const [btPrinterState, setBtPrinterState] =
@@ -264,6 +278,7 @@ export function ClosingShiftWorkspace({
     setMetrics(initialData.currentMetrics);
     setRecentReports(initialData.recentReports);
     setTransferEntries(initialData.transferBookkeepingEntries);
+    setExpenseCategories(initialData.expenseCategories);
   }, [initialData]);
 
   React.useEffect(() => {
@@ -273,8 +288,12 @@ export function ClosingShiftWorkspace({
   }, []);
 
   const expenseCategorySummary = React.useMemo(
-    () => summarizeShiftExpensesByCategory(expenses),
-    [expenses]
+    () =>
+      summarizeShiftExpensesByCategory(
+        expenses,
+        expenseCategories.map((cat) => cat.name)
+      ),
+    [expenses, expenseCategories]
   );
 
   const totalTransferExpenses = React.useMemo(
@@ -486,7 +505,7 @@ export function ClosingShiftWorkspace({
     const qty = newExpQty.trim() || "1 pcs";
     const amt = Number.parseInt(newExpAmount.replace(/[^\d]/g, ""), 10) || 0;
 
-    if (!isValidShiftExpenseCategory(newExpCategory)) {
+    if (!isValidExpenseCategoryName(newExpCategory)) {
       toast.error("Pilih kategori pengeluaran terlebih dahulu.");
       return;
     }
@@ -552,7 +571,7 @@ export function ClosingShiftWorkspace({
     const desc = newTfDesc.trim();
     const amt = Number.parseInt(newTfAmount.replace(/[^\d]/g, ""), 10) || 0;
 
-    if (!isValidShiftExpenseCategory(newTfCategory)) {
+    if (!isValidExpenseCategoryName(newTfCategory)) {
       toast.error("Pilih kategori pengeluaran pembukuan terlebih dahulu.");
       return;
     }
@@ -588,13 +607,65 @@ export function ClosingShiftWorkspace({
     }
   }
 
+  async function handleCreateExpenseCategory(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newExpenseCategoryName.trim();
+    if (!trimmed) {
+      toast.error("Masukkan nama kategori pengeluaran terlebih dahulu.");
+      return;
+    }
+
+    setIsManagingExpenseCategory(true);
+    try {
+      const res = await createShiftExpenseCategoryAction({ name: trimmed });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      if (res.categories) {
+        setExpenseCategories(res.categories);
+      } else if (res.category) {
+        setExpenseCategories((prev) => [...prev, res.category!]);
+      }
+      setNewExpenseCategoryName("");
+      toast.success(res.message);
+    } finally {
+      setIsManagingExpenseCategory(false);
+    }
+  }
+
+  async function handleDeleteExpenseCategory(cat: ShiftExpenseCategoryOption) {
+    setIsManagingExpenseCategory(true);
+    try {
+      const res = await deleteShiftExpenseCategoryAction({ id: cat.id });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      if (res.categories) {
+        setExpenseCategories(res.categories);
+      } else {
+        setExpenseCategories((prev) => prev.filter((item) => item.id !== cat.id));
+      }
+      if (newExpCategory === cat.name) {
+        setNewExpCategory("");
+      }
+      if (newTfCategory === cat.name) {
+        setNewTfCategory("");
+      }
+      toast.success(res.message);
+    } finally {
+      setIsManagingExpenseCategory(false);
+    }
+  }
+
   async function handleSaveAndPrint(shouldPrint: boolean) {
     if (!shiftInCashierName.trim() || !shiftOutCashierName.trim()) {
       toast.error("Nama Kasir Shift In dan Shift Out wajib diisi.");
       return;
     }
 
-    if (expenses.some((item) => !isValidShiftExpenseCategory(item.category))) {
+    if (expenses.some((item) => !isValidExpenseCategoryName(item.category))) {
       toast.error(
         "Semua item pengeluaran wajib memiliki kategori yang valid sebelum disimpan."
       );
@@ -975,6 +1046,40 @@ export function ClosingShiftWorkspace({
     </Card>
   );
 
+  const renderExpenseCategorySelector = (params: {
+    ariaLabel: string;
+    placeholder: string;
+    value: string;
+    disabled: boolean;
+    onChange: (nextValue: string) => void;
+  }) => (
+    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+      <select
+        aria-label={params.ariaLabel}
+        value={params.value}
+        disabled={params.disabled}
+        onChange={(e) => params.onChange(e.target.value)}
+        className="h-11 flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+      >
+        <option value="">{params.placeholder}</option>
+        {expenseCategories.map((category) => (
+          <option key={category.id} value={category.name}>
+            {category.name}
+          </option>
+        ))}
+      </select>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => setShowExpenseCategoryModal(true)}
+        className="min-h-11 shrink-0 cursor-pointer border-slate-300 dark:border-slate-700"
+      >
+        <Tag className="mr-1.5 h-4 w-4 text-[#1E88E5]" />
+        Kelola Kategori
+      </Button>
+    </div>
+  );
+
   const renderExpensesCard = () => (
     <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
       <CardHeader className="pb-3">
@@ -1004,7 +1109,11 @@ export function ClosingShiftWorkspace({
               key={preset.name}
               type="button"
               onClick={() => {
-                setNewExpCategory(preset.category);
+                setNewExpCategory(
+                  expenseCategories.some((c) => c.name === preset.category)
+                    ? preset.category
+                    : ""
+                );
                 setNewExpName(preset.name);
                 setNewExpQty(preset.qty);
                 setNewExpAmount(preset.amount);
@@ -1017,20 +1126,13 @@ export function ClosingShiftWorkspace({
         </div>
 
         <div className="space-y-2.5">
-          <select
-            aria-label="Kategori Pengeluaran Kas"
-            value={newExpCategory}
-            disabled={isSavingDraft}
-            onChange={(e) => setNewExpCategory(e.target.value)}
-            className="h-11 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
-          >
-            <option value="">-- Pilih Kategori Pengeluaran --</option>
-            {SHIFT_EXPENSE_CATEGORIES.map((category) => (
-              <option key={category} value={category}>
-                {category}
-              </option>
-            ))}
-          </select>
+          {renderExpenseCategorySelector({
+            ariaLabel: "Kategori Pengeluaran Kas",
+            placeholder: "-- Pilih Kategori Pengeluaran --",
+            value: newExpCategory,
+            disabled: isSavingDraft,
+            onChange: setNewExpCategory,
+          })}
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
             <div className="sm:col-span-5">
@@ -1443,20 +1545,13 @@ export function ClosingShiftWorkspace({
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2.5">
-          <select
-            aria-label="Kategori Input Pembukuan Transfer"
-            value={newTfCategory}
-            disabled={isSavingTf}
-            onChange={(e) => setNewTfCategory(e.target.value)}
-            className="h-11 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
-          >
-            <option value="">-- Pilih Kategori Pengeluaran (TF) --</option>
-            {SHIFT_EXPENSE_CATEGORIES.map((category) => (
-              <option key={category} value={category}>
-                {category}
-              </option>
-            ))}
-          </select>
+          {renderExpenseCategorySelector({
+            ariaLabel: "Kategori Input Pembukuan Transfer",
+            placeholder: "-- Pilih Kategori Pengeluaran (TF) --",
+            value: newTfCategory,
+            disabled: isSavingTf,
+            onChange: setNewTfCategory,
+          })}
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
             <div className="sm:col-span-6">
@@ -1884,6 +1979,87 @@ export function ClosingShiftWorkspace({
       {activeView === "pembukuan" && (
         <div className="space-y-4 print:hidden">
           {renderTransferBookkeepingCard()}
+        </div>
+      )}
+
+      {/* Modal Kelola Kategori Pengeluaran (identik gaya modal Kelola Kategori Menu) */}
+      {showExpenseCategoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 print:hidden">
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 p-6 shadow-xl border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-[16px] font-bold text-slate-800 dark:text-slate-100">
+                  Kelola Kategori Pengeluaran
+                </h3>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400">
+                  Tambah atau hapus kategori pengeluaran untuk cabang ini.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExpenseCategoryModal(false)}
+                aria-label="Tutup modal kategori pengeluaran"
+                className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {!initialData.expenseCategoryTableReady && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                Migrasi database <code>0020</code> belum dijalankan di Supabase.
+                Daftar sementara menampilkan 7 kategori bawaan.
+              </div>
+            )}
+
+            <form onSubmit={handleCreateExpenseCategory} className="flex gap-2">
+              <input
+                type="text"
+                required
+                maxLength={80}
+                placeholder="Nama kategori baru (misal: Listrik, Bahan Baku)..."
+                value={newExpenseCategoryName}
+                disabled={isManagingExpenseCategory}
+                onChange={(e) => setNewExpenseCategoryName(e.target.value)}
+                className="flex-1 h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-[13px] text-slate-900 dark:text-slate-100 outline-hidden focus:border-[#1E88E5]"
+              />
+              <button
+                type="submit"
+                disabled={isManagingExpenseCategory}
+                className="inline-flex h-11 items-center gap-1 rounded-lg bg-[#1E88E5] px-4 text-[13px] font-semibold text-white hover:bg-[#1976D2] disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Tambah</span>
+              </button>
+            </form>
+
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+              {expenseCategories.length === 0 ? (
+                <div className="px-3.5 py-6 text-center text-[13px] text-slate-500 dark:text-slate-400">
+                  Belum ada kategori pengeluaran. Tambahkan kategori baru di atas.
+                </div>
+              ) : (
+                expenseCategories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="flex items-center justify-between px-3.5 py-2.5 text-[13px]"
+                  >
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      {cat.name}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isManagingExpenseCategory}
+                      onClick={() => void handleDeleteExpenseCategory(cat)}
+                      className="min-h-9 px-2 text-rose-600 hover:text-rose-700 disabled:opacity-50 text-[12px] font-medium cursor-pointer"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

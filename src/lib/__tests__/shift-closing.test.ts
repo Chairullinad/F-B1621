@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import {
   SHIFT_EXPENSE_CATEGORIES,
   buildDefaultShiftDraft,
+  buildDefaultShiftExpenseCategoryOptions,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
+  isValidExpenseCategoryName,
   isValidShiftExpenseCategory,
   mapShiftExpenseCategoryToAccounting,
   normalizeShiftDraftRow,
@@ -212,8 +214,15 @@ describe("src/lib/shift-closing.ts", () => {
             amount: 20000,
           },
           {
+            id: "e-custom",
+            category: "Listrik & Air",
+            itemName: "Token PLN",
+            qtyLabel: "1x",
+            amount: 100000,
+          },
+          {
             id: "bad-cat",
-            category: "TidakValid",
+            category: "",
             itemName: "Salah",
             qtyLabel: "1x",
             amount: 5000,
@@ -229,7 +238,35 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(normalized.openingCash, 150000);
     assert.equal(normalized.actualClosingCash, null);
     assert.equal(normalized.incomes.length, 1);
-    assert.equal(normalized.expenses.length, 1);
+    assert.equal(normalized.expenses.length, 2);
+    assert.equal(normalized.expenses[1]?.category, "Listrik & Air");
     assert.equal(normalized.updatedByName, "Budi");
+  });
+
+  it("mendukung kategori pengeluaran dinamis kustom per cabang termasuk TF", () => {
+    const defaults = buildDefaultShiftExpenseCategoryOptions();
+    assert.equal(defaults.length, 7);
+    assert.equal(isValidExpenseCategoryName("Listrik & Air"), true);
+    assert.equal(isValidExpenseCategoryName("   "), false);
+
+    const parsedCustomTf = parseTransferBookkeepingDescription(
+      "[TF - Listrik & Air] Tagihan listrik bulan Desember"
+    );
+    assert.deepEqual(parsedCustomTf, {
+      category: "Listrik & Air",
+      description: "Tagihan listrik bulan Desember",
+    });
+
+    const summary = summarizeShiftExpensesByCategory(
+      [
+        { category: "Listrik & Air", amount: 250000 },
+        { category: "Bahan Packaging", amount: 50000 },
+      ],
+      ["Bahan Packaging", "Listrik & Air"]
+    );
+    assert.deepEqual(summary, [
+      { category: "Bahan Packaging", count: 1, totalAmount: 50000 },
+      { category: "Listrik & Air", count: 1, totalAmount: 250000 },
+    ]);
   });
 });
