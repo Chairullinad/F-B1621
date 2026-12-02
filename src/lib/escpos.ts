@@ -762,7 +762,22 @@ export function buildShiftClosingEscPosBytes(
       `(-) Pengeluaran (${input.expenses.length}x)`,
       `-${formatRupiah(input.totalExpenses)}`,
       width
-    )
+    );
+
+  const escPosTfEntries = input.transferBookkeepingEntries ?? [];
+  if (escPosTfEntries.length > 0) {
+    const escPosTfTotal = escPosTfEntries.reduce(
+      (sum, entry) => sum + entry.amount,
+      0
+    );
+    builder.appendColumns(
+      `(i) Info TF (${escPosTfEntries.length}x Non-Laci)`,
+      formatRupiah(escPosTfTotal),
+      width
+    );
+  }
+
+  builder
     .appendDivider("=", width)
     .appendColumns("Kas Akhir Sistem", formatRupiah(input.expectedClosingCash), width, {
       bold: true,

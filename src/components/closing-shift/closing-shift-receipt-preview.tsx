@@ -128,6 +128,12 @@ export function ClosingShiftReceiptPreview({
           <span>(-) Pengeluaran Shift ({expenses.length}x):</span>
           <span>-{formatRupiah(totalExpenses)}</span>
         </div>
+        {transferEntries.length > 0 && (
+          <div className="flex justify-between">
+            <span>(i) Pengeluaran TF (Non-Laci):</span>
+            <span>{formatRupiah(totalTransferExpenses)}</span>
+          </div>
+        )}
 
         <div className="mt-1.5 border-t border-dotted border-black pt-1.5">
           <div className="flex justify-between font-bold">

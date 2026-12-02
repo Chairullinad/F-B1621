@@ -118,12 +118,14 @@ export interface SavedShiftClosingReport {
   cashRefundTotal: number;
   totalIncomes?: number;
   totalExpenses: number;
+  totalTransferExpenses?: number;
   expectedClosingCash: number;
   actualClosingCash: number;
   cashDifference: number;
   closingNotes: string;
   incomes?: ShiftCashIncomeItem[];
   expenses: ShiftExpenseItem[];
+  transferBookkeepingEntries?: TransferBookkeepingEntryView[];
   metrics: ShiftTransactionMetrics;
 }
 
@@ -684,6 +686,11 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       const normalizedExpenses = Array.isArray(afterObj.expenses)
         ? afterObj.expenses
         : [];
+      const normalizedTransferEntries = Array.isArray(
+        afterObj.transferBookkeepingEntries
+      )
+        ? afterObj.transferBookkeepingEntries
+        : [];
       recentReports.push({
         ...afterObj,
         incomes: normalizedIncomes,
@@ -692,6 +699,14 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
             ? afterObj.totalIncomes
             : normalizedIncomes.reduce((sum, item) => sum + item.amount, 0),
         expenses: normalizedExpenses,
+        transferBookkeepingEntries: normalizedTransferEntries,
+        totalTransferExpenses:
+          typeof afterObj.totalTransferExpenses === "number"
+            ? afterObj.totalTransferExpenses
+            : normalizedTransferEntries.reduce(
+                (sum, item) => sum + item.amount,
+                0
+              ),
       });
     }
   }
@@ -975,17 +990,65 @@ export async function saveShiftClosingReportAction(rawInput: {
   const device = hdrs.get("user-agent") ?? "cashier-browser";
 
   const admin = createSupabaseAdminClient();
-  const { data: outletRow } = await admin
-    .from("outlets")
-    .select("id, name, address")
-    .eq("id", staff.outletId)
-    .single();
+  const [outletRes, metrics, transferJournalsRes, profilesRes] =
+    await Promise.all([
+      admin
+        .from("outlets")
+        .select("id, name, address")
+        .eq("id", staff.outletId)
+        .single(),
+      computeShiftTransactionMetrics({
+        outletId: staff.outletId,
+        shiftStartIso: parsed.data.shiftStartIso,
+        shiftEndIso: parsed.data.shiftEndIso,
+      }),
+      admin
+        .from("accounting_journals")
+        .select(
+          "id, journal_no, entry_date, description, amount, created_by, created_at"
+        )
+        .eq("outlet_id", staff.outletId)
+        .eq("credit_account", "Bank / Transfer")
+        .gte("created_at", parsed.data.shiftStartIso)
+        .lte("created_at", parsed.data.shiftEndIso)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      admin
+        .from("profiles")
+        .select("id, full_name")
+        .eq("outlet_id", staff.outletId),
+    ]);
 
-  const metrics = await computeShiftTransactionMetrics({
-    outletId: staff.outletId,
-    shiftStartIso: parsed.data.shiftStartIso,
-    shiftEndIso: parsed.data.shiftEndIso,
+  const outletRow = outletRes.data;
+  const profileNameMap = new Map<string, string>();
+  for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const pid = String(p.id ?? "");
+    const fname = String(p.full_name ?? "").trim();
+    if (pid && fname) profileNameMap.set(pid, fname);
+  }
+
+  const snapshotTransferEntries: TransferBookkeepingEntryView[] = (
+    (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
+  ).map((j) => {
+    const parsedDesc = parseTransferBookkeepingDescription(
+      String(j.description ?? "")
+    );
+    const createdBy = j.created_by ? String(j.created_by) : "";
+    return {
+      id: String(j.id),
+      journalNo: String(j.journal_no ?? ""),
+      entryDate: String(j.entry_date ?? getTodayDateStringWIB()),
+      category: parsedDesc.category,
+      description: parsedDesc.description,
+      amount: Number(j.amount ?? 0),
+      createdAt: String(j.created_at ?? parsed.data.shiftEndIso),
+      actorName: profileNameMap.get(createdBy) ?? staff.fullName,
+    };
   });
+  const totalTransferExpenses = snapshotTransferEntries.reduce(
+    (sum, item) => sum + item.amount,
+    0
+  );
 
   const cashSummary = calculateShiftCashSummary({
     openingCash: parsed.data.openingCash,
@@ -1020,12 +1083,14 @@ export async function saveShiftClosingReportAction(rawInput: {
     cashRefundTotal: metrics.cashRefundTotal,
     totalIncomes: cashSummary.totalIncomes,
     totalExpenses: cashSummary.totalExpenses,
+    totalTransferExpenses,
     expectedClosingCash: cashSummary.expectedClosingCash,
     actualClosingCash: cashSummary.actualClosingCash,
     cashDifference: cashSummary.cashDifference,
     closingNotes: parsed.data.closingNotes,
     incomes: parsed.data.incomes,
     expenses: parsed.data.expenses,
+    transferBookkeepingEntries: snapshotTransferEntries,
     metrics,
   };
 

@@ -627,6 +627,9 @@ export function ClosingShiftWorkspace({
 
       setActiveReportNo(res.report.reportNo);
       setMetrics(res.report.metrics);
+      if (Array.isArray(res.report.transferBookkeepingEntries)) {
+        setTransferEntries(res.report.transferBookkeepingEntries);
+      }
       setRecentReports((prev) => [res.report!, ...prev.slice(0, 14)]);
       setDraftUpdatedAt(null);
       setDraftUpdatedBy(null);
@@ -653,9 +656,28 @@ export function ClosingShiftWorkspace({
     setClosingNotes(report.closingNotes);
     setIncomes(Array.isArray(report.incomes) ? report.incomes : []);
     setExpenses(Array.isArray(report.expenses) ? report.expenses : []);
+    setTransferEntries(
+      Array.isArray(report.transferBookkeepingEntries)
+        ? report.transferBookkeepingEntries
+        : []
+    );
     setMetrics(report.metrics);
     setActiveReportNo(report.reportNo);
     toast.info(`Laporan #${report.reportNo} dimuat ke pratinjau struk.`);
+  }
+
+  function handleAppendTfSummaryToClosingNotes() {
+    if (transferEntries.length === 0) return;
+    const summaryLine = `[Info TF Non-Laci]: ${transferEntries
+      .map((e) => `${e.description} (${formatRupiah(e.amount)})`)
+      .join(", ")} • Total TF: ${formatRupiah(totalTransferExpenses)}`;
+    if (closingNotes.includes(summaryLine)) {
+      toast.info("Ringkasan TF sudah tercantum di Catatan Penutup Shift.");
+      return;
+    }
+    const base = closingNotes.trim();
+    setClosingNotes(base ? `${base}\n${summaryLine}` : summaryLine);
+    toast.success("Ringkasan pengeluaran TF ditambahkan ke Catatan Penutup.");
   }
 
   function buildCurrentShiftEscPosPayload() {
@@ -1276,6 +1298,14 @@ export function ClosingShiftWorkspace({
               - {formatRupiah(totalExpenses)}
             </span>
           </div>
+          <div className="flex justify-between text-sky-700 dark:text-sky-400">
+            <span>
+              (i) Input Pembukuan TF ({transferEntries.length} item — Non-Laci)
+            </span>
+            <span className="font-semibold">
+              {formatRupiah(totalTransferExpenses)}
+            </span>
+          </div>
           <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2.5 font-bold text-slate-900 dark:text-slate-100">
             <span>Total Kas Akhir Seharusnya di Laci</span>
             <span>{formatRupiah(expectedClosingCash)}</span>
@@ -1306,6 +1336,39 @@ export function ClosingShiftWorkspace({
             </Badge>
           </div>
         </div>
+
+        {transferEntries.length > 0 && (
+          <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-sky-900 dark:text-sky-200">
+                Info Pengeluaran TF Masuk Pembukuan ({transferEntries.length}{" "}
+                item — Non-Laci): {formatRupiah(totalTransferExpenses)}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleAppendTfSummaryToClosingNotes}
+                className="min-h-9 border-sky-300 bg-white text-sky-800 hover:bg-sky-100 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+              >
+                + Sisipkan ke Catatan Penutup
+              </Button>
+            </div>
+            <ul className="space-y-1 text-slate-700 dark:text-slate-300 tabular-nums">
+              {transferEntries.map((entry) => (
+                <li key={entry.id} className="flex justify-between gap-2">
+                  <span>
+                    • {entry.description}{" "}
+                    <span className="text-slate-500">[{entry.category}]</span>
+                  </span>
+                  <span className="font-semibold shrink-0">
+                    {formatRupiah(entry.amount)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
