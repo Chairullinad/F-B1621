@@ -403,6 +403,16 @@ export function StaffSidebarShell({
         ],
       },
       {
+        id: "laporan",
+        label: "Laporan",
+        icon: <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: [staff.role],
+        items: [
+          { href: "/dashboard/transaksi", label: "Laporan Penjualan & Struk" },
+          { href: "/dashboard/keuangan?tab=aruskas", label: "Laporan Laba Rugi & Pajak" },
+        ],
+      },
+      {
         id: "inventori",
         label: "Inventori & Gudang",
         icon: <Boxes className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
@@ -438,16 +448,6 @@ export function StaffSidebarShell({
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
           { href: "/dashboard/pengaturan", label: "Pajak, Servis, dan QRIS" },
-        ],
-      },
-      {
-        id: "laporan",
-        label: "Laporan",
-        icon: <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
-        roles: [staff.role],
-        items: [
-          { href: "/dashboard/transaksi", label: "Laporan Penjualan & Struk" },
-          { href: "/dashboard/keuangan?tab=aruskas", label: "Laporan Laba Rugi & Pajak" },
         ],
       },
       {
