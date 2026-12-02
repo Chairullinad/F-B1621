@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 import {
   SHIFT_EXPENSE_CATEGORIES,
   calculateShiftCashSummary,
+  formatTransferBookkeepingDescription,
   isValidShiftExpenseCategory,
+  mapShiftExpenseCategoryToAccounting,
+  parseTransferBookkeepingDescription,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
 } from "../shift-closing.ts";
@@ -146,5 +149,35 @@ describe("src/lib/shift-closing.ts", () => {
     });
     // 220.000 + 1.894.000 - 187.000 = 1.927.000 (tidak menjadi 1.740.000)
     assert.equal(closing.expectedClosingCash, 1927000);
+  });
+
+  it("memetakan kategori pembukuan transfer ke accounting_journals dengan aman dan memformat deskripsi", () => {
+    const salaryMap = mapShiftExpenseCategoryToAccounting("Gaji Staff");
+    assert.deepEqual(salaryMap, {
+      sourceType: "expense_salary",
+      debitAccount: "Beban Gaji Karyawan (TF)",
+      creditAccount: "Bank / Transfer",
+    });
+
+    const kitchenMap = mapShiftExpenseCategoryToAccounting(
+      "Operasional Bahan Kitchen"
+    );
+    assert.deepEqual(kitchenMap, {
+      sourceType: "expense_other",
+      debitAccount: "Beban Operasional Bahan Kitchen (TF)",
+      creditAccount: "Bank / Transfer",
+    });
+
+    const formatted = formatTransferBookkeepingDescription({
+      category: "Transportasi",
+      description: "Beli BBM kurir antar bahan",
+    });
+    assert.equal(formatted, "[TF - Transportasi] Beli BBM kurir antar bahan");
+
+    const parsed = parseTransferBookkeepingDescription(formatted);
+    assert.deepEqual(parsed, {
+      category: "Transportasi",
+      description: "Beli BBM kurir antar bahan",
+    });
   });
 });

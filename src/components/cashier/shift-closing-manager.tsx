@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   Bluetooth,
+  BookOpen,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -46,6 +47,7 @@ import {
   isValidShiftExpenseCategory,
   summarizeShiftExpensesByCategory,
   type ShiftExpenseCategory,
+  type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 
 const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
@@ -86,6 +88,7 @@ const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
   },
 ];
 import {
+  createTransferBookkeepingExpenseAction,
   getShiftClosingPreviewAction,
   saveShiftClosingReportAction,
   type SavedShiftClosingReport,
@@ -136,11 +139,25 @@ export function ShiftClosingManager({
   const [activeReportNo, setActiveReportNo] = React.useState<string>("DRAFT");
 
   const [openingCashInput, setOpeningCashInput] =
-    React.useState<string>("200000");
+    React.useState<string>("0");
   const [actualClosingCashInput, setActualClosingCashInput] =
     React.useState<string>("");
   const [closingNotes, setClosingNotes] = React.useState<string>(
     "Laci kasir, tablet POS, dan area kasir diserahkan dalam kondisi baik."
+  );
+
+  // Input Pembukuan (Pengeluaran Transfer / TF - langsung masuk Backend Admin, tidak memotong laci kasir)
+  const [transferEntries, setTransferEntries] = React.useState<
+    TransferBookkeepingEntryView[]
+  >(initialData.transferBookkeepingEntries ?? []);
+  const [newTfCategory, setNewTfCategory] = React.useState<string>("");
+  const [newTfDesc, setNewTfDesc] = React.useState<string>("");
+  const [newTfAmount, setNewTfAmount] = React.useState<string>("");
+  const [isSavingTf, setIsSavingTf] = React.useState(false);
+
+  const totalTransferExpenses = React.useMemo(
+    () => transferEntries.reduce((sum, item) => sum + item.amount, 0),
+    [transferEntries]
   );
 
   // Daftar pemasukan kas tambahan shift (contoh: Tambahan Modal, Uang Receh)
@@ -332,6 +349,44 @@ export function ShiftClosingManager({
     setExpenses((prev) => prev.filter((item) => item.id !== id));
   }
 
+  async function handleSaveTransferBookkeeping() {
+    const desc = newTfDesc.trim();
+    const amt = Number.parseInt(newTfAmount.replace(/[^\d]/g, ""), 10) || 0;
+
+    if (!isValidShiftExpenseCategory(newTfCategory)) {
+      toast.error("Pilih kategori pengeluaran pembukuan terlebih dahulu.");
+      return;
+    }
+    if (desc.length < 2) {
+      toast.error("Masukkan keterangan pengeluaran transfer (minimal 2 karakter).");
+      return;
+    }
+    if (amt <= 0) {
+      toast.error("Masukkan nominal pengeluaran Rupiah yang valid (> Rp 0).");
+      return;
+    }
+
+    setIsSavingTf(true);
+    try {
+      const res = await createTransferBookkeepingExpenseAction({
+        category: newTfCategory,
+        description: desc,
+        amount: amt,
+      });
+      if (!res.ok || !res.entry) {
+        toast.error(res.message);
+        return;
+      }
+      setTransferEntries((prev) => [res.entry!, ...prev]);
+      setNewTfCategory("");
+      setNewTfDesc("");
+      setNewTfAmount("");
+      toast.success(res.message);
+    } finally {
+      setIsSavingTf(false);
+    }
+  }
+
   async function handleSaveAndPrint(shouldPrint: boolean) {
     if (!shiftInCashierName.trim() || !shiftOutCashierName.trim()) {
       toast.error("Nama Kasir Shift In dan Shift Out wajib diisi.");
@@ -417,6 +472,7 @@ export function ShiftClosingManager({
       netSales: metrics.netSales,
       incomes,
       expenses,
+      transferBookkeepingEntries: transferEntries,
       closingNotes: closingNotes.trim(),
     });
   }
@@ -938,7 +994,7 @@ export function ShiftClosingManager({
                     onChange={(e) => setOpeningCashInput(e.target.value)}
                   />
                   <div className="flex flex-wrap gap-1">
-                    {[0, 100000, 200000, 300000, 500000].map((val) => (
+                    {[0, 100000, 300000, 500000].map((val) => (
                       <button
                         key={val}
                         type="button"
@@ -1198,6 +1254,113 @@ export function ShiftClosingManager({
               </CardContent>
             </Card>
           )}
+
+          {/* 5. INPUT PEMBUKUAN (PENGELUARAN VIA TRANSFER / TF — LANGSUNG KE BACKEND ADMIN, TIDAK MEMOTONG KAS LACI) */}
+          <Card className="border-sky-200 dark:border-sky-900/70">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <BookOpen className="h-5 w-5 text-[#1B5E86]" />
+                    5. Input Pembukuan (Pengeluaran Transfer / TF)
+                  </CardTitle>
+                  <CardDescription>
+                    Khusus pengeluaran lewat <strong>Transfer (TF)</strong>. Langsung
+                    tersimpan ke Pembukuan Backend Admin (Jurnal, Laba Rugi, Arus Kas)
+                    dan <strong>tidak memengaruhi hitungan kas laci</strong> di Bagian 4.
+                  </CardDescription>
+                </div>
+                <Badge variant="outline" className="border-sky-300 text-sky-800 dark:border-sky-700 dark:text-sky-300">
+                  Total TF: {formatRupiah(totalTransferExpenses)}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-2">
+                <select
+                  aria-label="Kategori Input Pembukuan Transfer"
+                  value={newTfCategory}
+                  onChange={(e) => setNewTfCategory(e.target.value)}
+                  disabled={isSavingTf}
+                  className="h-11 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  <option value="">-- Pilih Kategori Pengeluaran (TF) --</option>
+                  {SHIFT_EXPENSE_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                  <div className="sm:col-span-6">
+                    <Input
+                      placeholder="Keterangan transfer (cth: Belanja supplier daging, Listrik)"
+                      value={newTfDesc}
+                      disabled={isSavingTf}
+                      onChange={(e) => setNewTfDesc(e.target.value)}
+                    />
+                  </div>
+                  <div className="sm:col-span-6 flex gap-1.5">
+                    <Input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      placeholder="Nominal TF (Rp)"
+                      value={newTfAmount}
+                      disabled={isSavingTf}
+                      onChange={(e) => setNewTfAmount(e.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      disabled={isSavingTf}
+                      onClick={() => void handleSaveTransferBookkeeping()}
+                      className="min-h-11 shrink-0 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
+                    >
+                      <Plus className="mr-1.5 h-4 w-4" />
+                      {isSavingTf ? "Menyimpan..." : "Simpan ke Pembukuan"}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {transferEntries.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Belum ada Input Pembukuan (TF) hari ini. Setiap simpan langsung masuk ke Backend Admin tanpa mengubah nominal penerimaan maupun kas laci.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  {transferEntries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="text-[11px]">
+                            {entry.category}
+                          </Badge>
+                          <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                            {entry.journalNo}
+                          </span>
+                        </div>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">
+                          {entry.description}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatDateTimeWIB(entry.createdAt)} &bull; Oleh:{" "}
+                          {entry.actorName}
+                        </p>
+                      </div>
+                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                        {formatRupiah(entry.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
         {/* KOLOM KANAN: PRATINJAU STRUK TUTUPAN SHIFT THERMAL (TERCETAK SAAT PRINT) */}
@@ -1412,6 +1575,34 @@ export function ShiftClosingManager({
                 </>
               )}
             </div>
+
+            {transferEntries.length > 0 && (
+              <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
+                <p className="font-black uppercase underline">
+                  INFO PENGELUARAN TF — NON-LACI ({transferEntries.length})
+                </p>
+                <p className="text-[10px] italic text-zinc-700">
+                  Masuk Pembukuan Admin, tidak memotong kas laci.
+                </p>
+                {transferEntries.map((entry, idx) => (
+                  <div key={entry.id} className="space-y-0.5">
+                    <div className="flex justify-between">
+                      <span>
+                        {idx + 1}. {entry.description}
+                      </span>
+                      <span>{formatRupiah(entry.amount)}</span>
+                    </div>
+                    <div className="pl-3 text-[10px] text-zinc-700">
+                      [{entry.category}] &bull; {entry.journalNo}
+                    </div>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
+                  <span>Total Pengeluaran TF (Non-Laci):</span>
+                  <span>{formatRupiah(totalTransferExpenses)}</span>
+                </div>
+              </div>
+            )}
 
             {/* BAGIAN 5: RINGKASAN SEMUA TRANSAKSI SHIFT */}
             <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">

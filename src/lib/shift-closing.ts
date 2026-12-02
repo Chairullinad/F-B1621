@@ -261,3 +261,68 @@ export function summarizeShiftOrderFinancials(
     manualOrderCashTotal,
   };
 }
+
+export type TransferBookkeepingSourceType = "expense_salary" | "expense_other";
+
+export interface TransferBookkeepingEntryView {
+  id: string;
+  journalNo: string;
+  entryDate: string;
+  category: ShiftExpenseCategory;
+  description: string;
+  amount: number;
+  createdAt: string;
+  actorName: string;
+}
+
+/**
+ * Memetakan 7 kategori pengeluaran resmi ke `source_type` dan akun beban
+ * di tabel `accounting_journals` agar otomatis masuk ke Backend Admin Pembukuan.
+ */
+export function mapShiftExpenseCategoryToAccounting(
+  category: ShiftExpenseCategory
+): {
+  sourceType: TransferBookkeepingSourceType;
+  debitAccount: string;
+  creditAccount: "Bank / Transfer";
+} {
+  if (category === "Gaji Staff") {
+    return {
+      sourceType: "expense_salary",
+      debitAccount: "Beban Gaji Karyawan (TF)",
+      creditAccount: "Bank / Transfer",
+    };
+  }
+  return {
+    sourceType: "expense_other",
+    debitAccount: `Beban ${category} (TF)`,
+    creditAccount: "Bank / Transfer",
+  };
+}
+
+export function formatTransferBookkeepingDescription(params: {
+  category: ShiftExpenseCategory;
+  description: string;
+}): string {
+  return `[TF - ${params.category}] ${params.description.trim()}`;
+}
+
+export function parseTransferBookkeepingDescription(rawDescription: string): {
+  category: ShiftExpenseCategory;
+  description: string;
+} {
+  const match = rawDescription.match(/^\[TF - ([^\]]+)\]\s*(.*)$/);
+  const matchedCat = match?.[1]?.trim();
+  const matchedDesc = match?.[2]?.trim();
+  if (isValidShiftExpenseCategory(matchedCat) && matchedDesc) {
+    return {
+      category: matchedCat,
+      description: matchedDesc,
+    };
+  }
+  return {
+    category: "Operasional Floor/Kasir",
+    description: rawDescription.trim(),
+  };
+}
+

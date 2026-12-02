@@ -9,9 +9,14 @@ import { formatOrderDestinationLabel } from "@/lib/order-display";
 import {
   SHIFT_EXPENSE_CATEGORIES,
   calculateShiftCashSummary,
+  formatTransferBookkeepingDescription,
+  mapShiftExpenseCategoryToAccounting,
+  parseTransferBookkeepingDescription,
   summarizeShiftOrderFinancials,
   type ShiftCashAdjustmentItem,
+  type ShiftExpenseCategory,
   type ShiftOrderFinancialRow,
+  type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
@@ -133,6 +138,7 @@ export interface ShiftClosingWorkspaceData {
   staffNames: string[];
   currentMetrics: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
+  transferBookkeepingEntries: TransferBookkeepingEntryView[];
 }
 
 // ============================================================================
@@ -194,9 +200,32 @@ const saveShiftClosingSchema = z.object({
   expenses: z.array(shiftExpenseItemSchema).max(100).default([]),
 });
 
+const createTransferBookkeepingSchema = z.object({
+  category: z.enum(SHIFT_EXPENSE_CATEGORIES, {
+    errorMap: () => ({
+      message: "Pilih kategori pengeluaran pembukuan yang valid.",
+    }),
+  }),
+  description: z
+    .string()
+    .trim()
+    .min(2, "Keterangan pengeluaran minimal 2 karakter.")
+    .max(160, "Keterangan pengeluaran maksimal 160 karakter."),
+  amount: z
+    .number()
+    .int("Nominal harus berupa bilangan bulat Rupiah.")
+    .min(1, "Nominal harus lebih besar dari Rp 0.")
+    .max(1_000_000_000, "Nominal melebihi batas maksimum."),
+});
+
 // ============================================================================
 // HELPER WAKTU WIB & KOMPUTASI TRANSAKSI SHIFT
 // ============================================================================
+
+function getTodayDateStringWIB(now: Date = new Date()): string {
+  const wibOffsetMs = 7 * 60 * 60 * 1000;
+  return new Date(now.getTime() + wibOffsetMs).toISOString().slice(0, 10);
+}
 
 function getTodayStartIsoWIB(now: Date = new Date()): string {
   const wibOffsetMs = 7 * 60 * 60 * 1000;
@@ -500,36 +529,58 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
   const nowIso = new Date().toISOString();
   const todayStartIso = getTodayStartIsoWIB();
 
-  const [outletRes, profilesRes, shiftLogsRes, currentMetrics] =
-    await Promise.all([
-      admin
-        .from("outlets")
-        .select("id, name, address")
-        .eq("id", staff.outletId)
-        .single(),
-      admin
-        .from("profiles")
-        .select("full_name, role, is_active")
-        .eq("outlet_id", staff.outletId)
-        .eq("is_active", true)
-        .is("deleted_at", null)
-        .order("full_name", { ascending: true }),
-      admin
-        .from("audit_logs")
-        .select("id, after, created_at")
-        .or(`outlet_id.eq.${staff.outletId},outlet_id.is.null`)
-        .eq("entity", "cashier_shifts")
-        .eq("action", "shift.closed")
-        .order("id", { ascending: false })
-        .limit(50),
-      computeShiftTransactionMetrics({
-        outletId: staff.outletId,
-        shiftStartIso: todayStartIso,
-        shiftEndIso: nowIso,
-      }),
-    ]);
+  const [
+    outletRes,
+    profilesRes,
+    shiftLogsRes,
+    currentMetrics,
+    transferJournalsRes,
+  ] = await Promise.all([
+    admin
+      .from("outlets")
+      .select("id, name, address")
+      .eq("id", staff.outletId)
+      .single(),
+    admin
+      .from("profiles")
+      .select("id, full_name, role, is_active")
+      .eq("outlet_id", staff.outletId)
+      .eq("is_active", true)
+      .is("deleted_at", null)
+      .order("full_name", { ascending: true }),
+    admin
+      .from("audit_logs")
+      .select("id, after, created_at")
+      .or(`outlet_id.eq.${staff.outletId},outlet_id.is.null`)
+      .eq("entity", "cashier_shifts")
+      .eq("action", "shift.closed")
+      .order("id", { ascending: false })
+      .limit(50),
+    computeShiftTransactionMetrics({
+      outletId: staff.outletId,
+      shiftStartIso: todayStartIso,
+      shiftEndIso: nowIso,
+    }),
+    admin
+      .from("accounting_journals")
+      .select("id, journal_no, entry_date, description, amount, created_by, created_at")
+      .eq("outlet_id", staff.outletId)
+      .eq("credit_account", "Bank / Transfer")
+      .gte("created_at", todayStartIso)
+      .order("created_at", { ascending: false })
+      .limit(100),
+  ]);
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
+  const profileNameMap = new Map<string, string>();
+  for (const u of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const uid = String(u.id ?? "");
+    const fname = String(u.full_name ?? "").trim();
+    if (uid && fname) {
+      profileNameMap.set(uid, fname);
+    }
+  }
+
   const staffNames = Array.from(
     new Set([
       staff.fullName,
@@ -538,6 +589,25 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
       ),
     ])
   ).filter(Boolean);
+
+  const transferBookkeepingEntries: TransferBookkeepingEntryView[] = (
+    (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
+  ).map((j) => {
+    const parsedDesc = parseTransferBookkeepingDescription(
+      String(j.description ?? "")
+    );
+    const createdBy = j.created_by ? String(j.created_by) : "";
+    return {
+      id: String(j.id),
+      journalNo: String(j.journal_no ?? ""),
+      entryDate: String(j.entry_date ?? getTodayDateStringWIB()),
+      category: parsedDesc.category,
+      description: parsedDesc.description,
+      amount: Number(j.amount ?? 0),
+      createdAt: String(j.created_at ?? nowIso),
+      actorName: profileNameMap.get(createdBy) ?? staff.fullName,
+    };
+  });
 
   const recentReports: SavedShiftClosingReport[] = [];
   for (const row of (shiftLogsRes.data ?? []) as Array<Record<string, unknown>>) {
@@ -580,6 +650,121 @@ export async function getShiftClosingWorkspaceData(): Promise<ShiftClosingWorksp
     staffNames,
     currentMetrics,
     recentReports,
+    transferBookkeepingEntries,
+  };
+}
+
+/**
+ * Server Action: Simpan Input Pembukuan pengeluaran via Transfer (TF) langsung ke
+ * `accounting_journals` untuk outlet staf aktif, tanpa memotong kas fisik laci.
+ */
+export async function createTransferBookkeepingExpenseAction(rawInput: {
+  category: ShiftExpenseCategory;
+  description: string;
+  amount: number;
+}): Promise<ActionResult & { entry?: TransferBookkeepingEntryView }> {
+  const parsed = createTransferBookkeepingSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data pembukuan transfer tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const mapping = mapShiftExpenseCategoryToAccounting(parsed.data.category);
+  const wibDate = getTodayDateStringWIB();
+  const compactDate = wibDate.replace(/-/g, "");
+  const randPart = String(Math.floor(1000 + Math.random() * 9000));
+  const journalNo = `JV-TF-${compactDate}-${randPart}`;
+  const formattedDesc = formatTransferBookkeepingDescription({
+    category: parsed.data.category,
+    description: parsed.data.description,
+  });
+
+  const { data: inserted, error: insErr } = await admin
+    .from("accounting_journals")
+    .insert({
+      outlet_id: staff.outletId,
+      journal_no: journalNo,
+      entry_date: wibDate,
+      description: formattedDesc,
+      debit_account: mapping.debitAccount,
+      credit_account: mapping.creditAccount,
+      amount: parsed.data.amount,
+      source_type: mapping.sourceType,
+      reference_id: "SHIFT-TF",
+      created_by: staff.userId,
+    })
+    .select("id, journal_no, entry_date, amount, created_at")
+    .single();
+
+  if (insErr || !inserted) {
+    return {
+      ok: false,
+      message: `Gagal menyimpan pembukuan transfer: ${insErr?.message ?? "Unknown error"}`,
+    };
+  }
+
+  const auditReason = `Input Pembukuan TF (${parsed.data.category}): ${parsed.data.description} (${formatRupiah(parsed.data.amount)})`;
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: auditReason,
+  });
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "accounting.transfer_expense_created",
+    entity: "accounting_journals",
+    entity_id: String(inserted.id),
+    before: null,
+    after: {
+      journal_no: String(inserted.journal_no),
+      category: parsed.data.category,
+      description: parsed.data.description,
+      amount: Number(inserted.amount),
+      source_type: mapping.sourceType,
+      credit_account: mapping.creditAccount,
+    },
+    reason: auditReason,
+    prev_hash: "",
+    hash: "",
+  });
+
+  revalidatePath("/kasir");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    message: `Pembukuan TF ${String(inserted.journal_no)} (${formatRupiah(parsed.data.amount)}) masuk ke Backend Admin.`,
+    entry: {
+      id: String(inserted.id),
+      journalNo: String(inserted.journal_no),
+      entryDate: String(inserted.entry_date),
+      category: parsed.data.category,
+      description: parsed.data.description,
+      amount: Number(inserted.amount),
+      createdAt: String(inserted.created_at),
+      actorName: staff.fullName,
+    },
   };
 }
 

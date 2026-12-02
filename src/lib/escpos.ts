@@ -698,6 +698,11 @@ export interface ShiftClosingEscPosInput {
   netSales: number;
   incomes: ReadonlyArray<ShiftCashAdjustmentItem>;
   expenses: ReadonlyArray<ShiftCashAdjustmentItem>;
+  transferBookkeepingEntries?: ReadonlyArray<{
+    category: string;
+    description: string;
+    amount: number;
+  }>;
   closingNotes: string;
 }
 
@@ -819,6 +824,34 @@ export function buildShiftClosingEscPosBytes(
         );
       });
     }
+  }
+
+  const transferEntries = input.transferBookkeepingEntries ?? [];
+  if (transferEntries.length > 0) {
+    const totalTransferExpenses = transferEntries.reduce(
+      (sum, entry) => sum + entry.amount,
+      0
+    );
+    builder.appendDivider("-", width);
+    builder.appendWrappedLines("INFO PENGELUARAN TF (NON-LACI):", width, {
+      bold: true,
+    });
+    transferEntries.forEach((entry, idx) => {
+      builder.appendColumns(
+        `${idx + 1}. ${entry.description}`,
+        formatRupiah(entry.amount),
+        width
+      );
+      if (entry.category?.trim()) {
+        builder.appendWrappedLines(`   [${entry.category.trim()}]`, width);
+      }
+    });
+    builder.appendColumns(
+      "Total Pengeluaran TF:",
+      formatRupiah(totalTransferExpenses),
+      width,
+      { bold: true }
+    );
   }
 
   if (input.closingNotes.trim()) {
