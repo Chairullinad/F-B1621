@@ -54,6 +54,7 @@ export async function runExpireOverdueOrdersJob(): Promise<ExpireOrdersJobResult
     .from("orders")
     .update({ status: "expired" })
     .eq("status", "pending")
+    .eq("is_open_bill", false)
     .is("deleted_at", null)
     .not("expires_at", "is", null)
     .lte("expires_at", nowIso)

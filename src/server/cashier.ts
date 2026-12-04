@@ -87,6 +87,11 @@ const processPaymentSchema = z.object({
   amountReceived: z.number().int("Nominal uang diterima harus bilangan bulat Rupiah.").min(0),
 });
 
+const convertToOpenBillSchema = z.object({
+  orderId: z.string().uuid("ID order tidak valid."),
+  expectedVersion: z.number().int().min(1),
+});
+
 const cancelOrderSchema = z.object({
   orderId: z.string().uuid("ID order tidak valid."),
   expectedVersion: z.number().int().min(1),
@@ -1548,6 +1553,271 @@ export async function processOrderPaymentAction(rawInput: {
         : method === "qris"
           ? `Pembayaran QRIS Order #${orderRow.order_no} (${formatRupiah(total)}) terverifikasi! Pesanan otomatis masuk ke Layar Kitchen.`
           : `Pembayaran Tunai Order #${orderRow.order_no} berhasil! Kembalian: ${formatRupiah(changeAmount)}. Pesanan masuk ke Layar Kitchen.`,
+  };
+}
+
+/**
+ * Server Action: Mengubah order PENDING (mis. pesanan self-order QR dari meja) menjadi Open Bill
+ * agar timer kedaluwarsa 15 menit dihapus (`expires_at = null`), pesanan langsung dikirim ke
+ * Layar Kitchen (`open_bill_kitchen_status = 'new'`), dan pelanggan bisa membayar nanti di Kasir.
+ */
+export async function convertPendingOrderToOpenBillAction(rawInput: {
+  orderId: string;
+  expectedVersion: number;
+}): Promise<
+  ActionResult & {
+    orderId?: string;
+    orderNo?: string;
+    receiptDetail?: OrderReceiptDetail;
+  }
+> {
+  const parsed = convertToOpenBillSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Parameter konversi Open Bill tidak valid.",
+    };
+  }
+
+  const { orderId, expectedVersion } = parsed.data;
+  const { staff, admin, ip, device } = await applyCashierAuditContext(
+    ["owner", "cashier"],
+    "Konversi pesanan meja PENDING menjadi Open Bill (Bayar Nanti)"
+  );
+
+  const { data: orderRow } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!orderRow) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  if (orderRow.status !== "pending") {
+    return {
+      ok: false,
+      message: `Tidak bisa dijadikan Open Bill karena order #${orderRow.order_no} sudah berstatus ${String(orderRow.status).toUpperCase()}.`,
+    };
+  }
+
+  if (Boolean((orderRow as Record<string, unknown>).is_open_bill)) {
+    return {
+      ok: true,
+      orderId,
+      orderNo: String(orderRow.order_no),
+      message: `Order #${orderRow.order_no} sudah berstatus Open Bill.`,
+    };
+  }
+
+  if (
+    orderRow.expires_at &&
+    new Date(String(orderRow.expires_at)).getTime() <= Date.now()
+  ) {
+    await admin
+      .from("orders")
+      .update({ status: "expired" })
+      .eq("id", orderId)
+      .eq("status", "pending");
+
+    return {
+      ok: false,
+      message: `Order #${orderRow.order_no} sudah melewati batas waktu 15 menit (EXPIRED).`,
+    };
+  }
+
+  const { data: updatedOrder, error: updErr } = await admin
+    .from("orders")
+    .update({
+      is_open_bill: true,
+      open_bill_kitchen_status: "new",
+      expires_at: null,
+    })
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", "pending")
+    .eq("is_open_bill", false)
+    .eq("version", expectedVersion)
+    .select("id, order_no, version")
+    .maybeSingle();
+
+  if (updErr || !updatedOrder) {
+    if (updErr) {
+      const msgLower = updErr.message.toLowerCase();
+      if (
+        msgLower.includes("is_open_bill") ||
+        msgLower.includes("open_bill_kitchen_status")
+      ) {
+        return {
+          ok: false,
+          message:
+            "Kolom Open Bill belum tersedia di database. Jalankan migrasi 20261202000018_open_bill_and_customer_name.sql terlebih dahulu.",
+        };
+      }
+      return {
+        ok: false,
+        message: `Gagal menjadikan Open Bill: ${updErr.message}`,
+      };
+    }
+    return {
+      ok: false,
+      message:
+        "Order ini baru saja diproses atau diubah oleh perangkat kasir lain. Silakan muat ulang.",
+    };
+  }
+
+  const orderNo = String(updatedOrder.order_no);
+  const total = Number(orderRow.total ?? 0);
+
+  const [{ data: outletRow }, { data: tableRow }, { data: itemsData }] =
+    await Promise.all([
+      admin
+        .from("outlets")
+        .select("id, name, address, receipt_footer, wifi_name, wifi_password")
+        .eq("id", staff.outletId)
+        .single(),
+      orderRow.table_id
+        ? admin
+            .from("tables")
+            .select("name")
+            .eq("id", orderRow.table_id)
+            .eq("outlet_id", staff.outletId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      admin
+        .from("order_items")
+        .select("*")
+        .eq("order_id", orderId)
+        .order("created_at", { ascending: true }),
+      admin.from("audit_logs").insert({
+        outlet_id: staff.outletId,
+        user_id: staff.userId,
+        role: staff.role,
+        device,
+        ip,
+        action: "order.converted_to_open_bill",
+        entity: "orders",
+        entity_id: orderId,
+        before: {
+          is_open_bill: false,
+          expires_at: orderRow.expires_at ?? null,
+        },
+        after: {
+          is_open_bill: true,
+          open_bill_kitchen_status: "new",
+          expires_at: null,
+        },
+        reason: `Kasir ${staff.fullName} mengubah order meja #${orderNo} (${formatRupiah(total)}) menjadi Open Bill (Bayar Nanti) & mengirim ke Layar Dapur.`,
+        prev_hash: "",
+        hash: "",
+      }),
+      broadcastOutletOrderChange({
+        outletId: staff.outletId,
+        orderId,
+        eventType: "order.open_bill_created",
+        source: "cashier",
+        status: "pending",
+      }),
+    ]);
+
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/antar");
+  revalidatePath("/dashboard/transaksi");
+
+  const resolvedOutletName = String(outletRow?.name ?? "LATTESPACE");
+  const cleanReceiptFooter = resolveOutletReceiptFooter(
+    resolvedOutletName,
+    (outletRow?.receipt_footer as string | null) ?? null
+  );
+  const destinationLabel = formatOrderDestinationLabel({
+    orderType: String(orderRow.order_type ?? "dine_in"),
+    tableName: tableRow?.name ? String(tableRow.name) : null,
+    customerName:
+      ((orderRow as Record<string, unknown>).customer_name as
+        | string
+        | null
+        | undefined) ?? null,
+    fallbackNoTable: "-",
+  });
+
+  const receiptDetail: OrderReceiptDetail = {
+    orderId,
+    outletId: staff.outletId,
+    orderNo,
+    outletName: resolvedOutletName,
+    outletAddress: (outletRow?.address as string | null) ?? null,
+    receiptFooter: cleanReceiptFooter,
+    wifiName:
+      typeof outletRow?.wifi_name === "string" &&
+      outletRow.wifi_name.trim().length > 0
+        ? outletRow.wifi_name.trim()
+        : null,
+    wifiPassword:
+      typeof outletRow?.wifi_password === "string" &&
+      outletRow.wifi_password.trim().length > 0
+        ? outletRow.wifi_password.trim()
+        : null,
+    orderType: (orderRow.order_type as OrderType) ?? "dine_in",
+    tableName: destinationLabel,
+    status: "pending",
+    isOpenBill: true,
+    currentKitchenBatch: Number(
+      (orderRow as Record<string, unknown>).current_kitchen_batch ?? 1
+    ),
+    isEntertain: false,
+    entertainReason: null,
+    cashierName: staff.fullName,
+    paymentMethod:
+      ((orderRow as Record<string, unknown>).payment_choice as
+        | PaymentMethod
+        | undefined) ?? "cash",
+    subtotal: Number(orderRow.subtotal ?? 0),
+    discount: Number(orderRow.discount ?? 0),
+    discountReason: (orderRow.discount_reason as string | null) ?? null,
+    serviceRate:
+      orderRow.service_rate !== null && orderRow.service_rate !== undefined
+        ? Number(orderRow.service_rate)
+        : null,
+    serviceAmount: Number(orderRow.service_amount ?? 0),
+    taxRate:
+      orderRow.tax_rate !== null && orderRow.tax_rate !== undefined
+        ? Number(orderRow.tax_rate)
+        : null,
+    taxAmount: Number(orderRow.tax_amount ?? 0),
+    priceIncludesTax: Boolean(orderRow.price_includes_tax),
+    total,
+    amountReceived: total,
+    changeAmount: 0,
+    createdAt: String(orderRow.created_at),
+    paidAt: null,
+    cancelledAt: null,
+    cancelReason: null,
+    refund: null,
+    items: (
+      (itemsData ?? []) as Array<OrderItemRow & { kitchen_batch?: number }>
+    ).map((i) => ({
+      id: i.id,
+      productId: i.product_id,
+      productName: i.product_name,
+      unitPrice: Number(i.unit_price),
+      qty: Number(i.qty),
+      note: i.note ?? null,
+      lineTotal: Number(i.line_total),
+      kitchenBatch: Number(i.kitchen_batch ?? 1),
+    })),
+  };
+
+  return {
+    ok: true,
+    orderId,
+    orderNo,
+    receiptDetail,
+    message: `Order #${orderNo} (${destinationLabel}) dijadikan Open Bill! Timer batas bayar dihapus & tiket dikirim ke Layar Dapur.`,
   };
 }
 

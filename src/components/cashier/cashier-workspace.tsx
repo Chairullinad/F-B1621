@@ -15,6 +15,7 @@ import {
   Bell,
   CalendarRange,
   CheckCircle2,
+  Clock,
   Eye,
   Gift,
   Loader2,
@@ -22,6 +23,7 @@ import {
   PlusCircle,
   Printer,
   QrCode,
+  ReceiptText,
   RefreshCw,
   RotateCcw,
   Volume2,
@@ -77,6 +79,7 @@ import type { OrderStatus, RefundReasonCategory } from "@/lib/types/database";
 import {
   applyOrderDiscountAction,
   cancelOrderWithRefundAction,
+  convertPendingOrderToOpenBillAction,
   markOrderAsEntertainAction,
   processOrderPaymentAction,
   rebillOrderAction,
@@ -183,6 +186,58 @@ class ContinuousOrderAlarm {
 }
 
 const orderAlarmService = new ContinuousOrderAlarm();
+
+/**
+ * Badge countdown terisolasi untuk order meja PENDING yang belum dijadikan Open Bill.
+ * Menghilang otomatis saat order menjadi Open Bill (`expiresAtIso === null`).
+ */
+function CashierOrderExpiryBadge({
+  expiresAtIso,
+  compact = false,
+}: {
+  expiresAtIso: string | null;
+  compact?: boolean;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!expiresAtIso) return;
+    setNowMs(Date.now());
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        setNowMs(Date.now());
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [expiresAtIso]);
+
+  if (!expiresAtIso) return null;
+
+  const diffSec = Math.max(
+    0,
+    Math.floor((new Date(expiresAtIso).getTime() - nowMs) / 1000)
+  );
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  const formatted = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  const isUrgent = diffSec <= 180;
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border font-mono font-bold tabular-nums ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-0.5 text-xs"
+      } ${
+        isUrgent
+          ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+          : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+      }`}
+      title="Sisa waktu sebelum order meja kedaluwarsa otomatis (hilang jika dijadikan Open Bill)"
+    >
+      <Clock className="h-3 w-3 shrink-0" />
+      <span>{diffSec <= 0 ? "00:00" : formatted}</span>
+    </span>
+  );
+}
 
 function readAckIdSet(storageKey: string): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -1281,6 +1336,63 @@ export function CashierWorkspace({
     }
   }
 
+  async function handleConvertToOpenBill() {
+    if (!selectedOrder || selectedOrder.isOpenBill) return;
+    acknowledgeIncomingOrder(selectedOrder.id);
+    setIsSubmitting(true);
+    setFeedback(null);
+    try {
+      const targetOrderId = selectedOrder.id;
+      const res = await convertPendingOrderToOpenBillAction({
+        orderId: targetOrderId,
+        expectedVersion: selectedOrder.version,
+      });
+
+      if (res.ok) {
+        setLiveData((prev) => ({
+          ...prev,
+          pendingOrders: prev.pendingOrders.map((ord) =>
+            ord.id === targetOrderId
+              ? {
+                  ...ord,
+                  isOpenBill: true,
+                  openBillKitchenStatus: "new",
+                  expiresAt: null,
+                  version: ord.version + 1,
+                }
+              : ord
+          ),
+        }));
+      }
+
+      let extraPrintNote = "";
+      if (res.ok && res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "open_bill",
+          onlyLatestKitchenBatch: true,
+          receipt: res.receiptDetail,
+        });
+        if (autoRes.summaryText) {
+          extraPrintNote = ` • ${autoRes.summaryText}`;
+        }
+      }
+
+      setFeedback({
+        type: res.ok ? "success" : "error",
+        text: `${res.message}${extraPrintNote}`,
+      });
+      if (res.ok) {
+        toast.success("Order dijadikan Open Bill — timer dihapus & masuk Dapur.");
+      } else {
+        toast.error(res.message);
+      }
+      router.refresh();
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   function handleUpdateDraftQty(index: number, delta: number) {
     setDraftItems((prev) => {
       const next = [...prev];
@@ -1962,6 +2074,17 @@ export function CashierWorkspace({
                           )}
                         </p>
                       )}
+                      {!isOpenBill &&
+                        ord.status === "pending" &&
+                        ord.expiresAt && (
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                            <span>Batas waktu:</span>
+                            <CashierOrderExpiryBadge
+                              expiresAtIso={ord.expiresAt}
+                              compact
+                            />
+                          </div>
+                        )}
                     </div>
                     <div className="text-right">
                       <p className="text-base font-extrabold text-zinc-900 dark:text-slate-100">
@@ -2067,6 +2190,13 @@ export function CashierWorkspace({
                         <Badge variant={STATUS_VARIANTS[selectedOrder.status]}>
                           {STATUS_LABELS[selectedOrder.status]}
                         </Badge>
+                        {!selectedOrder.isOpenBill &&
+                          selectedOrder.status === "pending" &&
+                          selectedOrder.expiresAt && (
+                            <CashierOrderExpiryBadge
+                              expiresAtIso={selectedOrder.expiresAt}
+                            />
+                          )}
                       </div>
                       {showDetailModal && (
                         <button
@@ -2570,6 +2700,23 @@ export function CashierWorkspace({
                             {isSubmitting
                               ? "Memproses Pembayaran..."
                               : `Terima Pembayaran Tunai (${formatRupiah(selectedOrder.total)})`}
+                          </span>
+                        </Button>
+                      )}
+
+                      {!selectedOrder.isOpenBill && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isSubmitting}
+                          onClick={handleConvertToOpenBill}
+                          className="h-auto min-h-12 w-full whitespace-normal border-2 border-emerald-600 px-4 py-2.5 text-center text-sm font-bold leading-snug text-emerald-800 hover:bg-emerald-50 dark:border-emerald-500 dark:text-emerald-300 dark:hover:bg-emerald-950/50 sm:text-base"
+                        >
+                          <ReceiptText className="mr-2 h-5 w-5 shrink-0" />
+                          <span>
+                            {isSubmitting
+                              ? "Memproses Open Bill..."
+                              : `Open Bill — Bayar Nanti (${formatRupiah(selectedOrder.total)})`}
                           </span>
                         </Button>
                       )}
