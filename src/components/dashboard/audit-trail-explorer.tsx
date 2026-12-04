@@ -296,10 +296,10 @@ export function AuditTrailExplorer({
           )}
           {(
             [
-              { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
               { key: "today", label: "Hari Ini" },
               { key: "7d", label: "7 Hari" },
               { key: "30d", label: "30 Hari" },
+              { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
               { key: "all", label: "Semua" },
             ] as const
           ).map((p) => (

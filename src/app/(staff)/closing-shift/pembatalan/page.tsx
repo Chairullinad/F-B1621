@@ -14,12 +14,12 @@ export default async function ClosingShiftPembatalanPage({
 }) {
   const sp = await searchParams;
   const period =
-    sp.period === "today" ||
+    sp.period === "month" ||
     sp.period === "7d" ||
     sp.period === "30d" ||
     sp.period === "all"
       ? sp.period
-      : "month";
+      : "today";
 
   const data = await getClosingShiftVoidRecordsData({
     period,

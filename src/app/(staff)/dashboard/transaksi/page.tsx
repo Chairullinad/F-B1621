@@ -16,12 +16,12 @@ export default async function DashboardTransaksiPage({
 }) {
   const sp = await searchParams;
   const period =
-    sp.period === "today" ||
+    sp.period === "month" ||
     sp.period === "7d" ||
     sp.period === "30d" ||
     sp.period === "all"
       ? sp.period
-      : "month";
+      : "today";
   const initialTab =
     sp.tab === "menu" ? "menu" : sp.tab === "voids" ? "voids" : "transactions";
 

@@ -127,4 +127,52 @@ describe("src/lib/report-daily.ts", () => {
     assert.equal(res.grandTotalCount, 3);
     assert.equal(res.grandTotalAmount, 70000);
   });
+
+  it("menyaring Subtotal Per Hari penjualan menu berdasarkan kategori dengan total tepat", () => {
+    const res = summarizeMenuSalesByWibDay(
+      [
+        {
+          status: "paid",
+          total: 45000, // diskon 5.000 dari 50.000 -> Minuman 18.000 (20k*0.9), Makanan 27.000 (30k*0.9)
+          createdAt: "2026-12-03T10:00:00+07:00",
+          items: [
+            {
+              productName: "Applecano",
+              categoryName: "Minuman",
+              qty: 1,
+              lineTotal: 20000,
+            },
+            {
+              productName: "Nasi Goreng",
+              categoryName: "Makanan",
+              qty: 1,
+              lineTotal: 30000,
+            },
+          ],
+        },
+        {
+          status: "served",
+          total: 32000,
+          createdAt: "2026-12-04T12:00:00+07:00",
+          items: [
+            {
+              productName: "Ayam Bakar",
+              categoryName: "Makanan",
+              qty: 1,
+              lineTotal: 32000,
+            },
+          ],
+        },
+      ],
+      "desc",
+      { categoryName: "Minuman" }
+    );
+
+    assert.equal(res.days.length, 1);
+    assert.equal(res.days[0]?.dateYmd, "2026-12-03");
+    assert.equal(res.days[0]?.paidBillsCount, 1);
+    assert.equal(res.days[0]?.totalQty, 1);
+    assert.equal(res.days[0]?.totalPayment, 18000);
+    assert.equal(res.grandTotalPayment, 18000);
+  });
 });

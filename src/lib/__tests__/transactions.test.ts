@@ -1,9 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  UNCATEGORIZED_MENU_LABEL,
+  buildMenuCategoryLookup,
   buildOutletAccountOptions,
   filterTransactionsByAccount,
   filterVoidRecordsByAccount,
+  matchesMenuSalesFilter,
   summarizeMenuSalesFromOrders,
   summarizeTransactionsSummary,
   type TransactionSummaryInput,
@@ -305,5 +308,82 @@ describe("src/lib/transactions.ts", () => {
     const steak = breakdown.items.find((i) => i.productName === "Steak Barbeque");
     assert.equal(steak?.avgUnitPrice, 22916);
     assert.equal(steak?.totalBillAmount, 275000);
+  });
+
+  it("memetakan kategori menu sesuai sort_order dan menyaring penjualan per kategori secara akurat", () => {
+    const lookup = buildMenuCategoryLookup({
+      categories: [
+        { id: "c-mkn", name: "Makanan", sort_order: 2, is_active: true, deleted_at: null },
+        { id: "c-kopi", name: "Coffee", sort_order: 1, is_active: true, deleted_at: null },
+        { id: "c-old", name: "Promo Lama", sort_order: 3, is_active: false, deleted_at: "2026-11-01T00:00:00Z" },
+      ],
+      products: [
+        { id: "p-1", category_id: "c-kopi" },
+        { id: "p-2", category_id: "c-mkn" },
+        { id: "p-3", category_id: "c-old" },
+        { id: "p-4", category_id: null },
+      ],
+    });
+
+    assert.deepEqual(lookup.orderedCategoryNames, ["Coffee", "Makanan"]);
+    assert.equal(lookup.categoryNameByProductId.get("p-1"), "Coffee");
+    assert.equal(lookup.categoryNameByProductId.get("p-3"), "Promo Lama");
+    assert.equal(lookup.categoryNameByProductId.get("p-4"), undefined);
+
+    const summary = summarizeMenuSalesFromOrders(
+      [
+        {
+          status: "paid",
+          total: 50000,
+          items: [
+            {
+              productName: "Applecano",
+              categoryName: lookup.categoryNameByProductId.get("p-1"),
+              qty: 1,
+              lineTotal: 20000,
+            },
+            {
+              productName: "Ayam Bakar",
+              categoryName: lookup.categoryNameByProductId.get("p-2"),
+              qty: 1,
+              lineTotal: 30000,
+            },
+          ],
+        },
+        {
+          status: "served",
+          total: 15000,
+          items: [
+            {
+              productName: "Kerupuk",
+              categoryName: lookup.categoryNameByProductId.get("p-4") ?? null,
+              qty: 3,
+              lineTotal: 15000,
+            },
+          ],
+        },
+      ],
+      { preferredCategoryOrder: lookup.orderedCategoryNames }
+    );
+
+    assert.deepEqual(summary.categories, [
+      "Coffee",
+      "Makanan",
+      UNCATEGORIZED_MENU_LABEL,
+    ]);
+
+    const coffeeOnly = summary.items.filter((it) =>
+      matchesMenuSalesFilter(it, { categoryName: "Coffee" })
+    );
+    assert.equal(coffeeOnly.length, 1);
+    assert.equal(coffeeOnly[0]?.productName, "Applecano");
+    assert.equal(coffeeOnly[0]?.totalBillAmount, 20000);
+
+    const uncatOnly = summary.items.filter((it) =>
+      matchesMenuSalesFilter(it, { categoryName: UNCATEGORIZED_MENU_LABEL })
+    );
+    assert.equal(uncatOnly.length, 1);
+    assert.equal(uncatOnly[0]?.totalQty, 3);
+    assert.equal(uncatOnly[0]?.totalBillAmount, 15000);
   });
 });

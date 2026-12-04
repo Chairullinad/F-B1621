@@ -192,12 +192,111 @@ export function buildOutletAccountOptions<TRole extends string>(params: {
   });
 }
 
+export const UNCATEGORIZED_MENU_LABEL = "Tanpa Kategori";
+
+export interface MenuCategoryLookupInput {
+  categories: ReadonlyArray<{
+    id: string;
+    name: string;
+    sort_order?: number | null;
+    is_active?: boolean | null;
+    deleted_at?: string | null;
+  }>;
+  products: ReadonlyArray<{
+    id: string;
+    category_id?: string | null;
+  }>;
+}
+
+export interface MenuCategoryLookupResult {
+  categoryNameByProductId: Map<string, string>;
+  orderedCategoryNames: string[];
+}
+
+/**
+ * Menyusun peta `product_id -> nama kategori` (termasuk produk/kategori historis)
+ * serta urutan nama kategori aktif sesuai `sort_order`.
+ */
+export function buildMenuCategoryLookup(
+  input: MenuCategoryLookupInput
+): MenuCategoryLookupResult {
+  const categoryById = new Map<string, string>();
+  const activeNamesOrdered: string[] = [];
+  const seenNames = new Set<string>();
+
+  const sortedCategories = [...input.categories].sort((a, b) => {
+    const sa = Number(a.sort_order ?? 0);
+    const sb = Number(b.sort_order ?? 0);
+    if (sa !== sb) return sa - sb;
+    return a.name.localeCompare(b.name, "id");
+  });
+
+  for (const cat of sortedCategories) {
+    const cleanName = cat.name.trim();
+    if (!cleanName) continue;
+    categoryById.set(cat.id, cleanName);
+    if (
+      !cat.deleted_at &&
+      cat.is_active !== false &&
+      !seenNames.has(cleanName)
+    ) {
+      seenNames.add(cleanName);
+      activeNamesOrdered.push(cleanName);
+    }
+  }
+
+  const categoryNameByProductId = new Map<string, string>();
+  for (const prod of input.products) {
+    const catName = prod.category_id
+      ? categoryById.get(prod.category_id)
+      : undefined;
+    if (catName) {
+      categoryNameByProductId.set(prod.id, catName);
+    }
+  }
+
+  return {
+    categoryNameByProductId,
+    orderedCategoryNames: activeNamesOrdered,
+  };
+}
+
+export interface MenuSalesFilterCriteria {
+  categoryName?: string;
+  searchQuery?: string;
+}
+
+/**
+ * Mencocokkan item penjualan menu terhadap filter kategori dan kata kunci pencarian.
+ */
+export function matchesMenuSalesFilter(
+  item: { productName: string; categoryName?: string | null },
+  filter?: MenuSalesFilterCriteria
+): boolean {
+  const selectedCategory = filter?.categoryName?.trim();
+  if (selectedCategory && selectedCategory !== "all") {
+    const resolvedCategory =
+      item.categoryName?.trim() || UNCATEGORIZED_MENU_LABEL;
+    if (resolvedCategory !== selectedCategory) {
+      return false;
+    }
+  }
+
+  const q = filter?.searchQuery?.trim().toLowerCase();
+  if (q && !item.productName.toLowerCase().includes(q)) {
+    return false;
+  }
+
+  return true;
+}
+
 export interface MenuSalesBreakdownOrderInput {
   status: string;
   isEntertain?: boolean;
   total: number;
   items: ReadonlyArray<{
     productName: string;
+    categoryName?: string | null;
     qty: number;
     lineTotal: number;
   }>;
@@ -205,6 +304,7 @@ export interface MenuSalesBreakdownOrderInput {
 
 export interface MenuSalesBreakdownItem {
   productName: string;
+  categoryName?: string;
   totalQty: number;
   avgUnitPrice: number;
   totalBillAmount: number;
@@ -213,6 +313,7 @@ export interface MenuSalesBreakdownItem {
 
 export interface MenuSalesBreakdownSummary {
   items: MenuSalesBreakdownItem[];
+  categories?: string[];
   totalQty: number;
   totalPayment: number;
   paidBillsCount: number;
@@ -225,11 +326,20 @@ export interface MenuSalesBreakdownSummary {
  * dengan alokasi proporsional integer Rupiah bebas selisih pembulatan, mengecualikan Entertain (Non-Kas).
  */
 export function summarizeMenuSalesFromOrders(
-  orders: ReadonlyArray<MenuSalesBreakdownOrderInput>
+  orders: ReadonlyArray<MenuSalesBreakdownOrderInput>,
+  options?: {
+    preferredCategoryOrder?: ReadonlyArray<string>;
+  }
 ): MenuSalesBreakdownSummary {
   const menuMap = new Map<
     string,
-    { productName: string; totalQty: number; totalBillAmount: number; rawLineTotal: number }
+    {
+      productName: string;
+      categoryName: string;
+      totalQty: number;
+      totalBillAmount: number;
+      rawLineTotal: number;
+    }
   >();
 
   let totalQty = 0;
@@ -298,12 +408,21 @@ export function summarizeMenuSalesFromOrders(
       const item = validItems[i]!;
       const allocatedAmount = allocations[i]?.base ?? 0;
       const name = item.productName.trim() || "Menu";
+      const resolvedCat =
+        item.categoryName?.trim() || UNCATEGORIZED_MENU_LABEL;
       const existing = menuMap.get(name) ?? {
         productName: name,
+        categoryName: resolvedCat,
         totalQty: 0,
         totalBillAmount: 0,
         rawLineTotal: 0,
       };
+      if (
+        existing.categoryName === UNCATEGORIZED_MENU_LABEL &&
+        resolvedCat !== UNCATEGORIZED_MENU_LABEL
+      ) {
+        existing.categoryName = resolvedCat;
+      }
       existing.totalQty += item.qty;
       existing.totalBillAmount += allocatedAmount;
       existing.rawLineTotal += Math.max(0, Math.round(item.lineTotal));
@@ -315,6 +434,7 @@ export function summarizeMenuSalesFromOrders(
   const items: MenuSalesBreakdownItem[] = Array.from(menuMap.values())
     .map((row) => ({
       productName: row.productName,
+      categoryName: row.categoryName,
       totalQty: row.totalQty,
       avgUnitPrice:
         row.totalQty > 0
@@ -329,8 +449,32 @@ export function summarizeMenuSalesFromOrders(
         : a.productName.localeCompare(b.productName, "id")
     );
 
+  const orderedCategories: string[] = [];
+  const seenCat = new Set<string>();
+  for (const cat of options?.preferredCategoryOrder ?? []) {
+    const clean = cat.trim();
+    if (clean && !seenCat.has(clean)) {
+      seenCat.add(clean);
+      orderedCategories.push(clean);
+    }
+  }
+  const extraCategories: string[] = [];
+  for (const item of items) {
+    const cat = item.categoryName ?? UNCATEGORIZED_MENU_LABEL;
+    if (!seenCat.has(cat)) {
+      seenCat.add(cat);
+      extraCategories.push(cat);
+    }
+  }
+  extraCategories.sort((a, b) => {
+    if (a === UNCATEGORIZED_MENU_LABEL) return 1;
+    if (b === UNCATEGORIZED_MENU_LABEL) return -1;
+    return a.localeCompare(b, "id");
+  });
+
   return {
     items,
+    categories: [...orderedCategories, ...extraCategories],
     totalQty,
     totalPayment,
     paidBillsCount,

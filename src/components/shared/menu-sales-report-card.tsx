@@ -14,8 +14,16 @@ import {
   type ReceiptPaperSize,
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
-import type { DailyMenuSalesSummary } from "@/lib/report-daily";
-import type { MenuSalesBreakdownSummary } from "@/lib/transactions";
+import {
+  summarizeMenuSalesByWibDay,
+  type DailyMenuSalesSummary,
+  type MenuSalesDailyOrderInput,
+} from "@/lib/report-daily";
+import {
+  UNCATEGORIZED_MENU_LABEL,
+  matchesMenuSalesFilter,
+  type MenuSalesBreakdownSummary,
+} from "@/lib/transactions";
 import { DailySubtotalCard } from "./daily-subtotal-card";
 
 function formatNumberId(amount: number): string {
@@ -33,23 +41,77 @@ export function MenuSalesReportCard({
   periodLabel,
   summary,
   dailySummary,
+  dailyOrders,
+  categoryOptions,
   paperSize = "58mm",
 }: {
   outletName: string;
   periodLabel: string;
   summary: MenuSalesBreakdownSummary;
   dailySummary?: DailyMenuSalesSummary;
+  dailyOrders?: ReadonlyArray<MenuSalesDailyOrderInput>;
+  categoryOptions?: ReadonlyArray<string>;
   paperSize?: ReceiptPaperSize;
 }) {
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [selectedCategory, setSelectedCategory] = React.useState<string>("all");
   const [sortBy, setSortBy] = React.useState<"amount" | "qty" | "name">("amount");
   const [isPrintingBt, setIsPrintingBt] = React.useState(false);
 
+  const { orderedCategories, categoryItemCounts } = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of summary.items) {
+      const cat = item.categoryName?.trim() || UNCATEGORIZED_MENU_LABEL;
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const preferred = categoryOptions ?? summary.categories ?? [];
+    for (const cat of preferred) {
+      const clean = cat.trim();
+      if (!clean || seen.has(clean)) continue;
+      if (clean === UNCATEGORIZED_MENU_LABEL && (counts.get(clean) ?? 0) === 0) {
+        continue;
+      }
+      seen.add(clean);
+      ordered.push(clean);
+    }
+
+    const extras: string[] = [];
+    for (const cat of counts.keys()) {
+      if (!seen.has(cat)) {
+        seen.add(cat);
+        extras.push(cat);
+      }
+    }
+    extras.sort((a, b) => {
+      if (a === UNCATEGORIZED_MENU_LABEL) return 1;
+      if (b === UNCATEGORIZED_MENU_LABEL) return -1;
+      return a.localeCompare(b, "id");
+    });
+
+    return {
+      orderedCategories: [...ordered, ...extras],
+      categoryItemCounts: counts,
+    };
+  }, [categoryOptions, summary.categories, summary.items]);
+
+  const activeCategory =
+    selectedCategory === "all" || orderedCategories.includes(selectedCategory)
+      ? selectedCategory
+      : "all";
+
+  const hasActiveFilter =
+    activeCategory !== "all" || searchQuery.trim().length > 0;
+
   const displayedItems = React.useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? summary.items.filter((i) => i.productName.toLowerCase().includes(q))
-      : [...summary.items];
+    const filtered = summary.items.filter((i) =>
+      matchesMenuSalesFilter(i, {
+        categoryName: activeCategory,
+        searchQuery,
+      })
+    );
 
     return filtered.sort((a, b) => {
       if (sortBy === "qty") {
@@ -64,22 +126,68 @@ export function MenuSalesReportCard({
         ? b.totalBillAmount - a.totalBillAmount
         : b.totalQty - a.totalQty;
     });
-  }, [summary.items, searchQuery, sortBy]);
+  }, [summary.items, activeCategory, searchQuery, sortBy]);
+
+  const displayedTotals = React.useMemo(() => {
+    if (!hasActiveFilter) {
+      return {
+        totalQty: summary.totalQty,
+        totalPayment: summary.totalPayment,
+      };
+    }
+    let totalQty = 0;
+    let totalPayment = 0;
+    for (const item of displayedItems) {
+      totalQty += item.totalQty;
+      totalPayment += item.totalBillAmount;
+    }
+    return { totalQty, totalPayment };
+  }, [hasActiveFilter, displayedItems, summary.totalQty, summary.totalPayment]);
+
+  const activeDailySummary = React.useMemo(() => {
+    if (!hasActiveFilter) {
+      return dailySummary;
+    }
+    if (!dailyOrders) {
+      return undefined;
+    }
+    return summarizeMenuSalesByWibDay(dailyOrders, "desc", {
+      categoryName: activeCategory,
+      searchQuery,
+    });
+  }, [hasActiveFilter, dailySummary, dailyOrders, activeCategory, searchQuery]);
+
+  const effectivePeriodLabel =
+    activeCategory !== "all"
+      ? `${periodLabel} • Kategori: ${activeCategory}`
+      : periodLabel;
 
   function handleExportCsv() {
     const headers = [
       "Nama Menu",
+      "Kategori",
       "Harga Rata-rata (Dari Total Bill)",
       "Qty Terjual",
       "Total Penjualan (Dari Total Bill)",
     ];
     const rows = displayedItems.map((it) => [
       it.productName,
+      it.categoryName ?? UNCATEGORIZED_MENU_LABEL,
       it.avgUnitPrice,
       it.totalQty,
       it.totalBillAmount,
     ]);
-    rows.push(["TOTAL PEMBAYARAN", "", summary.totalQty, summary.totalPayment]);
+    rows.push([
+      activeCategory !== "all"
+        ? `TOTAL KATEGORI (${activeCategory.toUpperCase()})`
+        : hasActiveFilter
+          ? "TOTAL MENU TERFILTER"
+          : "TOTAL PEMBAYARAN",
+      "",
+      "",
+      displayedTotals.totalQty,
+      displayedTotals.totalPayment,
+    ]);
 
     const csvContent =
       "\uFEFF" +
@@ -90,7 +198,7 @@ export function MenuSalesReportCard({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `penjualan-berdasarkan-menu-${periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.csv`;
+    link.download = `penjualan-berdasarkan-menu-${effectivePeriodLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -98,8 +206,8 @@ export function MenuSalesReportCard({
   }
 
   async function handlePrintBluetooth() {
-    if (summary.items.length === 0) {
-      toast.error("Belum ada data penjualan menu untuk dicetak.");
+    if (displayedItems.length === 0) {
+      toast.error("Belum ada data penjualan menu yang sesuai filter untuk dicetak.");
       return;
     }
     setIsPrintingBt(true);
@@ -107,10 +215,10 @@ export function MenuSalesReportCard({
       const payload = buildMenuSalesReportEscPosBytes({
         paperSize,
         outletName,
-        periodLabel,
+        periodLabel: effectivePeriodLabel,
         items: displayedItems,
-        totalQty: summary.totalQty,
-        totalPayment: summary.totalPayment,
+        totalQty: displayedTotals.totalQty,
+        totalPayment: displayedTotals.totalPayment,
         paidBillsCount: summary.paidBillsCount,
       });
       const res = await printEscPosOverBluetooth(payload);
@@ -129,17 +237,17 @@ export function MenuSalesReportCard({
   }
 
   function handlePrintRawBt() {
-    if (summary.items.length === 0) {
-      toast.error("Belum ada data penjualan menu untuk dicetak.");
+    if (displayedItems.length === 0) {
+      toast.error("Belum ada data penjualan menu yang sesuai filter untuk dicetak.");
       return;
     }
     const payload = buildMenuSalesReportEscPosBytes({
       paperSize,
       outletName,
-      periodLabel,
+      periodLabel: effectivePeriodLabel,
       items: displayedItems,
-      totalQty: summary.totalQty,
-      totalPayment: summary.totalPayment,
+      totalQty: displayedTotals.totalQty,
+      totalPayment: displayedTotals.totalPayment,
       paidBillsCount: summary.paidBillsCount,
     });
     triggerRawBtPrint(payload);
@@ -155,7 +263,7 @@ export function MenuSalesReportCard({
             Penjualan Berdasarkan Menu
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {outletName} • {periodLabel} • Kalkulasi proporsional dari{" "}
+            {outletName} • {effectivePeriodLabel} • Kalkulasi proporsional dari{" "}
             <strong>Total Bill</strong> ({summary.paidBillsCount} bill lunas)
           </p>
         </div>
@@ -204,7 +312,7 @@ export function MenuSalesReportCard({
         </div>
       </div>
 
-      {/* Bar Filter Pencarian & Urutan */}
+      {/* Bar Filter Pencarian, Urutan, & Kategori Menu */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-4 py-3 print:hidden">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -216,7 +324,7 @@ export function MenuSalesReportCard({
             className="min-h-10 pl-9 text-sm"
           />
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { key: "amount", label: "Total Rp" },
@@ -230,18 +338,36 @@ export function MenuSalesReportCard({
               size="sm"
               variant={sortBy === opt.key ? "default" : "outline"}
               onClick={() => setSortBy(opt.key)}
-              className="min-h-9 text-xs"
+              className="min-h-10 text-xs"
             >
               {opt.label}
             </Button>
           ))}
+
+          <select
+            aria-label="Filter Kategori Menu"
+            value={activeCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+            className="h-10 min-h-10 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 shadow-2xs focus:border-[#1E88E5] focus:outline-none cursor-pointer"
+          >
+            <option value="all">
+              Semua Kategori ({summary.items.length})
+            </option>
+            {orderedCategories.map((catName) => (
+              <option key={catName} value={catName}>
+                {catName} ({categoryItemCounts.get(catName) ?? 0})
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
       {/* Tabel Daftar Penjualan Per Menu (Gaya bersih & mudah dibaca di tablet kecil) */}
       {displayedItems.length === 0 ? (
         <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-          Belum ada penjualan menu lunas pada periode yang dipilih.
+          {activeCategory !== "all"
+            ? `Belum ada penjualan menu lunas pada kategori "${activeCategory}".`
+            : "Belum ada penjualan menu lunas pada periode yang dipilih."}
         </div>
       ) : (
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -259,9 +385,16 @@ export function MenuSalesReportCard({
             >
               <div className="col-span-5 sm:col-span-6 flex items-center gap-2 min-w-0">
                 <span className="h-2 w-2 shrink-0 rounded-full bg-[#1E88E5]" />
-                <span className="font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                  {item.productName}
-                </span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                    {item.productName}
+                  </div>
+                  {item.categoryName && (
+                    <div className="text-[11px] text-slate-400 dark:text-slate-500 leading-tight">
+                      {item.categoryName}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="col-span-3 sm:col-span-2 text-right font-medium text-slate-600 dark:text-slate-300 tabular-nums">
                 {formatNumberId(item.avgUnitPrice)}
@@ -277,38 +410,55 @@ export function MenuSalesReportCard({
         </div>
       )}
 
-      {/* Footer Bar Biru Total Pembayaran (identik gambar referensi user) */}
+      {/* Footer Bar Biru Total Pembayaran (mengikuti filter kategori aktif bila dipilih) */}
       <div className="bg-[#1E88E5] dark:bg-[#1B5E86] px-4 py-3.5 text-white">
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-sm sm:text-base font-extrabold">
-              Total Pembayaran
+              {activeCategory !== "all"
+                ? `Total Kategori: ${activeCategory}`
+                : hasActiveFilter
+                  ? "Total Menu Terfilter"
+                  : "Total Pembayaran"}
             </p>
             <p className="text-[11px] text-sky-100">
-              {summary.totalQty} porsi terjual dari {summary.paidBillsCount} bill
-              lunas
-              {summary.entertainQty > 0
-                ? ` (+ ${summary.entertainQty} porsi Entertain Non-Kas)`
-                : ""}
+              {hasActiveFilter ? (
+                <>
+                  {displayedTotals.totalQty} porsi terjual ({displayedItems.length}{" "}
+                  menu) • Dari total keseluruhan periode:{" "}
+                  <strong className="font-bold text-white">
+                    {formatRupiah(summary.totalPayment)}
+                  </strong>{" "}
+                  ({summary.totalQty} porsi)
+                </>
+              ) : (
+                <>
+                  {summary.totalQty} porsi terjual dari {summary.paidBillsCount}{" "}
+                  bill lunas
+                  {summary.entertainQty > 0
+                    ? ` (+ ${summary.entertainQty} porsi Entertain Non-Kas)`
+                    : ""}
+                </>
+              )}
             </p>
           </div>
           <div className="text-lg sm:text-2xl font-black tabular-nums">
-            {formatRupiah(summary.totalPayment)}
+            {formatRupiah(displayedTotals.totalPayment)}
           </div>
         </div>
       </div>
 
-      {dailySummary && dailySummary.days.length > 0 && (
+      {activeDailySummary && activeDailySummary.days.length > 0 && (
         <div className="border-t border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/30">
           <DailySubtotalCard
             title="Subtotal Penjualan Menu Per Hari & Grand Total"
-            subtitle={`Akumulasi harian dari Total Bill periode ${periodLabel}`}
+            subtitle={`Akumulasi harian dari Total Bill periode ${effectivePeriodLabel}`}
             columns={[
               { key: "bills", label: "Bill Lunas", align: "right" },
               { key: "qty", label: "Porsi", align: "right" },
               { key: "subtotal", label: "Sub Total Hari", align: "right" },
             ]}
-            rows={dailySummary.days.map((day) => ({
+            rows={activeDailySummary.days.map((day) => ({
               dateYmd: day.dateYmd,
               cells: {
                 bills: { text: `${day.paidBillsCount} bill`, tone: "muted" },
@@ -319,18 +469,18 @@ export function MenuSalesReportCard({
                 },
               },
             }))}
-            grandTotalLabel={`GRAND TOTAL (${dailySummary.days.length} HARI)`}
+            grandTotalLabel={`GRAND TOTAL (${activeDailySummary.days.length} HARI)`}
             grandTotalCells={{
               bills: {
-                text: `${dailySummary.grandTotalBillsCount} bill`,
+                text: `${activeDailySummary.grandTotalBillsCount} bill`,
                 tone: "muted",
               },
               qty: {
-                text: `${dailySummary.grandTotalQty} porsi`,
+                text: `${activeDailySummary.grandTotalQty} porsi`,
                 tone: "default",
               },
               subtotal: {
-                text: formatRupiah(dailySummary.grandTotalPayment),
+                text: formatRupiah(activeDailySummary.grandTotalPayment),
                 tone: "positive",
               },
             }}

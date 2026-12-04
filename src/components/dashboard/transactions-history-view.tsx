@@ -117,8 +117,11 @@ export function TransactionsHistoryView({
   }, [activeCashierId, accountTransactions, initialData.summary]);
 
   const menuSalesSummary = useMemo(
-    () => summarizeMenuSalesFromOrders(accountTransactions),
-    [accountTransactions]
+    () =>
+      summarizeMenuSalesFromOrders(accountTransactions, {
+        preferredCategoryOrder: initialData.menuCategories,
+      }),
+    [accountTransactions, initialData.menuCategories]
   );
 
   const menuSalesDailySummary = useMemo(
@@ -179,6 +182,28 @@ export function TransactionsHistoryView({
     () => filteredList.reduce((sum, tx) => sum + tx.total, 0),
     [filteredList]
   );
+
+  function buildTransaksiUrl(overrides: {
+    period?: "month" | "today" | "7d" | "30d" | "all";
+    outletId?: string;
+    startDate?: string | null;
+    endDate?: string | null;
+  }) {
+    const params = new URLSearchParams({
+      period: overrides.period ?? activePeriod,
+    });
+    if (initialData.staff.role === "owner") {
+      params.set("outletId", overrides.outletId ?? initialData.selectedOutletId);
+    }
+    if (overrides.startDate && overrides.endDate) {
+      params.set("startDate", overrides.startDate);
+      params.set("endDate", overrides.endDate);
+    }
+    if (activeTab !== "transactions") {
+      params.set("tab", activeTab);
+    }
+    return `/dashboard/transaksi?${params.toString()}`;
+  }
 
   async function handleCancelAndRefund() {
     if (!selectedTx) return;
@@ -242,15 +267,17 @@ export function TransactionsHistoryView({
               aria-label="Filter Outlet Transaksi"
               value={initialData.selectedOutletId}
               onChange={(e) => {
-                const params = new URLSearchParams({
-                  period: activePeriod,
-                  outletId: e.target.value,
-                });
-                if (initialData.activeStartDate && initialData.activeEndDate) {
-                  params.set("startDate", initialData.activeStartDate);
-                  params.set("endDate", initialData.activeEndDate);
-                }
-                router.push(`/dashboard/transaksi?${params.toString()}`);
+                router.push(
+                  buildTransaksiUrl({
+                    outletId: e.target.value,
+                    startDate: initialData.isCustomRange
+                      ? initialData.activeStartDate
+                      : null,
+                    endDate: initialData.isCustomRange
+                      ? initialData.activeEndDate
+                      : null,
+                  })
+                );
               }}
               className="h-11 rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-zinc-800 dark:text-slate-100"
             >
@@ -265,21 +292,14 @@ export function TransactionsHistoryView({
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
                 { key: "today", label: "Hari Ini (WIB)" },
                 { key: "7d", label: "7 Hari Terakhir" },
                 { key: "30d", label: "30 Hari Terakhir" },
+                { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
                 { key: "all", label: "Semua Periode" },
               ] as const
             ).map((p) => (
-              <Link
-                key={p.key}
-                href={`/dashboard/transaksi?period=${p.key}${
-                  initialData.staff.role === "owner"
-                    ? `&outletId=${encodeURIComponent(initialData.selectedOutletId)}`
-                    : ""
-                }`}
-              >
+              <Link key={p.key} href={buildTransaksiUrl({ period: p.key })}>
                 <Button
                   type="button"
                   size="sm"
@@ -300,22 +320,19 @@ export function TransactionsHistoryView({
             endDate={initialData.activeEndDate ?? ""}
             hasActiveCustomRange={initialData.isCustomRange}
             onApply={({ startDate, endDate }) => {
-              const params = new URLSearchParams({
-                period: activePeriod,
-                startDate,
-                endDate,
-              });
-              if (initialData.staff.role === "owner") {
-                params.set("outletId", initialData.selectedOutletId);
-              }
-              router.push(`/dashboard/transaksi?${params.toString()}`);
+              router.push(
+                buildTransaksiUrl({
+                  startDate,
+                  endDate,
+                })
+              );
             }}
             onReset={() => {
-              const params = new URLSearchParams({ period: activePeriod });
-              if (initialData.staff.role === "owner") {
-                params.set("outletId", initialData.selectedOutletId);
-              }
-              router.push(`/dashboard/transaksi?${params.toString()}`);
+              router.push(
+                buildTransaksiUrl({
+                  period: "today",
+                })
+              );
             }}
           />
         </div>
@@ -482,6 +499,8 @@ export function TransactionsHistoryView({
             periodLabel={summary.periodLabel}
             summary={menuSalesSummary}
             dailySummary={menuSalesDailySummary}
+            dailyOrders={accountTransactions}
+            categoryOptions={initialData.menuCategories}
           />
         </div>
       ) : activeTab === "transactions" ? (

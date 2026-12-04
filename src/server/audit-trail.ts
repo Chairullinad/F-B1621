@@ -107,7 +107,7 @@ export async function getAuditTrailDashboardData(rawFilters?: {
       : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
 
   const customRange = parseWibDateRange(rawFilters?.startDate, rawFilters?.endDate);
-  const period = rawFilters?.period ?? "month";
+  const period = rawFilters?.period ?? "today";
   const periodBounds = getWibPeriodBounds(period);
   const startIso = customRange
     ? customRange.startIso

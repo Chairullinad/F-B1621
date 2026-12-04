@@ -24,6 +24,7 @@ import { resolveOutletReceiptFooter } from "@/lib/outlets";
 import type { PrinterStationView } from "@/lib/printers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
+  buildMenuCategoryLookup,
   buildOutletAccountOptions,
   filterTransactionsByAccount,
   summarizeTransactionsSummary,
@@ -238,6 +239,7 @@ export interface TransactionsDashboardData {
   isHoldingMode: boolean;
   outlets: Array<{ id: string; name: string }>;
   cashiers: Array<{ id: string; fullName: string; role: UserRole }>;
+  menuCategories: string[];
   activeStartDate: string | null;
   activeEndDate: string | null;
   isCustomRange: boolean;
@@ -1872,7 +1874,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
       : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
 
   const customRange = parseWibDateRange(rawFilters?.startDate, rawFilters?.endDate);
-  const period = rawFilters?.period ?? "month";
+  const period = rawFilters?.period ?? "today";
   const periodBounds = getWibPeriodBounds(period);
   const bounds = customRange
     ? {
@@ -1893,47 +1895,72 @@ export async function getTransactionsDashboardData(rawFilters?: {
     .select("id, full_name, role, outlet_id, is_active, deleted_at");
 
   let tablesQuery = admin.from("tables").select("id, name");
+  let categoriesQuery = admin
+    .from("categories")
+    .select("id, name, sort_order, is_active, deleted_at")
+    .order("sort_order", { ascending: true });
+  let productsQuery = admin.from("products").select("id, category_id");
   if (selectedOutletId !== "ALL") {
     tablesQuery = tablesQuery.eq("outlet_id", selectedOutletId);
+    categoriesQuery = categoriesQuery.eq("outlet_id", selectedOutletId);
+    productsQuery = productsQuery.eq("outlet_id", selectedOutletId);
   }
 
-  const [rawOrders, profilesRes, tablesRes, voidResult] = await Promise.all([
-    fetchAllPaginated<Record<string, unknown>>(
-      async (from, to) => {
-        let query = admin
-          .from("orders")
-          .select("*")
-          .is("deleted_at", null)
-          .order("created_at", { ascending: false })
-          .range(from, to);
+  const [rawOrders, profilesRes, tablesRes, categoriesRes, productsRes, voidResult] =
+    await Promise.all([
+      fetchAllPaginated<Record<string, unknown>>(
+        async (from, to) => {
+          let query = admin
+            .from("orders")
+            .select("*")
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .range(from, to);
 
-        if (selectedOutletId !== "ALL") {
-          query = query.eq("outlet_id", selectedOutletId);
-        }
+          if (selectedOutletId !== "ALL") {
+            query = query.eq("outlet_id", selectedOutletId);
+          }
 
-        if (bounds) {
-          query = query
-            .gte("created_at", bounds.startIso)
-            .lte("created_at", bounds.endIso);
-        }
+          if (bounds) {
+            query = query
+              .gte("created_at", bounds.startIso)
+              .lte("created_at", bounds.endIso);
+          }
 
-        const res = await query;
-        return {
-          data: (res.data as Record<string, unknown>[] | null) ?? null,
-          error: res.error,
-        };
-      },
-      1000,
-      20
-    ),
-    profilesQuery,
-    tablesQuery,
-    fetchVoidRecordsSafe({
-      admin,
-      selectedOutletId,
-      bounds,
-    }),
-  ]);
+          const res = await query;
+          return {
+            data: (res.data as Record<string, unknown>[] | null) ?? null,
+            error: res.error,
+          };
+        },
+        1000,
+        20
+      ),
+      profilesQuery,
+      tablesQuery,
+      categoriesQuery,
+      productsQuery,
+      fetchVoidRecordsSafe({
+        admin,
+        selectedOutletId,
+        bounds,
+      }),
+    ]);
+
+  const { categoryNameByProductId, orderedCategoryNames } =
+    buildMenuCategoryLookup({
+      categories: (categoriesRes.data ?? []) as Array<{
+        id: string;
+        name: string;
+        sort_order?: number | null;
+        is_active?: boolean | null;
+        deleted_at?: string | null;
+      }>,
+      products: (productsRes.data ?? []) as Array<{
+        id: string;
+        category_id?: string | null;
+      }>,
+    });
 
   const profileMap = new Map<string, { fullName: string; role: UserRole }>();
   const profileCandidates: Array<{
@@ -2020,6 +2047,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
       id: row.id,
       productId: row.product_id,
       productName: row.product_name,
+      categoryName: categoryNameByProductId.get(row.product_id) ?? null,
       unitPrice: Number(row.unit_price),
       qty: Number(row.qty),
       note: row.note ?? null,
@@ -2202,6 +2230,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
     isHoldingMode,
     outlets,
     cashiers,
+    menuCategories: orderedCategoryNames,
     activeStartDate:
       customRange?.startDateWib ?? periodBounds.startDateWib ?? null,
     activeEndDate: customRange?.endDateWib ?? periodBounds.endDateWib ?? null,
@@ -2247,7 +2276,7 @@ export async function getClosingShiftVoidRecordsData(rawFilters?: {
     rawFilters?.startDate,
     rawFilters?.endDate
   );
-  const period = rawFilters?.period ?? "month";
+  const period = rawFilters?.period ?? "today";
   const periodBounds = getWibPeriodBounds(period);
   const bounds = customRange
     ? {

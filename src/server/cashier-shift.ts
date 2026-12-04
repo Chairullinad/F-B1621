@@ -32,6 +32,7 @@ import {
 } from "@/lib/report-daily";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
+  buildMenuCategoryLookup,
   summarizeMenuSalesFromOrders,
   type MenuSalesBreakdownSummary,
 } from "@/lib/transactions";
@@ -69,6 +70,7 @@ export interface ShiftOrderSummaryItem {
 
 export interface ShiftSoldProductSummary {
   productName: string;
+  categoryName?: string | null;
   totalQty: number;
   totalAmount: number;
   avgUnitPrice?: number;
@@ -114,6 +116,8 @@ export interface ShiftTransactionMetrics {
   soldItemsSummary: ShiftSoldProductSummary[];
   menuSalesSummary?: MenuSalesBreakdownSummary;
   menuSalesDailySummary?: DailyMenuSalesSummary;
+  menuCategories?: string[];
+  menuOrderInputs?: MenuSalesDailyOrderInput[];
   cancelledOrders: ShiftCancelledOrderItem[];
 }
 
@@ -328,7 +332,7 @@ export async function computeShiftTransactionMetrics(params: {
 }): Promise<ShiftTransactionMetrics> {
   const admin = createSupabaseAdminClient();
 
-  const [rawOrders, tablesRes] = await Promise.all([
+  const [rawOrders, tablesRes, categoriesRes, productsRes] = await Promise.all([
     fetchAllPaginated<Record<string, unknown>>(async (from, to) => {
       const baseCols =
         "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason";
@@ -363,7 +367,31 @@ export async function computeShiftTransactionMetrics(params: {
       .from("tables")
       .select("id, table_no, name")
       .eq("outlet_id", params.outletId),
+    admin
+      .from("categories")
+      .select("id, name, sort_order, is_active, deleted_at")
+      .eq("outlet_id", params.outletId)
+      .order("sort_order", { ascending: true }),
+    admin
+      .from("products")
+      .select("id, category_id")
+      .eq("outlet_id", params.outletId),
   ]);
+
+  const { categoryNameByProductId, orderedCategoryNames } =
+    buildMenuCategoryLookup({
+      categories: (categoriesRes.data ?? []) as Array<{
+        id: string;
+        name: string;
+        sort_order?: number | null;
+        is_active?: boolean | null;
+        deleted_at?: string | null;
+      }>,
+      products: (productsRes.data ?? []) as Array<{
+        id: string;
+        category_id?: string | null;
+      }>,
+    });
 
   const tableMap = new Map<string, string>();
   for (const t of tablesRes.data ?? []) {
@@ -378,7 +406,7 @@ export async function computeShiftTransactionMetrics(params: {
       fetchChunk: (chunk, from, to) =>
         admin
           .from("order_items")
-          .select("order_id, product_name, qty, line_total")
+          .select("order_id, product_id, product_name, qty, line_total")
           .in("order_id", chunk)
           .order("created_at", { ascending: true })
           .range(from, to),
@@ -427,13 +455,20 @@ export async function computeShiftTransactionMetrics(params: {
 
   const itemsByOrder = new Map<
     string,
-    Array<{ productName: string; qty: number; lineTotal: number }>
+    Array<{
+      productName: string;
+      categoryName: string | null;
+      qty: number;
+      lineTotal: number;
+    }>
   >();
   for (const row of itemRows) {
     const oid = String(row.order_id);
+    const prodId = row.product_id ? String(row.product_id) : "";
     const list = itemsByOrder.get(oid) ?? [];
     list.push({
       productName: String(row.product_name ?? "Menu"),
+      categoryName: prodId ? (categoryNameByProductId.get(prodId) ?? null) : null,
       qty: Number(row.qty ?? 1),
       lineTotal: Number(row.line_total ?? 0),
     });
@@ -559,12 +594,15 @@ export async function computeShiftTransactionMetrics(params: {
   }
 
   const financials = summarizeShiftOrderFinancials(financialRows);
-  const menuSalesSummary = summarizeMenuSalesFromOrders(menuOrderInputs);
+  const menuSalesSummary = summarizeMenuSalesFromOrders(menuOrderInputs, {
+    preferredCategoryOrder: orderedCategoryNames,
+  });
   const menuSalesDailySummary = summarizeMenuSalesByWibDay(menuOrderInputs);
 
   const soldItemsSummary: ShiftSoldProductSummary[] = menuSalesSummary.items.map(
     (item) => ({
       productName: item.productName,
+      categoryName: item.categoryName ?? null,
       totalQty: item.totalQty,
       totalAmount: item.totalBillAmount,
       avgUnitPrice: item.avgUnitPrice,
@@ -598,6 +636,8 @@ export async function computeShiftTransactionMetrics(params: {
     soldItemsSummary,
     menuSalesSummary,
     menuSalesDailySummary,
+    menuCategories: orderedCategoryNames,
+    menuOrderInputs,
     cancelledOrders,
   };
 }

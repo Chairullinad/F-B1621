@@ -71,10 +71,10 @@ export function ClosingShiftVoidsView({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { key: "month" as const, label: "Bulan Ini (Tgl 1–Hari Ini)" },
               { key: "today" as const, label: "Hari Ini (WIB)" },
               { key: "7d" as const, label: "7 Hari Terakhir" },
               { key: "30d" as const, label: "30 Hari Terakhir" },
+              { key: "month" as const, label: "Bulan Ini (Tgl 1–Hari Ini)" },
               { key: "all" as const, label: "Semua Periode" },
             ] as const
           ).map((item) => {
@@ -100,7 +100,7 @@ export function ClosingShiftVoidsView({
           endDate={initialData.activeEndDate ?? ""}
           hasActiveCustomRange={initialData.isCustomRange}
           onApply={pushCustomRange}
-          onReset={() => pushPeriodFilter("month")}
+          onReset={() => pushPeriodFilter("today")}
         />
       </div>
 

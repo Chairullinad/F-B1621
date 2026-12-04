@@ -765,6 +765,7 @@ export function ClosingShiftWorkspace({
     }
     const items = salesMetrics.soldItemsSummary.map((s) => ({
       productName: s.productName,
+      categoryName: s.categoryName ?? undefined,
       totalQty: s.totalQty,
       avgUnitPrice:
         s.avgUnitPrice ??
@@ -776,6 +777,7 @@ export function ClosingShiftWorkspace({
     const totalPayment = items.reduce((sum, i) => sum + i.totalBillAmount, 0);
     return {
       items,
+      categories: salesMetrics.menuCategories,
       totalQty,
       totalPayment,
       paidBillsCount: salesMetrics.paidOrders.length,
@@ -2468,25 +2470,13 @@ export function ClosingShiftWorkspace({
                 type="button"
                 size="sm"
                 variant={
-                  toWibYmd(salesMetrics.shiftStartIso) ===
-                    getDefaultMonthToDateRangeWIB().startDate &&
-                  toWibYmd(salesMetrics.shiftEndIso) ===
-                    getDefaultMonthToDateRangeWIB().endDate
+                  toWibYmd(salesMetrics.shiftStartIso) === toWibYmd() &&
+                  toWibYmd(salesMetrics.shiftEndIso) === toWibYmd() &&
+                  !toLocalDatetimeInputWIB(salesMetrics.shiftStartIso).endsWith("07:00") &&
+                  !toLocalDatetimeInputWIB(salesMetrics.shiftStartIso).endsWith("15:00")
                     ? "default"
                     : "outline"
                 }
-                disabled={isLoadingMetrics}
-                onClick={() =>
-                  void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
-                }
-                className="min-h-10 text-xs"
-              >
-                Bulan Ini (Tgl 1–Hari Ini)
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
                 disabled={isLoadingMetrics}
                 onClick={() => void handleApplySalesShiftPreset("today")}
                 className="min-h-10 text-xs"
@@ -2496,7 +2486,12 @@ export function ClosingShiftWorkspace({
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant={
+                  toLocalDatetimeInputWIB(salesMetrics.shiftStartIso) ===
+                  `${toWibYmd()}T07:00`
+                    ? "default"
+                    : "outline"
+                }
                 disabled={isLoadingMetrics}
                 onClick={() => void handleApplySalesShiftPreset("morning")}
                 className="min-h-10 text-xs"
@@ -2506,7 +2501,12 @@ export function ClosingShiftWorkspace({
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant={
+                  toLocalDatetimeInputWIB(salesMetrics.shiftStartIso) ===
+                  `${toWibYmd()}T15:00`
+                    ? "default"
+                    : "outline"
+                }
                 disabled={isLoadingMetrics}
                 onClick={() => void handleApplySalesShiftPreset("evening")}
                 className="min-h-10 text-xs"
@@ -2516,7 +2516,13 @@ export function ClosingShiftWorkspace({
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant={
+                  toWibYmd(salesMetrics.shiftStartIso) ===
+                    toWibYmd(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) &&
+                  toWibYmd(salesMetrics.shiftEndIso) === toWibYmd()
+                    ? "default"
+                    : "outline"
+                }
                 disabled={isLoadingMetrics}
                 onClick={() =>
                   void handleApplySalesDateRange({
@@ -2530,6 +2536,26 @@ export function ClosingShiftWorkspace({
               >
                 7 Hari
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  toWibYmd(salesMetrics.shiftStartIso) ===
+                    getDefaultMonthToDateRangeWIB().startDate &&
+                  toWibYmd(salesMetrics.shiftEndIso) ===
+                    getDefaultMonthToDateRangeWIB().endDate &&
+                  getDefaultMonthToDateRangeWIB().startDate !== toWibYmd()
+                    ? "default"
+                    : "outline"
+                }
+                disabled={isLoadingMetrics}
+                onClick={() =>
+                  void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
+                }
+                className="min-h-10 text-xs"
+              >
+                Bulan Ini (Tgl 1–Hari Ini)
+              </Button>
             </div>
 
             <DateRangeFilter
@@ -2537,9 +2563,7 @@ export function ClosingShiftWorkspace({
               endDate={toWibYmd(salesMetrics.shiftEndIso)}
               disabled={isLoadingMetrics}
               onApply={(range) => void handleApplySalesDateRange(range)}
-              onReset={() =>
-                void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
-              }
+              onReset={() => void handleApplySalesShiftPreset("today")}
             />
           </div>
 
@@ -2548,6 +2572,8 @@ export function ClosingShiftWorkspace({
             periodLabel={`${toWibYmd(salesMetrics.shiftStartIso)} s/d ${toWibYmd(salesMetrics.shiftEndIso)}`}
             summary={fallbackMenuSalesSummary}
             dailySummary={salesMetrics.menuSalesDailySummary}
+            dailyOrders={salesMetrics.menuOrderInputs}
+            categoryOptions={salesMetrics.menuCategories}
             paperSize={btPaperSize}
           />
         </div>

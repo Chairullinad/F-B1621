@@ -183,6 +183,7 @@ export interface CashierOrderItemView {
   id: string;
   productId: string;
   productName: string;
+  categoryName?: string | null;
   unitPrice: number;
   qty: number;
   note: string | null;

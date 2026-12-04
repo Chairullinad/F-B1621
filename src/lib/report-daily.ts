@@ -1,7 +1,10 @@
 import { toWibDateString } from "./datetime.ts";
 import {
+  matchesMenuSalesFilter,
+  summarizeMenuSalesFromOrders,
   summarizeTransactionsSummary,
   type MenuSalesBreakdownOrderInput,
+  type MenuSalesFilterCriteria,
   type TransactionSummaryInput,
 } from "./transactions.ts";
 
@@ -177,10 +180,12 @@ export interface DailyMenuSalesSummary {
 
 /**
  * Mengelompokkan ringkasan Penjualan Menu berdasarkan Total Bill per hari WIB + Grand Total.
+ * Mendukung filter kategori/pencarian agar subtotal harian selaras dengan total terfilter.
  */
 export function summarizeMenuSalesByWibDay(
   orders: ReadonlyArray<MenuSalesDailyOrderInput>,
-  sortOrder: "desc" | "asc" = "desc"
+  sortOrder: "desc" | "asc" = "desc",
+  filter?: MenuSalesFilterCriteria
 ): DailyMenuSalesSummary {
   const paidOrders = orders.filter(
     (ord) =>
@@ -192,29 +197,65 @@ export function summarizeMenuSalesByWibDay(
     sortOrder
   );
 
+  const hasActiveFilter = Boolean(
+    (filter?.categoryName && filter.categoryName !== "all") ||
+      filter?.searchQuery?.trim()
+  );
+
   let grandTotalBillsCount = 0;
   let grandTotalQty = 0;
   let grandTotalPayment = 0;
   let grandTotalEntertainQty = 0;
 
-  const days: DailyMenuSalesSubtotalRow[] = grouped.map((g) => {
+  const days: DailyMenuSalesSubtotalRow[] = [];
+
+  for (const g of grouped) {
     let paidBillsCount = 0;
     let totalQty = 0;
     let totalPayment = 0;
     let entertainQty = 0;
 
-    for (const ord of g.items) {
-      const ordQty = ord.items.reduce(
-        (sum, i) => sum + (i.qty > 0 ? i.qty : 0),
-        0
-      );
-      if (ord.isEntertain) {
-        entertainQty += ordQty;
+    if (!hasActiveFilter) {
+      for (const ord of g.items) {
+        const ordQty = ord.items.reduce(
+          (sum, i) => sum + (i.qty > 0 ? i.qty : 0),
+          0
+        );
+        if (ord.isEntertain) {
+          entertainQty += ordQty;
+          continue;
+        }
+        paidBillsCount += 1;
+        totalQty += ordQty;
+        totalPayment += Math.max(0, Math.round(ord.total));
+      }
+    } else {
+      const dayBreakdown = summarizeMenuSalesFromOrders(g.items);
+      for (const item of dayBreakdown.items) {
+        if (matchesMenuSalesFilter(item, filter)) {
+          totalQty += item.totalQty;
+          totalPayment += item.totalBillAmount;
+        }
+      }
+      for (const ord of g.items) {
+        const matchedItems = ord.items.filter(
+          (i) => i.qty > 0 && matchesMenuSalesFilter(i, filter)
+        );
+        if (matchedItems.length === 0) continue;
+        if (ord.isEntertain) {
+          entertainQty += matchedItems.reduce((sum, i) => sum + i.qty, 0);
+        } else {
+          paidBillsCount += 1;
+        }
+      }
+      if (
+        paidBillsCount === 0 &&
+        totalQty === 0 &&
+        totalPayment === 0 &&
+        entertainQty === 0
+      ) {
         continue;
       }
-      paidBillsCount += 1;
-      totalQty += ordQty;
-      totalPayment += Math.max(0, Math.round(ord.total));
     }
 
     grandTotalBillsCount += paidBillsCount;
@@ -222,14 +263,14 @@ export function summarizeMenuSalesByWibDay(
     grandTotalPayment += totalPayment;
     grandTotalEntertainQty += entertainQty;
 
-    return {
+    days.push({
       dateYmd: g.dateYmd,
       paidBillsCount,
       totalQty,
       totalPayment,
       entertainQty,
-    };
-  });
+    });
+  }
 
   return {
     days,
