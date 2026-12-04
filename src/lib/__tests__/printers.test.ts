@@ -212,7 +212,17 @@ describe("src/lib/printers.ts", () => {
     });
     assert.deepEqual(
       openBillTargets.map((s) => s.id),
-      ["st-bar", "st-kitchen"]
+      ["st-kasir", "st-bar", "st-kitchen"]
+    );
+
+    const cashierPaidTargets = resolveTargetStationsForAutoPrint({
+      stations,
+      prefs: DEFAULT_CASHIER_PRINT_PREFERENCES,
+      trigger: "cashier_paid",
+    });
+    assert.deepEqual(
+      cashierPaidTargets.map((s) => s.id),
+      ["st-kasir"]
     );
 
     const paidTargets = resolveTargetStationsForAutoPrint({
@@ -272,12 +282,58 @@ describe("src/lib/printers.ts", () => {
 
     const jobs = buildStationPrintJobsForOrder({
       receipt: sampleReceipt,
-      stations: openBillTargets,
+      stations: openBillTargets.filter((s) => s.stationRole !== "cashier"),
       onlyLatestKitchenBatch: true,
     });
     assert.equal(jobs.length, 2);
     assert.ok(Buffer.from(jobs[0]!.bytes).toString("ascii").includes("BAR: BAR MINUMAN"));
     assert.ok(Buffer.from(jobs[1]!.bytes).toString("ascii").includes("DAPUR: DAPUR UTAMA"));
+
+    // 1. Tombol pembayaran di /kasir ("cashier_paid"): hanya 1 struk pelanggan di station Kasir
+    const cashierPaidJobs = buildStationPrintJobsForOrder({
+      receipt: { ...sampleReceipt, status: "paid", isOpenBill: false },
+      stations: cashierPaidTargets,
+      trigger: "cashier_paid",
+    });
+    assert.equal(cashierPaidJobs.length, 1);
+    const cashierPaidAscii = Buffer.from(cashierPaidJobs[0]!.bytes).toString("ascii");
+    assert.ok(cashierPaidAscii.includes("TOTAL"));
+    assert.ok(!cashierPaidAscii.includes("POTONG UNTUK"));
+    assert.ok(!cashierPaidAscii.includes("CHECKER"));
+
+    // 2. Tombol Open Bill ("open_bill"): checker di Kasir + Bar + Dapur
+    const openBillJobs = buildStationPrintJobsForOrder({
+      receipt: sampleReceipt,
+      stations: openBillTargets,
+      onlyLatestKitchenBatch: true,
+      trigger: "open_bill",
+    });
+    assert.equal(openBillJobs.length, 3);
+    const openBillKasirAscii = Buffer.from(openBillJobs[0]!.bytes).toString("ascii");
+    const openBillBarAscii = Buffer.from(openBillJobs[1]!.bytes).toString("ascii");
+    const openBillKitchenAscii = Buffer.from(openBillJobs[2]!.bytes).toString("ascii");
+    assert.ok(openBillKasirAscii.includes("CHECKER: KASIR DEPAN"));
+    assert.ok(!openBillKasirAscii.includes("Subtotal"));
+    assert.ok(openBillBarAscii.includes("BAR: BAR MINUMAN"));
+    assert.ok(openBillKitchenAscii.includes("CHECKER: DAPUR UTAMA"));
+    assert.ok(!openBillKitchenAscii.includes("Subtotal"));
+
+    // 3. Tombol Terima Pembayaran di /order-manual ("paid"):
+    //    Kasir mencetak Struk Kasir + Checker, Dapur hanya mencetak Checker
+    const manualPaidJobs = buildStationPrintJobsForOrder({
+      receipt: { ...sampleReceipt, status: "paid", isOpenBill: false },
+      stations: paidTargets,
+      onlyLatestKitchenBatch: false,
+      trigger: "paid",
+    });
+    assert.equal(manualPaidJobs.length, 3);
+    const manualKasirAscii = Buffer.from(manualPaidJobs[0]!.bytes).toString("ascii");
+    const manualDapurAscii = Buffer.from(manualPaidJobs[2]!.bytes).toString("ascii");
+    assert.ok(manualKasirAscii.includes("TOTAL"));
+    assert.ok(manualKasirAscii.includes("POTONG UNTUK CHECKER"));
+    assert.ok(manualKasirAscii.includes("CHECKER: KASIR DEPAN"));
+    assert.ok(manualDapurAscii.includes("CHECKER: DAPUR UTAMA"));
+    assert.ok(!manualDapurAscii.includes("Subtotal"));
   });
 
   it("mencocokkan 2 printer Bluetooth dengan nama model yang sama ke slot berbeda dan menyaring station per mode slip", () => {

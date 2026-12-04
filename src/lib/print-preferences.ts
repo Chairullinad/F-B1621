@@ -7,6 +7,7 @@ import type { PrinterStationView } from "./printers.ts";
 import type { OrderReceiptDetail } from "../server/cashier.ts";
 
 export type AutoPrintScope = "front_and_kitchen" | "stations_only" | "custom";
+export type AutoPrintTrigger = "paid" | "cashier_paid" | "open_bill";
 
 export interface CashierPrintPreferences {
   autoPrintOnPaid: boolean;
@@ -112,18 +113,26 @@ export function resolveEffectiveStationRole(
 }
 
 /**
- * Menyaring daftar station printer aktif sesuai mode tujuan auto-cetak:
- * - Untuk Open Bill: hanya station produksi/checker/bar/kitchen (tidak cetak struk kasir harga).
- * - Untuk Pembayaran Lunas / Entertain: sesuai pilihan scope perangkat kasir.
+ * Menyaring daftar station printer aktif sesuai tombol & preferensi tujuan auto-cetak:
+ * - `"cashier_paid"` (`/kasir` pembayaran): hanya 1 station Kasir (cetak 1 struk pelanggan).
+ * - `"open_bill"` (tombol Open Bill): mencetak checker ke Dapur/Bar/Checker & Kasir.
+ * - `"paid"` (`/order-manual` Terima Pembayaran): Kasir (struk kasir + checker) & Dapur (checker).
  */
 export function resolveTargetStationsForAutoPrint(params: {
   stations: ReadonlyArray<PrinterStationView>;
   prefs: CashierPrintPreferences;
-  trigger: "paid" | "open_bill";
+  trigger: AutoPrintTrigger;
 }): PrinterStationView[] {
   const active = params.stations.filter(
     (s) => s.deletedAt === null && s.isActive
   );
+
+  if (params.trigger === "cashier_paid") {
+    const cashierStations = active.filter(
+      (s) => resolveEffectiveStationRole(s) === "cashier"
+    );
+    return cashierStations.slice(0, 1);
+  }
 
   if (params.trigger === "open_bill") {
     if (
@@ -131,16 +140,14 @@ export function resolveTargetStationsForAutoPrint(params: {
       params.prefs.customStationIds.length > 0
     ) {
       const selected = new Set(params.prefs.customStationIds);
-      const matched = active.filter(
-        (s) => selected.has(s.id) && s.stationRole !== "cashier"
-      );
+      const matched = active.filter((s) => selected.has(s.id));
       if (matched.length > 0) return matched;
     }
-    return active.filter((s) => s.stationRole !== "cashier");
+    return active;
   }
 
   if (params.prefs.autoPrintScope === "stations_only") {
-    return active.filter((s) => s.stationRole !== "cashier");
+    return active.filter((s) => resolveEffectiveStationRole(s) !== "cashier");
   }
 
   if (
@@ -154,6 +161,64 @@ export function resolveTargetStationsForAutoPrint(params: {
   return active;
 }
 
+function resolveStationSlipSpecForTrigger(
+  effectiveRole: PrinterStationView["stationRole"],
+  trigger?: AutoPrintTrigger
+): {
+  mode: ReceiptPrintMode;
+  ticketRole: PrinterStationView["stationRole"];
+  onlyLatestBatchAllowed: boolean;
+} {
+  if (trigger === "cashier_paid") {
+    if (effectiveRole === "cashier") {
+      return {
+        mode: "customer",
+        ticketRole: "cashier",
+        onlyLatestBatchAllowed: false,
+      };
+    }
+  } else if (trigger === "open_bill") {
+    if (effectiveRole === "bar") {
+      return { mode: "bar", ticketRole: "bar", onlyLatestBatchAllowed: true };
+    }
+    return {
+      mode: "checker",
+      ticketRole: "checker",
+      onlyLatestBatchAllowed: true,
+    };
+  } else if (trigger === "paid") {
+    if (effectiveRole === "cashier") {
+      return {
+        mode: "both",
+        ticketRole: "checker",
+        onlyLatestBatchAllowed: false,
+      };
+    }
+    if (effectiveRole === "bar") {
+      return { mode: "bar", ticketRole: "bar", onlyLatestBatchAllowed: true };
+    }
+    return {
+      mode: "checker",
+      ticketRole: "checker",
+      onlyLatestBatchAllowed: true,
+    };
+  }
+
+  const fallbackMode: ReceiptPrintMode =
+    effectiveRole === "cashier"
+      ? "customer"
+      : effectiveRole === "bar"
+        ? "bar"
+        : effectiveRole === "checker"
+          ? "checker"
+          : "kitchen";
+  return {
+    mode: fallbackMode,
+    ticketRole: effectiveRole,
+    onlyLatestBatchAllowed: effectiveRole !== "cashier",
+  };
+}
+
 /**
  * Membentuk daftar job ESC/POS per station yang siap dikirim ke antrean printer Bluetooth.
  */
@@ -161,6 +226,7 @@ export function buildStationPrintJobsForOrder(params: {
   receipt: OrderReceiptDetail;
   stations: ReadonlyArray<PrinterStationView>;
   onlyLatestKitchenBatch?: boolean;
+  trigger?: AutoPrintTrigger;
 }): Array<{
   stationId: string;
   stationName: string;
@@ -170,14 +236,7 @@ export function buildStationPrintJobsForOrder(params: {
 }> {
   return params.stations.map((station) => {
     const effectiveRole = resolveEffectiveStationRole(station);
-    const mode: ReceiptPrintMode =
-      effectiveRole === "cashier"
-        ? "customer"
-        : effectiveRole === "bar"
-          ? "bar"
-          : effectiveRole === "checker"
-            ? "checker"
-            : "kitchen";
+    const spec = resolveStationSlipSpecForTrigger(effectiveRole, params.trigger);
 
     return {
       stationId: station.id,
@@ -186,14 +245,12 @@ export function buildStationPrintJobsForOrder(params: {
       btDeviceName: station.btDeviceName,
       bytes: buildOrderReceiptEscPosBytes(params.receipt, {
         paperSize: station.paperSize,
-        mode,
+        mode: spec.mode,
         stationName: station.stationName,
-        stationRole: effectiveRole,
+        stationRole: spec.ticketRole,
         printTemplate: station.printTemplate,
         onlyLatestKitchenBatch:
-          effectiveRole === "cashier"
-            ? false
-            : Boolean(params.onlyLatestKitchenBatch),
+          spec.onlyLatestBatchAllowed && Boolean(params.onlyLatestKitchenBatch),
       }),
     };
   });

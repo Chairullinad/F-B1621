@@ -228,17 +228,26 @@ export interface BuildEscPosReceiptOptions {
   onlyLatestKitchenBatch?: boolean;
 }
 
+function resolveEffectiveTicketRole(
+  options: BuildEscPosReceiptOptions
+): "bar" | "checker" | "kitchen" {
+  if (options.mode === "checker" || options.stationRole === "cashier") {
+    return "checker";
+  }
+  if (options.mode === "bar" || options.stationRole === "bar") {
+    return "bar";
+  }
+  if (options.stationRole === "checker") {
+    return "checker";
+  }
+  return "kitchen";
+}
+
 function resolveKitchenHeaderLabel(options: BuildEscPosReceiptOptions): string {
   const custom = options.stationName
     ? sanitizeEscPosText(options.stationName).toUpperCase()
     : "";
-  const effectiveRole: PrinterStationRole =
-    options.stationRole ??
-    (options.mode === "bar"
-      ? "bar"
-      : options.mode === "checker"
-        ? "checker"
-        : "kitchen");
+  const effectiveRole = resolveEffectiveTicketRole(options);
 
   if (effectiveRole === "checker") {
     return custom && custom !== "CHECKER"
@@ -256,13 +265,7 @@ function resolveKitchenHeaderLabel(options: BuildEscPosReceiptOptions): string {
 }
 
 function resolveKitchenFooterLabel(options: BuildEscPosReceiptOptions): string {
-  const effectiveRole: PrinterStationRole =
-    options.stationRole ??
-    (options.mode === "bar"
-      ? "bar"
-      : options.mode === "checker"
-        ? "checker"
-        : "kitchen");
+  const effectiveRole = resolveEffectiveTicketRole(options);
 
   if (effectiveRole === "checker") {
     return "VERIFIKASI ITEM MEJA SEBELUM ANTAR";
@@ -434,7 +437,14 @@ export function buildOrderReceiptTextLines(
 
   if (options.mode === "both") {
     lines.push("");
-    lines.push(...centerText("--- POTONG UNTUK KITCHEN ---", width));
+    lines.push(
+      ...centerText(
+        resolveEffectiveTicketRole(options) === "checker"
+          ? "--- POTONG UNTUK CHECKER ---"
+          : "--- POTONG UNTUK KITCHEN ---",
+        width
+      )
+    );
     lines.push("");
   }
 
@@ -661,10 +671,16 @@ export function buildOrderReceiptEscPosBytes(
   if (options.mode === "both") {
     builder
       .appendBytes(CMD_NEWLINE)
-      .appendWrappedLines("--- POTONG UNTUK KITCHEN ---", width, {
-        align: "center",
-        bold: true,
-      })
+      .appendWrappedLines(
+        resolveEffectiveTicketRole(options) === "checker"
+          ? "--- POTONG UNTUK CHECKER ---"
+          : "--- POTONG UNTUK KITCHEN ---",
+        width,
+        {
+          align: "center",
+          bold: true,
+        }
+      )
       .appendBytes(CMD_NEWLINE);
   }
 

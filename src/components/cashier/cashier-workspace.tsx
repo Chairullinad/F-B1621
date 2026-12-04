@@ -1288,7 +1288,7 @@ export function CashierWorkspace({
       if (res.ok && res.orderId) {
         const autoRes = await printController.dispatchAutoPrint({
           orderId: res.orderId,
-          trigger: "paid",
+          trigger: "cashier_paid",
         });
         if (autoRes.summaryText) {
           extraPrintNote = ` • ${autoRes.summaryText}`;
@@ -1320,7 +1320,7 @@ export function CashierWorkspace({
       if (res.ok && res.orderId) {
         const autoRes = await printController.dispatchAutoPrint({
           orderId: res.orderId,
-          trigger: "paid",
+          trigger: "cashier_paid",
         });
         if (autoRes.summaryText) {
           extraPrintNote = ` • ${autoRes.summaryText}`;
@@ -1503,19 +1503,9 @@ export function CashierWorkspace({
         expectedVersion: selectedOrder.version,
         reason: entertainReason,
       });
-      let extraPrintNote = "";
-      if (res.ok && res.orderId) {
-        const autoRes = await printController.dispatchAutoPrint({
-          orderId: res.orderId,
-          trigger: "paid",
-        });
-        if (autoRes.summaryText) {
-          extraPrintNote = ` • ${autoRes.summaryText}`;
-        }
-      }
       setFeedback({
         type: res.ok ? "success" : "error",
-        text: `${res.message}${extraPrintNote}`,
+        text: res.message,
       });
       if (res.ok) {
         setActionMode("payment");

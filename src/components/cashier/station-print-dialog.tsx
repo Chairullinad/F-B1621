@@ -53,6 +53,7 @@ import {
   resolveTargetStationsForAutoPrint,
   saveCashierPrintPreferences,
   type AutoPrintScope,
+  type AutoPrintTrigger,
   type CashierPrintPreferences,
 } from "@/lib/print-preferences";
 import {
@@ -263,7 +264,7 @@ export function useCashierPrintController(
   const dispatchAutoPrint = useCallback(
     async (params: {
       orderId: string;
-      trigger: "paid" | "open_bill";
+      trigger: AutoPrintTrigger;
       onlyLatestKitchenBatch?: boolean;
       receipt?: OrderReceiptDetail | null;
     }): Promise<AutoPrintDispatchResult> => {
@@ -316,6 +317,7 @@ export function useCashierPrintController(
             receipt,
             stations: targetStations,
             onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+            trigger: params.trigger,
           });
 
           const res = await printOrderToStations(jobs);
@@ -352,10 +354,15 @@ export function useCashierPrintController(
         const btState = getBluetoothPrinterState();
         if (btState.status === "connected" || btState.deviceId) {
           const mode: ReceiptPrintMode =
-            params.trigger === "open_bill" ? "kitchen" : "both";
+            params.trigger === "cashier_paid"
+              ? "customer"
+              : params.trigger === "open_bill"
+                ? "checker"
+                : "both";
           const bytes = buildOrderReceiptEscPosBytes(receipt, {
             paperSize: currentPrefs.defaultPaperSize,
             mode,
+            stationRole: mode === "checker" || mode === "both" ? "checker" : undefined,
             onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
           });
           const printed = await printEscPosOverBluetooth(bytes);
