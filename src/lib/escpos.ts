@@ -11,7 +11,12 @@ import type {
 import type { OrderReceiptDetail } from "../server/cashier.ts";
 
 export type ReceiptPaperSize = "58mm" | "80mm";
-export type ReceiptPrintMode = "both" | "customer" | "kitchen";
+export type ReceiptPrintMode =
+  | "both"
+  | "customer"
+  | "bar"
+  | "checker"
+  | "kitchen";
 
 export const ESC_POS_COLUMN_WIDTHS: Record<ReceiptPaperSize, number> = {
   "58mm": 32,
@@ -220,18 +225,66 @@ export interface BuildEscPosReceiptOptions {
   stationName?: string;
   stationRole?: PrinterStationRole;
   printTemplate?: PrinterPrintTemplate;
+  onlyLatestKitchenBatch?: boolean;
 }
 
 function resolveKitchenHeaderLabel(options: BuildEscPosReceiptOptions): string {
   const custom = options.stationName
     ? sanitizeEscPosText(options.stationName).toUpperCase()
     : "";
-  if (options.stationRole === "checker") {
-    return custom ? `*** CHECKER: ${custom} ***` : "*** TIKET CHECKER MEJA ***";
+  const effectiveRole: PrinterStationRole =
+    options.stationRole ??
+    (options.mode === "bar"
+      ? "bar"
+      : options.mode === "checker"
+        ? "checker"
+        : "kitchen");
+
+  if (effectiveRole === "checker") {
+    return custom && custom !== "CHECKER"
+      ? `*** CHECKER: ${custom} ***`
+      : "*** TIKET CHECKER MEJA ***";
+  }
+  if (effectiveRole === "bar") {
+    return custom && custom !== "BAR"
+      ? `*** BAR: ${custom} ***`
+      : "*** DAFTAR MENU BAR ***";
   }
   return custom && custom !== "DAPUR"
     ? `*** DAPUR: ${custom} ***`
     : "*** TIKET ANTREAN KITCHEN ***";
+}
+
+function resolveKitchenFooterLabel(options: BuildEscPosReceiptOptions): string {
+  const effectiveRole: PrinterStationRole =
+    options.stationRole ??
+    (options.mode === "bar"
+      ? "bar"
+      : options.mode === "checker"
+        ? "checker"
+        : "kitchen");
+
+  if (effectiveRole === "checker") {
+    return "VERIFIKASI ITEM MEJA SEBELUM ANTAR";
+  }
+  if (effectiveRole === "bar") {
+    return "SIAPKAN MINUMAN SESUAI ANTREAN BAR";
+  }
+  return "CEK KESESUAIAN PESANAN SEBELUM DIANTAR";
+}
+
+function resolveTicketItemsForReceipt(
+  receipt: OrderReceiptDetail,
+  onlyLatestBatch: boolean
+): OrderReceiptDetail["items"] {
+  const currentBatch = receipt.currentKitchenBatch ?? 1;
+  if (!onlyLatestBatch || currentBatch <= 1) {
+    return receipt.items;
+  }
+  const latest = receipt.items.filter(
+    (item) => (item.kitchenBatch ?? 1) >= currentBatch
+  );
+  return latest.length > 0 ? latest : receipt.items;
 }
 
 /**
@@ -327,6 +380,10 @@ export function buildOrderReceiptTextLines(
         );
       }
       lines.push(...centerText("Non-Kas (Tidak Ditagih ke Kasir)", width));
+    } else if (receipt.isOpenBill && receipt.status === "pending") {
+      lines.push(formatDivider("-", width));
+      lines.push(...centerText("*** OPEN BILL (BELUM DIBAYAR) ***", width));
+      lines.push(...centerText("Tagihan Sementara Meja", width));
     } else {
       lines.push(
         ...formatEscPosColumns(
@@ -381,11 +438,34 @@ export function buildOrderReceiptTextLines(
     lines.push("");
   }
 
-  if (options.mode === "both" || options.mode === "kitchen") {
-    const totalQty = receipt.items.reduce((acc, item) => acc + item.qty, 0);
+  if (
+    options.mode === "both" ||
+    options.mode === "kitchen" ||
+    options.mode === "bar" ||
+    options.mode === "checker"
+  ) {
+    const ticketItems = resolveTicketItemsForReceipt(
+      receipt,
+      Boolean(options.onlyLatestKitchenBatch)
+    );
+    const totalQty = ticketItems.reduce((acc, item) => acc + item.qty, 0);
     lines.push(...centerText(resolveKitchenHeaderLabel(options), width));
     if (!isCompact) {
       lines.push(...centerText(receipt.outletName.toUpperCase(), width));
+    }
+    if (receipt.isOpenBill) {
+      const batchNo = receipt.currentKitchenBatch ?? 1;
+      lines.push(
+        ...centerText(
+          batchNo > 1
+            ? `OPEN BILL • TAMBAHAN BATCH #${batchNo}`
+            : "OPEN BILL • BAYAR NANTI",
+          width
+        )
+      );
+    }
+    if (receipt.isEntertain) {
+      lines.push(...centerText("ENTERTAIN (MENU GRATIS)", width));
     }
     lines.push(
       ...centerText(
@@ -404,7 +484,7 @@ export function buildOrderReceiptTextLines(
     );
     lines.push(formatDivider("=", width));
 
-    for (const item of receipt.items) {
+    for (const item of ticketItems) {
       lines.push(...wrapEscPosText(`[ ] ${item.qty}x ${item.productName}`, width));
       if (item.note) {
         lines.push(...wrapEscPosText(`  CATATAN: ${item.note}`, width));
@@ -413,14 +493,7 @@ export function buildOrderReceiptTextLines(
 
     if (!isCompact) {
       lines.push(formatDivider("=", width));
-      lines.push(
-        ...centerText(
-          options.stationRole === "checker"
-            ? "VERIFIKASI ITEM MEJA SEBELUM ANTAR"
-            : "CEK KESESUAIAN PESANAN SEBELUM DIANTAR",
-          width
-        )
-      );
+      lines.push(...centerText(resolveKitchenFooterLabel(options), width));
     }
   }
 
@@ -515,14 +588,39 @@ export function buildOrderReceiptEscPosBytes(
     builder.appendColumns("TOTAL", formatRupiah(receipt.total), width, {
       bold: true,
     });
-    builder.appendColumns(
-      `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
-      formatRupiah(receipt.amountReceived),
-      width
-    );
-    builder.appendColumns("Kembali", formatRupiah(receipt.changeAmount), width, {
-      bold: true,
-    });
+    if (receipt.isEntertain) {
+      builder.appendDivider("-", width);
+      builder.appendWrappedLines("*** ENTERTAIN (MENU GRATIS) ***", width, {
+        align: "center",
+        bold: true,
+      });
+      if (receipt.entertainReason) {
+        builder.appendWrappedLines(`Catatan: ${receipt.entertainReason}`, width, {
+          align: "center",
+        });
+      }
+      builder.appendWrappedLines("Non-Kas (Tidak Ditagih ke Kasir)", width, {
+        align: "center",
+      });
+    } else if (receipt.isOpenBill && receipt.status === "pending") {
+      builder.appendDivider("-", width);
+      builder.appendWrappedLines("*** OPEN BILL (BELUM DIBAYAR) ***", width, {
+        align: "center",
+        bold: true,
+      });
+      builder.appendWrappedLines("Tagihan Sementara Meja", width, {
+        align: "center",
+      });
+    } else {
+      builder.appendColumns(
+        `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
+        formatRupiah(receipt.amountReceived),
+        width
+      );
+      builder.appendColumns("Kembali", formatRupiah(receipt.changeAmount), width, {
+        bold: true,
+      });
+    }
 
     if (receipt.refund) {
       builder.appendDivider("-", width);
@@ -570,14 +668,39 @@ export function buildOrderReceiptEscPosBytes(
       .appendBytes(CMD_NEWLINE);
   }
 
-  if (options.mode === "both" || options.mode === "kitchen") {
-    const totalQty = receipt.items.reduce((acc, item) => acc + item.qty, 0);
+  if (
+    options.mode === "both" ||
+    options.mode === "kitchen" ||
+    options.mode === "bar" ||
+    options.mode === "checker"
+  ) {
+    const ticketItems = resolveTicketItemsForReceipt(
+      receipt,
+      Boolean(options.onlyLatestKitchenBatch)
+    );
+    const totalQty = ticketItems.reduce((acc, item) => acc + item.qty, 0);
     builder.appendWrappedLines(resolveKitchenHeaderLabel(options), width, {
       align: "center",
       bold: true,
     });
     if (!isCompact) {
       builder.appendWrappedLines(receipt.outletName.toUpperCase(), width, {
+        align: "center",
+        bold: true,
+      });
+    }
+    if (receipt.isOpenBill) {
+      const batchNo = receipt.currentKitchenBatch ?? 1;
+      builder.appendWrappedLines(
+        batchNo > 1
+          ? `OPEN BILL • TAMBAHAN BATCH #${batchNo}`
+          : "OPEN BILL • BAYAR NANTI",
+        width,
+        { align: "center", bold: true }
+      );
+    }
+    if (receipt.isEntertain) {
+      builder.appendWrappedLines("ENTERTAIN (MENU GRATIS)", width, {
         align: "center",
         bold: true,
       });
@@ -608,7 +731,7 @@ export function buildOrderReceiptEscPosBytes(
     });
     builder.appendDivider("=", width);
 
-    for (const item of receipt.items) {
+    for (const item of ticketItems) {
       builder
         .appendBytes(CMD_ALIGN_LEFT)
         .appendBytes(CMD_BOLD_ON)
@@ -633,13 +756,10 @@ export function buildOrderReceiptEscPosBytes(
 
     if (!isCompact) {
       builder.appendDivider("=", width);
-      builder.appendWrappedLines(
-        options.stationRole === "checker"
-          ? "VERIFIKASI ITEM MEJA SEBELUM ANTAR"
-          : "CEK KESESUAIAN PESANAN SEBELUM DIANTAR",
-        width,
-        { align: "center", bold: true }
-      );
+      builder.appendWrappedLines(resolveKitchenFooterLabel(options), width, {
+        align: "center",
+        bold: true,
+      });
     }
   }
 

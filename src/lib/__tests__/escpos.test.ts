@@ -243,4 +243,56 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(text.includes("Tamu VIP Owner"));
     assert.ok(text.includes("Rp 69.300"));
   });
+
+  it("mendukung slip station Bar/Checker dan filter batch tambahan untuk Open Bill", () => {
+    const openBillReceipt: OrderReceiptDetail = {
+      ...SAMPLE_RECEIPT,
+      status: "pending",
+      isOpenBill: true,
+      currentKitchenBatch: 2,
+      items: [
+        {
+          id: "item-old",
+          productId: "prod-1",
+          productName: "Matcha Signature",
+          unitPrice: 25000,
+          qty: 1,
+          note: "Ice",
+          lineTotal: 25000,
+          kitchenBatch: 1,
+        },
+        {
+          id: "item-new",
+          productId: "prod-2",
+          productName: "Latte Klasik",
+          unitPrice: 22000,
+          qty: 2,
+          note: "Hot",
+          lineTotal: 44000,
+          kitchenBatch: 2,
+        },
+      ],
+    };
+
+    const barBatchLines = buildOrderReceiptTextLines(openBillReceipt, {
+      paperSize: "58mm",
+      mode: "bar",
+      stationName: "Bar Depan",
+      stationRole: "bar",
+      onlyLatestKitchenBatch: true,
+    });
+    const barText = barBatchLines.join("\n");
+    assert.ok(barText.includes("BAR: BAR DEPAN"));
+    assert.ok(barText.includes("TAMBAHAN BATCH #2"));
+    assert.ok(barText.includes("2x Latte Klasik"));
+    assert.ok(!barText.includes("Matcha Signature"));
+
+    const customerBillText = buildOrderReceiptTextLines(openBillReceipt, {
+      paperSize: "58mm",
+      mode: "customer",
+    }).join("\n");
+    assert.ok(customerBillText.includes("OPEN BILL (BELUM DIBAYAR)"));
+    assert.ok(customerBillText.includes("Matcha Signature"));
+    assert.ok(customerBillText.includes("Latte Klasik"));
+  });
 });

@@ -10,6 +10,7 @@ import {
   BluetoothOff,
   ChefHat,
   ClipboardCheck,
+  Coffee,
   Edit3,
   Plus,
   Printer,
@@ -64,6 +65,7 @@ const DRAFT_STATION_SLOT = "__draft_printer_station__";
 
 function renderRoleIcon(role: PrinterStationRole) {
   if (role === "kitchen") return <ChefHat className="h-3.5 w-3.5" />;
+  if (role === "bar") return <Coffee className="h-3.5 w-3.5" />;
   if (role === "checker") return <ClipboardCheck className="h-3.5 w-3.5" />;
   return <Receipt className="h-3.5 w-3.5" />;
 }
@@ -526,8 +528,8 @@ export function PrinterSettingsManager({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Fungsi Cetakan<span className="text-rose-500">*</span>
                   </label>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    {(["cashier", "kitchen", "checker"] as const).map((role) => {
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {(["cashier", "bar", "checker", "kitchen"] as const).map((role) => {
                       const active = stationRole === role;
                       return (
                         <button
@@ -549,9 +551,11 @@ export function PrinterSettingsManager({
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {stationRole === "cashier"
                       ? "Mencetak Struk Harga & Pembayaran untuk diberikan ke pelanggan."
-                      : stationRole === "kitchen"
-                        ? "Mencetak Tiket Antrean Masak (tanpa harga) untuk tim dapur."
-                        : "Mencetak Salinan Verifikasi Item Meja untuk tim checker/antar."}
+                      : stationRole === "bar"
+                        ? "Mencetak Daftar Menu Bar (tanpa harga) untuk peracikan minuman di depan."
+                        : stationRole === "kitchen"
+                          ? "Mencetak Tiket Antrean Masak (tanpa harga) untuk tim dapur."
+                          : "Mencetak Salinan Verifikasi Item Meja untuk tim checker/antar."}
                   </p>
                 </div>
 

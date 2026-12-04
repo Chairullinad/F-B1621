@@ -21,6 +21,11 @@ import {
   UtensilsCrossed,
   X,
 } from "lucide-react";
+import {
+  CashierPrinterToolbar,
+  StationPrintDialog,
+  useCashierPrintController,
+} from "@/components/cashier/station-print-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -120,6 +125,14 @@ export function ManualOrderPos({
     orderId?: string;
     orderNo?: string;
     isOpenBill?: boolean;
+  } | null>(null);
+  const printController = useCashierPrintController(
+    initialData.printerStations
+  );
+  const [printDialogTarget, setPrintDialogTarget] = useState<{
+    orderId: string;
+    orderNo: string;
+    isOpenBill: boolean;
   } | null>(null);
 
   const filteredProducts = useMemo(() => {
@@ -447,16 +460,28 @@ export function ManualOrderPos({
         return;
       }
 
+      let autoPrintSummary = "";
+      if (res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "paid",
+        });
+        if (autoRes.summaryText) {
+          autoPrintSummary = ` • ${autoRes.summaryText}`;
+        }
+      }
+
+      const fullMessage = `${res.message}${autoPrintSummary}`;
       setCompletedOrder({
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
-        message: res.message,
+        message: fullMessage,
         isOpenBill: false,
       });
       setPaymentResultModal({
         status: "success",
         title: "Pembayaran Berhasil",
-        message: res.message,
+        message: fullMessage,
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
         isOpenBill: false,
@@ -510,16 +535,29 @@ export function ManualOrderPos({
         return;
       }
 
+      let autoPrintSummary = "";
+      if (res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "open_bill",
+          onlyLatestKitchenBatch: true,
+        });
+        if (autoRes.summaryText) {
+          autoPrintSummary = ` • ${autoRes.summaryText}`;
+        }
+      }
+
+      const fullMessage = `${res.message}${autoPrintSummary}`;
       setCompletedOrder({
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
-        message: res.message,
+        message: fullMessage,
         isOpenBill: true,
       });
       setPaymentResultModal({
         status: "success",
         title: "Open Bill Berhasil Dibuat",
-        message: res.message,
+        message: fullMessage,
         orderId: res.orderId ?? "",
         orderNo: res.orderNo ?? "",
         isOpenBill: true,
@@ -564,7 +602,26 @@ export function ManualOrderPos({
         return;
       }
 
+      const autoRes = await printController.dispatchAutoPrint({
+        orderId: activeOpenBill.orderId,
+        trigger: "open_bill",
+        onlyLatestKitchenBatch: true,
+      });
+
       setCart([]);
+      if (autoRes.attempted && !autoRes.ok) {
+        setPaymentResultModal({
+          status: "success",
+          title: "Tambahan Open Bill Terkirim ke Dapur",
+          message: `${res.message} • ${autoRes.summaryText}`,
+          orderId: activeOpenBill.orderId,
+          orderNo: activeOpenBill.orderNo,
+          isOpenBill: true,
+        });
+        router.refresh();
+        return;
+      }
+
       router.push(`/kasir?orderId=${encodeURIComponent(activeOpenBill.orderId)}`);
       router.refresh();
     } catch (err) {
@@ -600,28 +657,37 @@ export function ManualOrderPos({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {completedOrder.isOpenBill && completedOrder.orderId ? (
+            {completedOrder.orderId && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    setPrintDialogTarget({
+                      orderId: completedOrder.orderId,
+                      orderNo: completedOrder.orderNo,
+                      isOpenBill: Boolean(completedOrder.isOpenBill),
+                    })
+                  }
+                >
+                  <Printer className="mr-1.5 h-4 w-4" />
+                  {completedOrder.isOpenBill
+                    ? "Cetak Tiket Station / Open Bill"
+                    : `Cetak Struk / Station (#${completedOrder.orderNo})`}
+                </Button>
+                <Link href={`/struk/${completedOrder.orderId}`}>
+                  <Button type="button" size="sm" variant="outline">
+                    Lihat Struk
+                  </Button>
+                </Link>
+              </>
+            )}
+            {completedOrder.isOpenBill && completedOrder.orderId && (
               <Link href={`/kasir?orderId=${encodeURIComponent(completedOrder.orderId)}`}>
-                <Button type="button" size="sm">
+                <Button type="button" size="sm" variant="secondary">
                   Lihat Open Bill di Kasir (#{completedOrder.orderNo})
                 </Button>
               </Link>
-            ) : (
-              completedOrder.orderId && (
-                <>
-                  <Link href={`/struk/${completedOrder.orderId}?autoprint=1`}>
-                    <Button type="button" size="sm">
-                      <Printer className="mr-1.5 h-4 w-4" />
-                      Cetak Struk (#{completedOrder.orderNo})
-                    </Button>
-                  </Link>
-                  <Link href={`/struk/${completedOrder.orderId}`}>
-                    <Button type="button" size="sm" variant="outline">
-                      Lihat Struk
-                    </Button>
-                  </Link>
-                </>
-              )
             )}
             <Button
               type="button"
@@ -634,6 +700,16 @@ export function ManualOrderPos({
           </div>
         </div>
       )}
+
+      <CashierPrinterToolbar
+        printerStations={initialData.printerStations}
+        prefs={printController.prefs}
+        updatePrefs={printController.updatePrefs}
+        stationBtStates={printController.stationBtStates}
+        defaultBtState={printController.defaultBtState}
+        isAutoPrinting={printController.isAutoPrinting}
+        onReconnectAll={printController.reconnectAll}
+      />
 
       {isAppendMode && activeOpenBill && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 p-4 text-emerald-950 dark:text-emerald-100 shadow-sm">
@@ -1640,33 +1716,58 @@ export function ManualOrderPos({
 
             <div className="mt-5 flex flex-col gap-2">
               {paymentResultModal.status === "success" ? (
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setPaymentResultModal(null)}
-                    className="min-h-11 flex-1 font-semibold"
-                  >
-                    Kembali
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      const targetUrl =
-                        paymentResultModal.isOpenBill &&
-                        paymentResultModal.orderId
-                          ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
-                          : "/kasir?tab=kitchen";
-                      setPaymentResultModal(null);
-                      router.push(targetUrl);
-                    }}
-                    className="min-h-11 flex-1 bg-emerald-700 font-bold text-white hover:bg-emerald-800"
-                  >
-                    {paymentResultModal.isOpenBill
-                      ? "Lihat di Antrean Kasir"
-                      : "Lanjut"}
-                  </Button>
-                </div>
+                <>
+                  {paymentResultModal.orderId && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        const ordId = paymentResultModal.orderId!;
+                        const ordNo = paymentResultModal.orderNo ?? "Order";
+                        const openBill = Boolean(paymentResultModal.isOpenBill);
+                        setPaymentResultModal(null);
+                        setPrintDialogTarget({
+                          orderId: ordId,
+                          orderNo: ordNo,
+                          isOpenBill: openBill,
+                        });
+                      }}
+                      className="min-h-11 w-full font-semibold"
+                    >
+                      <Printer className="mr-1.5 h-4 w-4" />
+                      {paymentResultModal.isOpenBill
+                        ? "Cetak Tiket Station / Open Bill"
+                        : "Cetak Struk / Pilih Station"}
+                    </Button>
+                  )}
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setPaymentResultModal(null)}
+                      className="min-h-11 flex-1 font-semibold"
+                    >
+                      Kembali
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        const targetUrl =
+                          paymentResultModal.isOpenBill &&
+                          paymentResultModal.orderId
+                            ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
+                            : "/kasir?tab=kitchen";
+                        setPaymentResultModal(null);
+                        router.push(targetUrl);
+                      }}
+                      className="min-h-11 flex-1 bg-emerald-700 font-bold text-white hover:bg-emerald-800"
+                    >
+                      {paymentResultModal.isOpenBill
+                        ? "Lihat di Antrean Kasir"
+                        : "Lanjut"}
+                    </Button>
+                  </div>
+                </>
               ) : (
                 <Button
                   type="button"
@@ -1693,6 +1794,16 @@ export function ManualOrderPos({
           addConfiguredItem(payload);
           setPickerProduct(null);
         }}
+      />
+
+      <StationPrintDialog
+        open={Boolean(printDialogTarget)}
+        orderId={printDialogTarget?.orderId ?? null}
+        orderNo={printDialogTarget?.orderNo ?? ""}
+        isOpenBill={Boolean(printDialogTarget?.isOpenBill)}
+        printerStations={initialData.printerStations}
+        stationBtStates={printController.stationBtStates}
+        onClose={() => setPrintDialogTarget(null)}
       />
     </div>
   );

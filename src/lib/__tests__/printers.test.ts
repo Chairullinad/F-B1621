@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildStationPrintJobsForOrder,
+  DEFAULT_CASHIER_PRINT_PREFERENCES,
+  resolveEffectiveStationRole,
+  resolveTargetStationsForAutoPrint,
+} from "../print-preferences.ts";
+import {
   buildSamplePrinterPreviewLines,
   filterPrinterStations,
   inferStationRoleFromName,
   mapPrinterStationRow,
 } from "../printers.ts";
+import type { OrderReceiptDetail } from "../../server/cashier.ts";
 
 describe("src/lib/printers.ts", () => {
   it("memetakan baris printer_stations dari DB beserta fallback aman", () => {
@@ -47,7 +54,7 @@ describe("src/lib/printers.ts", () => {
   it("menebak fungsi station dari nama printer secara akurat", () => {
     assert.equal(inferStationRoleFromName("Dapur"), "kitchen");
     assert.equal(inferStationRoleFromName("Ramen Belakang"), "kitchen");
-    assert.equal(inferStationRoleFromName("Bar Minuman"), "kitchen");
+    assert.equal(inferStationRoleFromName("Bar Minuman"), "bar");
     assert.equal(inferStationRoleFromName("Checker Meja"), "checker");
     assert.equal(inferStationRoleFromName("Kasir Depan"), "cashier");
   });
@@ -149,5 +156,125 @@ describe("src/lib/printers.ts", () => {
     }).join("\n");
     assert.ok(cashierPreview.includes("TOTAL"));
     assert.ok(cashierPreview.includes("Rp 94.000"));
+  });
+
+  it("menyaring target station auto-cetak untuk Pembayaran Lunas vs Open Bill termasuk station Bar", () => {
+    const stations = [
+      mapPrinterStationRow(
+        {
+          id: "st-kasir",
+          outlet_id: "o1",
+          station_name: "Kasir Depan",
+          station_role: "cashier",
+          print_template: "standard",
+          paper_size: "58mm",
+          is_active: true,
+          deleted_at: null,
+        },
+        new Map([["o1", "Latte Space"]])
+      ),
+      mapPrinterStationRow(
+        {
+          id: "st-bar",
+          outlet_id: "o1",
+          station_name: "Bar Minuman",
+          station_role: "checker",
+          print_template: "standard",
+          paper_size: "58mm",
+          is_active: true,
+          deleted_at: null,
+        },
+        new Map([["o1", "Latte Space"]])
+      ),
+      mapPrinterStationRow(
+        {
+          id: "st-kitchen",
+          outlet_id: "o1",
+          station_name: "Dapur Utama",
+          station_role: "kitchen",
+          print_template: "compact",
+          paper_size: "58mm",
+          is_active: true,
+          deleted_at: null,
+        },
+        new Map([["o1", "Latte Space"]])
+      ),
+    ];
+
+    assert.equal(resolveEffectiveStationRole(stations[1]!), "bar");
+
+    const openBillTargets = resolveTargetStationsForAutoPrint({
+      stations,
+      prefs: DEFAULT_CASHIER_PRINT_PREFERENCES,
+      trigger: "open_bill",
+    });
+    assert.deepEqual(
+      openBillTargets.map((s) => s.id),
+      ["st-bar", "st-kitchen"]
+    );
+
+    const paidTargets = resolveTargetStationsForAutoPrint({
+      stations,
+      prefs: DEFAULT_CASHIER_PRINT_PREFERENCES,
+      trigger: "paid",
+    });
+    assert.deepEqual(
+      paidTargets.map((s) => s.id),
+      ["st-kasir", "st-bar", "st-kitchen"]
+    );
+
+    const sampleReceipt: OrderReceiptDetail = {
+      orderId: "ord-1",
+      orderNo: "20261204-0001",
+      outletName: "Latte Space",
+      outletAddress: null,
+      receiptFooter: null,
+      orderType: "dine_in",
+      tableName: "a.n. Andi",
+      status: "pending",
+      isOpenBill: true,
+      currentKitchenBatch: 1,
+      isEntertain: false,
+      entertainReason: null,
+      cashierName: "Kasir",
+      paymentMethod: "cash",
+      subtotal: 25000,
+      discount: 0,
+      discountReason: null,
+      serviceRate: null,
+      serviceAmount: 0,
+      taxRate: null,
+      taxAmount: 0,
+      priceIncludesTax: false,
+      total: 25000,
+      amountReceived: 25000,
+      changeAmount: 0,
+      createdAt: "2026-12-04T03:00:00Z",
+      paidAt: null,
+      cancelledAt: null,
+      cancelReason: null,
+      refund: null,
+      items: [
+        {
+          id: "it-1",
+          productId: "p-1",
+          productName: "Matcha Latte",
+          unitPrice: 25000,
+          qty: 1,
+          note: "Ice",
+          lineTotal: 25000,
+          kitchenBatch: 1,
+        },
+      ],
+    };
+
+    const jobs = buildStationPrintJobsForOrder({
+      receipt: sampleReceipt,
+      stations: openBillTargets,
+      onlyLatestKitchenBatch: true,
+    });
+    assert.equal(jobs.length, 2);
+    assert.ok(Buffer.from(jobs[0]!.bytes).toString("ascii").includes("BAR: BAR MINUMAN"));
+    assert.ok(Buffer.from(jobs[1]!.bytes).toString("ascii").includes("DAPUR: DAPUR UTAMA"));
   });
 });

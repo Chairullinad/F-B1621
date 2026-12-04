@@ -30,6 +30,11 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import {
+  CashierPrinterToolbar,
+  StationPrintDialog,
+  useCashierPrintController,
+} from "@/components/cashier/station-print-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -387,6 +392,16 @@ export function CashierWorkspace({
     useState<RefundReasonCategory>("outlet_fault");
   const [cancelReason, setCancelReason] = useState<string>("");
   const [showQrisPopup, setShowQrisPopup] = useState<boolean>(false);
+
+  // State dialog pilihan cetak struk & station (Kasir, Bar, Checker, Dapur)
+  const printController = useCashierPrintController(
+    initialData.printerStations
+  );
+  const [printDialogTarget, setPrintDialogTarget] = useState<{
+    orderId: string;
+    orderNo: string;
+    isOpenBill: boolean;
+  } | null>(null);
 
   // Antrean Pop-up Order Baru Masuk & Alarm Aktif (tidak berhenti sebelum klik Terima Pesanan)
   const [incomingAlertQueue, setIncomingAlertQueue] = useState<
@@ -1096,9 +1111,19 @@ export function CashierWorkspace({
         method: "qris",
         amountReceived: selectedOrder.total,
       });
+      let extraPrintNote = "";
+      if (res.ok && res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "paid",
+        });
+        if (autoRes.summaryText) {
+          extraPrintNote = ` • ${autoRes.summaryText}`;
+        }
+      }
       setFeedback({
         type: res.ok ? "success" : "error",
-        text: res.message,
+        text: `${res.message}${extraPrintNote}`,
         paidOrderId: res.orderId,
       });
       router.refresh();
@@ -1119,9 +1144,19 @@ export function CashierWorkspace({
         method: "cash",
         amountReceived: parsedCashReceived,
       });
+      let extraPrintNote = "";
+      if (res.ok && res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "paid",
+        });
+        if (autoRes.summaryText) {
+          extraPrintNote = ` • ${autoRes.summaryText}`;
+        }
+      }
       setFeedback({
         type: res.ok ? "success" : "error",
-        text: res.message,
+        text: `${res.message}${extraPrintNote}`,
         paidOrderId: res.orderId,
       });
       router.refresh();
@@ -1240,9 +1275,19 @@ export function CashierWorkspace({
         expectedVersion: selectedOrder.version,
         reason: entertainReason,
       });
+      let extraPrintNote = "";
+      if (res.ok && res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "paid",
+        });
+        if (autoRes.summaryText) {
+          extraPrintNote = ` • ${autoRes.summaryText}`;
+        }
+      }
       setFeedback({
         type: res.ok ? "success" : "error",
-        text: res.message,
+        text: `${res.message}${extraPrintNote}`,
         paidOrderId: res.orderId,
       });
       if (res.ok) {
@@ -1456,12 +1501,24 @@ export function CashierWorkspace({
           <div className="flex flex-wrap items-center gap-2">
             {feedback.paidOrderId && (
               <>
-                <Link href={`/struk/${feedback.paidOrderId}?autoprint=1`}>
-                  <Button type="button" size="sm" variant="default">
-                    <Printer className="mr-1.5 h-4 w-4" />
-                    Cetak Struk Sekarang
-                  </Button>
-                </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  onClick={() =>
+                    setPrintDialogTarget({
+                      orderId: feedback.paidOrderId!,
+                      orderNo:
+                        initialData.recentOrders.find(
+                          (o) => o.id === feedback.paidOrderId
+                        )?.orderNo ?? "Struk",
+                      isOpenBill: false,
+                    })
+                  }
+                >
+                  <Printer className="mr-1.5 h-4 w-4" />
+                  Cetak Struk / Station
+                </Button>
                 <Link href={`/struk/${feedback.paidOrderId}`}>
                   <Button type="button" size="sm" variant="outline">
                     Lihat Struk
@@ -1565,6 +1622,16 @@ export function CashierWorkspace({
           </Link>
         </div>
       </div>
+
+      <CashierPrinterToolbar
+        printerStations={initialData.printerStations}
+        prefs={printController.prefs}
+        updatePrefs={printController.updatePrefs}
+        stationBtStates={printController.stationBtStates}
+        defaultBtState={printController.defaultBtState}
+        isAutoPrinting={printController.isAutoPrinting}
+        onReconnectAll={printController.reconnectAll}
+      />
 
       {activeTab === "history" && (
         <div className="flex flex-col gap-2.5 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 lg:flex-row lg:items-center lg:justify-between">
@@ -2045,22 +2112,38 @@ export function CashierWorkspace({
                         </Button>
                       )}
 
-                    {selectedOrder.status !== "pending" &&
-                      selectedOrder.status !== "expired" && (
-                        <div className="flex items-center gap-1.5">
-                          <Link href={`/struk/${selectedOrder.id}?autoprint=1`}>
-                            <Button type="button" size="sm" variant="default">
-                              <Printer className="mr-1.5 h-4 w-4" />
-                              Cetak Struk
-                            </Button>
-                          </Link>
-                          <Link href={`/struk/${selectedOrder.id}`}>
-                            <Button type="button" size="sm" variant="secondary">
-                              Lihat Struk
-                            </Button>
-                          </Link>
-                        </div>
-                      )}
+                    {((selectedOrder.status !== "pending" &&
+                      selectedOrder.status !== "expired") ||
+                      (selectedOrder.status === "pending" &&
+                        selectedOrder.isOpenBill)) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          onClick={() =>
+                            setPrintDialogTarget({
+                              orderId: selectedOrder.id,
+                              orderNo: selectedOrder.orderNo,
+                              isOpenBill:
+                                selectedOrder.isOpenBill &&
+                                selectedOrder.status === "pending",
+                            })
+                          }
+                        >
+                          <Printer className="mr-1.5 h-4 w-4" />
+                          {selectedOrder.isOpenBill &&
+                          selectedOrder.status === "pending"
+                            ? "Cetak Tiket Station / Open Bill"
+                            : "Cetak Struk / Station"}
+                        </Button>
+                        <Link href={`/struk/${selectedOrder.id}`}>
+                          <Button type="button" size="sm" variant="secondary">
+                            Lihat Struk
+                          </Button>
+                        </Link>
+                      </div>
+                    )}
                   </div>
                 </div>
               </CardHeader>
@@ -3445,6 +3528,16 @@ export function CashierWorkspace({
           </div>
         </div>
       )}
+
+      <StationPrintDialog
+        open={Boolean(printDialogTarget)}
+        orderId={printDialogTarget?.orderId ?? null}
+        orderNo={printDialogTarget?.orderNo ?? ""}
+        isOpenBill={Boolean(printDialogTarget?.isOpenBill)}
+        printerStations={initialData.printerStations}
+        stationBtStates={printController.stationBtStates}
+        onClose={() => setPrintDialogTarget(null)}
+      />
     </div>
   );
 }

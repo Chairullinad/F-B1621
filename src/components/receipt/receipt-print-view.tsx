@@ -12,6 +12,8 @@ import {
   ChefHat,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
+  Coffee,
   Printer,
   Receipt,
   Settings,
@@ -47,6 +49,10 @@ import {
   type ReceiptPrintMode,
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
+import {
+  buildStationPrintJobsForOrder,
+  resolveEffectiveStationRole,
+} from "@/lib/print-preferences";
 import {
   PRINTER_STATION_ROLE_SHORT_LABELS,
   PRINTER_TEMPLATE_LABELS,
@@ -111,13 +117,21 @@ export function ReceiptPrintView({
   const autoprintHandledRef = useRef(false);
 
   function buildPayloadForStation(station: PrinterStationView): Uint8Array {
-    return buildOrderReceiptEscPosBytes(receipt, {
-      paperSize: station.paperSize,
-      mode: station.stationRole === "cashier" ? "customer" : "kitchen",
-      stationName: station.stationName,
-      stationRole: station.stationRole,
-      printTemplate: station.printTemplate,
+    const [job] = buildStationPrintJobsForOrder({
+      receipt,
+      stations: [station],
+      onlyLatestKitchenBatch: kitchenOnly || Boolean(receipt.isOpenBill),
     });
+    return (
+      job?.bytes ??
+      buildOrderReceiptEscPosBytes(receipt, {
+        paperSize: station.paperSize,
+        mode: station.stationRole === "cashier" ? "customer" : "kitchen",
+        stationName: station.stationName,
+        stationRole: resolveEffectiveStationRole(station),
+        printTemplate: station.printTemplate,
+      })
+    );
   }
 
   async function recordPrintAudit(): Promise<void> {
@@ -176,6 +190,8 @@ export function ReceiptPrintView({
         if (
           savedMode === "both" ||
           savedMode === "customer" ||
+          savedMode === "bar" ||
+          savedMode === "checker" ||
           savedMode === "kitchen"
         ) {
           resolvedMode = savedMode;
@@ -192,6 +208,8 @@ export function ReceiptPrintView({
       !kitchenOnly &&
       (modeParam === "both" ||
         modeParam === "kitchen" ||
+        modeParam === "bar" ||
+        modeParam === "checker" ||
         modeParam === "customer")
     ) {
       resolvedMode = modeParam;
@@ -909,6 +927,26 @@ export function ReceiptPrintView({
             <Button
               type="button"
               size="sm"
+              variant={printMode === "bar" ? "default" : "outline"}
+              className="min-h-[44px]"
+              onClick={() => updatePrintMode("bar")}
+            >
+              <Coffee className="mr-1.5 h-3.5 w-3.5" />
+              Daftar Menu Bar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={printMode === "checker" ? "default" : "outline"}
+              className="min-h-[44px]"
+              onClick={() => updatePrintMode("checker")}
+            >
+              <ClipboardCheck className="mr-1.5 h-3.5 w-3.5" />
+              Daftar Menu Checker
+            </Button>
+            <Button
+              type="button"
+              size="sm"
               variant={printMode === "kitchen" ? "default" : "outline"}
               className="min-h-[44px]"
               onClick={() => updatePrintMode("kitchen")}
@@ -1075,6 +1113,15 @@ export function ReceiptPrintView({
                     Non-Kas (Tidak Ditagih ke Kasir)
                   </p>
                 </div>
+              ) : receipt.isOpenBill && receipt.status === "pending" ? (
+                <div className="mt-1.5 border border-zinc-900 p-1.5 text-center text-[10px]">
+                  <p className="font-bold uppercase">
+                    *** OPEN BILL (BELUM DIBAYAR) ***
+                  </p>
+                  <p className="mt-0.5 text-[9px]">
+                    Tagihan Sementara Meja
+                  </p>
+                </div>
               ) : (
                 <>
                   <div className="flex justify-between pt-0.5">
@@ -1141,14 +1188,28 @@ export function ReceiptPrintView({
         )}
 
         {/* ================================================================ */}
-        {/* BAGIAN 2: STRUK ANTREAN KITCHEN (KITCHEN CHECKER / DOCKET)       */}
+        {/* BAGIAN 2: STRUK ANTREAN KITCHEN / BAR / CHECKER                  */}
         {/* ================================================================ */}
-        {(printMode === "both" || printMode === "kitchen") && (
+        {(printMode === "both" ||
+          printMode === "kitchen" ||
+          printMode === "bar" ||
+          printMode === "checker") && (
           <div>
             <div className="border-b-2 border-zinc-900 pb-2 text-center">
               <p className="text-[11px] font-extrabold tracking-wider uppercase">
-                *** TIKET ANTREAN KITCHEN ***
+                {printMode === "bar"
+                  ? "*** DAFTAR MENU BAR ***"
+                  : printMode === "checker"
+                    ? "*** TIKET CHECKER MEJA ***"
+                    : "*** TIKET ANTREAN KITCHEN ***"}
               </p>
+              {receipt.isOpenBill && (
+                <p className="text-[10px] font-bold uppercase text-zinc-800">
+                  {(receipt.currentKitchenBatch ?? 1) > 1
+                    ? `OPEN BILL • TAMBAHAN BATCH #${receipt.currentKitchenBatch}`
+                    : "OPEN BILL • BAYAR NANTI"}
+                </p>
+              )}
               <p className="text-[10px] font-semibold uppercase text-zinc-700">
                 {receipt.outletName}
               </p>
@@ -1200,7 +1261,13 @@ export function ReceiptPrintView({
             </div>
 
             <div className="pt-2 text-center text-[10px] font-bold uppercase">
-              <p>CEK KESESUAIAN PESANAN SEBELUM DIANTAR KE MEJA</p>
+              <p>
+                {printMode === "bar"
+                  ? "SIAPKAN MINUMAN SESUAI ANTREAN BAR"
+                  : printMode === "checker"
+                    ? "VERIFIKASI ITEM MEJA SEBELUM ANTAR"
+                    : "CEK KESESUAIAN PESANAN SEBELUM DIANTAR KE MEJA"}
+              </p>
             </div>
           </div>
         )}

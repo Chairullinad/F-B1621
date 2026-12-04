@@ -22,6 +22,7 @@ import {
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
 import { stripUnwantedBrandSlogan } from "@/lib/outlets";
+import type { PrinterStationView } from "@/lib/printers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
   CategoryRow,
@@ -38,6 +39,7 @@ import { requireStaffRole, type ActionResult } from "@/server/auth";
 import { runExpireOverdueOrdersJob } from "@/server/order-expiry";
 import { getCachedCashierLiteMenuCatalog } from "@/server/outlet-catalog-cache";
 import { dispatchSensitiveEventAlert } from "@/server/owner-notifications";
+import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import { broadcastOutletOrderChange } from "@/server/realtime-broadcast";
 import {
   recordOrderPaidInventoryAndAccounting,
@@ -179,6 +181,7 @@ export interface CashierOrderItemView {
   qty: number;
   note: string | null;
   lineTotal: number;
+  kitchenBatch?: number;
 }
 
 export interface CashierOrderCardView {
@@ -260,6 +263,7 @@ export interface CashierWorkspaceData {
   };
   categories: CategoryRow[];
   products: ProductRow[];
+  printerStations: PrinterStationView[];
 }
 
 export interface OrderReceiptDetail {
@@ -274,6 +278,8 @@ export interface OrderReceiptDetail {
   orderType: OrderType;
   tableName: string;
   status: OrderStatus;
+  isOpenBill?: boolean;
+  currentKitchenBatch?: number;
   isEntertain: boolean;
   entertainReason: string | null;
   cashierName: string;
@@ -393,6 +399,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
     initialRecentRows,
     tablesRes,
     liteCatalog,
+    printerStations,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -427,6 +434,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
       .select("id, table_no, name")
       .eq("outlet_id", staff.outletId),
     getCachedCashierLiteMenuCatalog(staff.outletId),
+    getActivePrinterStationsForOutlet(staff.outletId),
   ]);
   const catRes = { data: liteCatalog.categories };
   const prodRes = { data: liteCatalog.products };
@@ -727,6 +735,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
         image_url: null,
       })
     ),
+    printerStations,
   };
 }
 
@@ -2861,6 +2870,10 @@ export async function getOrderReceiptDetail(
       fallbackNoTable: "-",
     }),
     status: orderRow.status as OrderStatus,
+    isOpenBill: Boolean((orderRow as Record<string, unknown>).is_open_bill),
+    currentKitchenBatch: Number(
+      (orderRow as Record<string, unknown>).current_kitchen_batch ?? 1
+    ),
     isEntertain: Boolean((orderRow as Record<string, unknown>).is_entertain),
     entertainReason:
       typeof (orderRow as Record<string, unknown>).entertain_reason ===
@@ -2901,7 +2914,7 @@ export async function getOrderReceiptDetail(
           createdAt: String(refundRow.created_at),
         }
       : null,
-    items: ((itemsData ?? []) as OrderItemRow[]).map((i) => ({
+    items: ((itemsData ?? []) as Array<OrderItemRow & { kitchen_batch?: number }>).map((i) => ({
       id: i.id,
       productId: i.product_id,
       productName: i.product_name,
@@ -2909,6 +2922,7 @@ export async function getOrderReceiptDetail(
       qty: Number(i.qty),
       note: i.note ?? null,
       lineTotal: Number(i.line_total),
+      kitchenBatch: Number(i.kitchen_batch ?? 1),
     })),
   };
 }

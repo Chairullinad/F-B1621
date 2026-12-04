@@ -22,8 +22,9 @@ export interface PrinterStationView {
 
 export const PRINTER_STATION_ROLE_LABELS: Record<PrinterStationRole, string> = {
   cashier: "Kasir (Struk Pelanggan)",
-  kitchen: "Dapur (Tiket Masak)",
+  bar: "Bar (Daftar Menu Minuman)",
   checker: "Checker (Salinan Meja)",
+  kitchen: "Dapur (Tiket Masak)",
 };
 
 export const PRINTER_STATION_ROLE_SHORT_LABELS: Record<
@@ -31,8 +32,9 @@ export const PRINTER_STATION_ROLE_SHORT_LABELS: Record<
   string
 > = {
   cashier: "Kasir",
-  kitchen: "Dapur",
+  bar: "Bar",
   checker: "Checker",
+  kitchen: "Dapur",
 };
 
 export const PRINTER_TEMPLATE_LABELS: Record<PrinterPrintTemplate, string> = {
@@ -45,8 +47,9 @@ export const SUGGESTED_PRINTER_STATIONS: ReadonlyArray<{
   role: PrinterStationRole;
 }> = [
   { label: "Dapur", role: "kitchen" },
-  { label: "Kasir", role: "cashier" },
+  { label: "Bar", role: "bar" },
   { label: "Checker", role: "checker" },
+  { label: "Kasir", role: "cashier" },
 ];
 
 export type PrinterStationSearchField =
@@ -64,7 +67,9 @@ export function mapPrinterStationRow(
   const outletId = String(row.outlet_id ?? "");
   const rawRole = String(row.station_role ?? "cashier");
   const stationRole: PrinterStationRole =
-    rawRole === "kitchen" || rawRole === "checker" ? rawRole : "cashier";
+    rawRole === "kitchen" || rawRole === "checker" || rawRole === "bar"
+      ? rawRole
+      : "cashier";
   const rawTemplate = String(row.print_template ?? "standard");
   const printTemplate: PrinterPrintTemplate =
     rawTemplate === "compact" ? "compact" : "standard";
@@ -103,10 +108,12 @@ export function mapPrinterStationRow(
  */
 export function inferStationRoleFromName(name: string): PrinterStationRole {
   const lower = name.trim().toLowerCase();
+  if (lower.includes("bar") || lower.includes("minum") || lower.includes("beverage")) {
+    return "bar";
+  }
   if (
     lower.includes("dapur") ||
     lower.includes("kitchen") ||
-    lower.includes("bar") ||
     lower.includes("belakang")
   ) {
     return "kitchen";
@@ -195,7 +202,9 @@ export function buildSamplePrinterPreviewLines(params: {
   const title =
     params.stationRole === "checker"
       ? `CHECKER - ${headerName.toUpperCase()}`
-      : headerName.toUpperCase();
+      : params.stationRole === "bar"
+        ? `BAR - ${headerName.toUpperCase()}`
+        : headerName.toUpperCase();
 
   const lines = [divider, title, outletLabel];
   if (params.printTemplate === "standard") {

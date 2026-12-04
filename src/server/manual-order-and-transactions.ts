@@ -20,6 +20,7 @@ import {
   formatOrderDestinationLabel,
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
+import type { PrinterStationView } from "@/lib/printers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
   buildOutletAccountOptions,
@@ -49,6 +50,7 @@ import { requireStaffRole, type ActionResult } from "@/server/auth";
 import type { CashierOrderItemView } from "@/server/cashier";
 import { recordOrderPaidInventoryAndAccounting } from "@/server/inventory";
 import { getCachedOutletMenuCatalog } from "@/server/outlet-catalog-cache";
+import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import {
   fetchAllPaginated,
   isUniqueOrderNoViolation,
@@ -150,6 +152,7 @@ export interface ManualOrderWorkspaceData {
   addonsByProduct: Record<string, ProductAddonGroupWithOptions[]>;
   tables: Array<Pick<TableRow, "id" | "table_no" | "name" | "is_active">>;
   activeOpenBill: ActiveOpenBillTarget | null;
+  printerStations: PrinterStationView[];
 }
 
 export interface TransactionRowView {
@@ -293,36 +296,38 @@ export async function getManualOrderWorkspaceData(
       ? rawOpenBillId
       : null;
 
-  const [outletRes, menuCatalog, tablesRes, openBillRes] = await Promise.all([
-    admin
-      .from("outlets")
-      .select(
-        "id, name, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
-      )
-      .eq("id", staff.outletId)
-      .single(),
-    getCachedOutletMenuCatalog(staff.outletId),
-    admin
-      .from("tables")
-      .select("id, table_no, name, is_active")
-      .eq("outlet_id", staff.outletId)
-      .eq("is_active", true)
-      .is("deleted_at", null)
-      .order("table_no", { ascending: true }),
-    parsedOpenBillId
-      ? admin
-          .from("orders")
-          .select(
-            "id, order_no, order_type, table_id, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch, status, version, subtotal, discount, discount_reason, total"
-          )
-          .eq("id", parsedOpenBillId)
-          .eq("outlet_id", staff.outletId)
-          .eq("status", "pending")
-          .eq("is_open_bill", true)
-          .is("deleted_at", null)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-  ]);
+  const [outletRes, menuCatalog, tablesRes, openBillRes, printerStations] =
+    await Promise.all([
+      admin
+        .from("outlets")
+        .select(
+          "id, name, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
+        )
+        .eq("id", staff.outletId)
+        .single(),
+      getCachedOutletMenuCatalog(staff.outletId),
+      admin
+        .from("tables")
+        .select("id, table_no, name, is_active")
+        .eq("outlet_id", staff.outletId)
+        .eq("is_active", true)
+        .is("deleted_at", null)
+        .order("table_no", { ascending: true }),
+      parsedOpenBillId
+        ? admin
+            .from("orders")
+            .select(
+              "id, order_no, order_type, table_id, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch, status, version, subtotal, discount, discount_reason, total"
+            )
+            .eq("id", parsedOpenBillId)
+            .eq("outlet_id", staff.outletId)
+            .eq("status", "pending")
+            .eq("is_open_bill", true)
+            .is("deleted_at", null)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      getActivePrinterStationsForOutlet(staff.outletId),
+    ]);
 
   let activeOpenBill: ActiveOpenBillTarget | null = null;
   const rawBill = openBillRes.data as Record<string, unknown> | null;
@@ -423,6 +428,7 @@ export async function getManualOrderWorkspaceData(
       Pick<TableRow, "id" | "table_no" | "name" | "is_active">
     >,
     activeOpenBill,
+    printerStations,
   };
 }
 

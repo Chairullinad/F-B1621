@@ -842,6 +842,8 @@ export async function getKitchenTicketPrintDetail(
       fallbackNoTable: "-",
     }),
     status: orderRow.status as OrderStatus,
+    isOpenBill: Boolean((orderRow as Record<string, unknown>).is_open_bill),
+    currentKitchenBatch: currentBatch,
     cashierName: String(cashierRes.data?.full_name ?? staff.fullName),
     paymentMethod: "cash",
     subtotal: 0,

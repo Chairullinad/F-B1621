@@ -499,7 +499,7 @@ export interface AccountingJournalRow {
   created_at: string;
 }
 
-export type PrinterStationRole = "cashier" | "kitchen" | "checker";
+export type PrinterStationRole = "cashier" | "bar" | "kitchen" | "checker";
 export type PrinterPrintTemplate = "standard" | "compact";
 export type PrinterPaperSize = "58mm" | "80mm";
 

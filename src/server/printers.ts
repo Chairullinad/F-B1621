@@ -40,7 +40,7 @@ const printerStationPayloadSchema = z.object({
     .trim()
     .min(2, "Nama station minimal 2 karakter.")
     .max(60, "Nama station maksimal 60 karakter."),
-  stationRole: z.enum(["cashier", "kitchen", "checker"]),
+  stationRole: z.enum(["cashier", "bar", "kitchen", "checker"]),
   printTemplate: z.enum(["standard", "compact"]).default("standard"),
   paperSize: z.enum(["58mm", "80mm"]).default("58mm"),
   btDeviceId: z.string().trim().max(200).nullable().optional(),
@@ -306,25 +306,43 @@ export async function createPrinterStationAction(
     return { ok: false, message: "Cabang outlet tidak ditemukan." };
   }
 
-  const { data: inserted, error } = await admin
+  let insertPayload = {
+    outlet_id: targetOutletId,
+    station_name: parsed.data.stationName,
+    station_role: parsed.data.stationRole,
+    print_template: parsed.data.printTemplate,
+    paper_size: parsed.data.paperSize,
+    bt_device_id: parsed.data.btDeviceId ?? null,
+    bt_device_name: parsed.data.btDeviceName ?? null,
+    is_active: parsed.data.isActive,
+  };
+
+  let { data: inserted, error } = await admin
     .from("printer_stations")
-    .insert({
-      outlet_id: targetOutletId,
-      station_name: parsed.data.stationName,
-      station_role: parsed.data.stationRole,
-      print_template: parsed.data.printTemplate,
-      paper_size: parsed.data.paperSize,
-      bt_device_id: parsed.data.btDeviceId ?? null,
-      bt_device_name: parsed.data.btDeviceName ?? null,
-      is_active: parsed.data.isActive,
-    })
+    .insert(insertPayload)
     .select("id")
     .single();
 
-  if (error) {
+  // Fallback aman bila migration 'bar' belum dijalankan di instance Supabase
+  if (
+    error &&
+    parsed.data.stationRole === "bar" &&
+    error.message.toLowerCase().includes("station_role")
+  ) {
+    insertPayload = { ...insertPayload, station_role: "checker" };
+    const retry = await admin
+      .from("printer_stations")
+      .insert(insertPayload)
+      .select("id")
+      .single();
+    inserted = retry.data;
+    error = retry.error;
+  }
+
+  if (error || !inserted) {
     return {
       ok: false,
-      message: `Gagal menyimpan pengaturan printer: ${error.message}`,
+      message: `Gagal menyimpan pengaturan printer: ${error?.message ?? "tidak diketahui"}`,
     };
   }
 
@@ -371,27 +389,39 @@ export async function updatePrinterStationAction(
     `Pembaruan pengaturan printer: ${parsed.data.stationName}`
   );
 
-  let query = admin
-    .from("printer_stations")
-    .update({
-      outlet_id: targetOutletId,
-      station_name: parsed.data.stationName,
-      station_role: parsed.data.stationRole,
-      print_template: parsed.data.printTemplate,
-      paper_size: parsed.data.paperSize,
-      bt_device_id: parsed.data.btDeviceId ?? null,
-      bt_device_name: parsed.data.btDeviceName ?? null,
-      is_active: parsed.data.isActive,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", parsed.data.id)
-    .is("deleted_at", null);
+  const buildUpdateQuery = (roleToSave: typeof parsed.data.stationRole) => {
+    let q = admin
+      .from("printer_stations")
+      .update({
+        outlet_id: targetOutletId,
+        station_name: parsed.data.stationName,
+        station_role: roleToSave,
+        print_template: parsed.data.printTemplate,
+        paper_size: parsed.data.paperSize,
+        bt_device_id: parsed.data.btDeviceId ?? null,
+        bt_device_name: parsed.data.btDeviceName ?? null,
+        is_active: parsed.data.isActive,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", parsed.data.id)
+      .is("deleted_at", null);
+    if (staff.role !== "owner") {
+      q = q.eq("outlet_id", staff.outletId);
+    }
+    return q.select("id").maybeSingle();
+  };
 
-  if (staff.role !== "owner") {
-    query = query.eq("outlet_id", staff.outletId);
+  let { data: updated, error } = await buildUpdateQuery(parsed.data.stationRole);
+
+  if (
+    error &&
+    parsed.data.stationRole === "bar" &&
+    error.message.toLowerCase().includes("station_role")
+  ) {
+    const retry = await buildUpdateQuery("checker");
+    updated = retry.data;
+    error = retry.error;
   }
-
-  const { data: updated, error } = await query.select("id").maybeSingle();
 
   if (error) {
     return {
