@@ -86,6 +86,15 @@ export function StaffSidebarShell({
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+
+  // Otomatis lipat sidebar saat dibuka di layar tablet (1024px-1279px) agar ruang kerja kasir luas
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const width = window.innerWidth;
+    if (width >= 1024 && width < 1280) {
+      setSidebarCollapsed(true);
+    }
+  }, []);
   const [pendingHref, setPendingHref] = React.useState<string | null>(null);
   const [outletMenuOpen, setOutletMenuOpen] = React.useState(false);
   const [isSwitchingOutlet, startSwitchTransition] = React.useTransition();
@@ -923,13 +932,13 @@ export function StaffSidebarShell({
         }`}
       >
         {/* Topbar Biru ESB POSLite (#1E88E5) — Bersih di Kiri, Tips Bisnis & User Login di Kanan */}
-        <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 bg-[#1E88E5] dark:bg-slate-900 border-b border-transparent dark:border-slate-800 px-4 text-white shadow-xs sm:px-6 transition-colors">
-          <div className="flex items-center gap-3">
-            {/* Tombol Mobile Toggle */}
+        <header className="sticky top-0 z-30 flex h-14 sm:h-15 items-center justify-between gap-2 sm:gap-3 bg-[#1E88E5] dark:bg-slate-900 border-b border-transparent dark:border-slate-800 px-3 text-white shadow-xs sm:px-6 transition-colors">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            {/* Tombol Mobile / Tablet Kecil Toggle */}
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 lg:hidden cursor-pointer"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 lg:hidden cursor-pointer"
               aria-label="Buka menu"
             >
               <MenuIcon className="h-5 w-5" />
@@ -1273,7 +1282,7 @@ export function StaffSidebarShell({
         )}
 
         {/* Content View */}
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
+        <main className="mx-auto w-full max-w-7xl flex-1 p-2.5 sm:p-4 lg:p-6">
           {children}
         </main>
       </div>

@@ -282,6 +282,20 @@ export function CashierWorkspace({
     }
     return "pending";
   });
+  const [showDetailModal, setShowDetailModal] = useState<boolean>(() =>
+    Boolean(
+      initialOrderId &&
+        !propData.pendingOrders.some((o) => o.id === initialOrderId) &&
+        propData.recentOrders.some((o) => o.id === initialOrderId)
+    )
+  );
+  const appliedInitialOrderIdRef = useRef<string | null>(
+    initialOrderId &&
+      (propData.pendingOrders.some((o) => o.id === initialOrderId) ||
+        propData.recentOrders.some((o) => o.id === initialOrderId))
+      ? initialOrderId
+      : null
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(
     () =>
@@ -296,13 +310,18 @@ export function CashierWorkspace({
   );
 
   useEffect(() => {
-    if (!initialOrderId) return;
+    if (!initialOrderId || appliedInitialOrderIdRef.current === initialOrderId) {
+      return;
+    }
     if (initialData.pendingOrders.some((o) => o.id === initialOrderId)) {
+      appliedInitialOrderIdRef.current = initialOrderId;
       setActiveTab("pending");
       setSelectedOrderId(initialOrderId);
     } else if (initialData.recentOrders.some((o) => o.id === initialOrderId)) {
+      appliedInitialOrderIdRef.current = initialOrderId;
       setActiveTab("history");
       setSelectedOrderId(initialOrderId);
+      setShowDetailModal(true);
     }
   }, [initialOrderId, initialData.pendingOrders, initialData.recentOrders]);
   const [realtimeStatus, setRealtimeStatus] = useState<
@@ -584,10 +603,13 @@ export function CashierWorkspace({
   }, []);
 
   const prevSelectedIdRef = useRef<string | null>(selectedOrderId);
+  const prevSelectedTotalRef = useRef<number | null>(selectedOrder?.total ?? null);
 
-  // Sinkronisasi default input ketika order yang dipilih berubah atau baru tersedia dari server
+  // Sinkronisasi default input ketika order yang dipilih berubah atau totalnya berubah
   useEffect(() => {
     if (!selectedOrder) {
+      prevSelectedIdRef.current = null;
+      prevSelectedTotalRef.current = null;
       const fallback =
         activeTab === "pending"
           ? initialData.pendingOrders[0]
@@ -597,13 +619,18 @@ export function CashierWorkspace({
       }
       return;
     }
-    if (prevSelectedIdRef.current !== selectedOrder.id) {
+    const orderChanged = prevSelectedIdRef.current !== selectedOrder.id;
+    const totalChanged = prevSelectedTotalRef.current !== selectedOrder.total;
+    if (orderChanged) {
       prevSelectedIdRef.current = selectedOrder.id;
       setSelectedPayMethod(
         selectedOrder.paymentChoice === "qris" ? "qris" : "cash"
       );
     }
-    setCashReceivedInput(String(selectedOrder.total));
+    if (orderChanged || totalChanged) {
+      prevSelectedTotalRef.current = selectedOrder.total;
+      setCashReceivedInput(String(selectedOrder.total));
+    }
   }, [
     selectedOrder,
     activeTab,
@@ -1005,6 +1032,7 @@ export function CashierWorkspace({
 
   function handleSwitchTab(nextTab: "pending" | "history") {
     setActiveTab(nextTab);
+    setShowDetailModal(false);
     const list =
       nextTab === "pending"
         ? initialData.pendingOrders
@@ -1589,10 +1617,16 @@ export function CashierWorkspace({
         </div>
       )}
 
-      {/* Grid Utama 2 Kolom: Daftar Order (Kiri) & Detail + Aksi Pembayaran (Kanan) */}
+      {/* Grid Utama: Daftar Order & Detail + Aksi Pembayaran */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Kolom Kiri: Daftar Kartu Order */}
-        <div className="space-y-3 lg:col-span-5">
+        {/* Daftar Kartu Order: Penuh saat tab Riwayat (klik buka pop-up), 5 kolom di desktop saat Menunggu Pembayaran */}
+        <div
+          className={
+            activeTab === "history"
+              ? "lg:col-span-12"
+              : "space-y-3 lg:col-span-5"
+          }
+        >
           {displayedOrders.length === 0 ? (
             <Card>
               <CardContent className="py-10 text-center text-sm text-zinc-500 dark:text-slate-400">
@@ -1602,32 +1636,42 @@ export function CashierWorkspace({
               </CardContent>
             </Card>
           ) : (
-            displayedOrders.map((ord) => {
-              const isSelected = selectedOrder?.id === ord.id;
-              const isOpenBill = ord.isOpenBill;
-              const isQrisClaimed =
-                !isOpenBill &&
-                ord.status === "pending" &&
-                Boolean(ord.customerClaimedPaidAt);
-              const openedByOthers = otherCashiersByOrder[ord.id] ?? [];
+            <div
+              className={
+                activeTab === "history"
+                  ? "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+                  : "space-y-3"
+              }
+            >
+              {displayedOrders.map((ord) => {
+                const isSelected = selectedOrder?.id === ord.id;
+                const isOpenBill = ord.isOpenBill;
+                const isQrisClaimed =
+                  !isOpenBill &&
+                  ord.status === "pending" &&
+                  Boolean(ord.customerClaimedPaidAt);
+                const openedByOthers = otherCashiersByOrder[ord.id] ?? [];
 
-              return (
-                <button
-                  key={ord.id}
-                  type="button"
-                  onClick={() => selectOrder(ord)}
-                  className={`w-full rounded-xl border p-4 text-left transition-all ${
-                    isOpenBill
-                      ? isSelected
-                        ? "border-2 border-emerald-700 bg-emerald-100/90 shadow-sm ring-2 ring-emerald-500/30 dark:border-emerald-400 dark:bg-emerald-950/80"
-                        : "border-2 border-emerald-500 bg-emerald-50/80 hover:bg-emerald-100/70 dark:border-emerald-600 dark:bg-emerald-950/45 dark:hover:bg-emerald-950/65"
-                      : isSelected
-                        ? "border-2 border-zinc-900 bg-zinc-50 shadow-sm dark:border-sky-500 dark:bg-slate-800/80"
-                        : isQrisClaimed
-                          ? "border-2 border-sky-500 bg-sky-50/75 hover:bg-sky-50 dark:border-sky-500 dark:bg-sky-950/45 dark:hover:bg-sky-950/65"
-                          : "border-zinc-200 bg-white hover:border-zinc-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
-                  }`}
-                >
+                return (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={() => {
+                      selectOrder(ord);
+                      setShowDetailModal(true);
+                    }}
+                    className={`w-full rounded-xl border p-3.5 sm:p-4 text-left transition-all cursor-pointer ${
+                      isOpenBill
+                        ? isSelected
+                          ? "border-2 border-emerald-700 bg-emerald-100/90 shadow-sm ring-2 ring-emerald-500/30 dark:border-emerald-400 dark:bg-emerald-950/80"
+                          : "border-2 border-emerald-500 bg-emerald-50/80 hover:bg-emerald-100/70 dark:border-emerald-600 dark:bg-emerald-950/45 dark:hover:bg-emerald-950/65"
+                        : isSelected
+                          ? "border-2 border-zinc-900 bg-zinc-50 shadow-sm dark:border-sky-500 dark:bg-slate-800/80"
+                          : isQrisClaimed
+                            ? "border-2 border-sky-500 bg-sky-50/75 hover:bg-sky-50 dark:border-sky-500 dark:bg-sky-950/45 dark:hover:bg-sky-950/65"
+                            : "border-zinc-200 bg-white hover:border-zinc-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+                    }`}
+                  >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1702,36 +1746,79 @@ export function CashierWorkspace({
                   )}
                 </button>
               );
-            })
+            })}
+            </div>
           )}
         </div>
 
-        {/* Kolom Kanan: Detail Order & Panel Tindakan Kasir */}
-        <div className="lg:col-span-7">
-          {!selectedOrder ? (
-            <Card>
-              <CardContent className="py-16 text-center text-sm text-zinc-500 dark:text-slate-400">
-                Pilih salah satu order di sebelah kiri untuk memproses
-                pembayaran, revisi item, diskon, atau cetak struk.
-              </CardContent>
-            </Card>
-          ) : (
-            <Card>
-              <CardHeader className="border-b border-zinc-100 dark:border-slate-800 pb-4">
+        {/* Detail Order & Panel Tindakan Kasir:
+            - Tab Riwayat: Pop-Up Modal di semua ukuran layar saat kartu order diklik
+            - Tab Menunggu Pembayaran: Split-pane 7 kolom di desktop (lg+), Pop-Up Modal di tablet kecil/HP (<lg) */}
+        <div
+          className={
+            showDetailModal && selectedOrder
+              ? activeTab === "history"
+                ? "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-2.5 sm:p-4 backdrop-blur-xs"
+                : "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-2.5 sm:p-4 backdrop-blur-xs lg:static lg:inset-auto lg:z-auto lg:block lg:bg-transparent lg:p-0 lg:backdrop-blur-none lg:col-span-7"
+              : activeTab === "pending"
+                ? "hidden lg:block lg:col-span-7"
+                : "hidden"
+          }
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmitting) {
+              setShowDetailModal(false);
+            }
+          }}
+        >
+          <div
+            className={
+              showDetailModal && selectedOrder
+                ? activeTab === "history"
+                  ? "relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl shadow-2xl"
+                  : "relative max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl shadow-2xl lg:max-h-none lg:max-w-none lg:overflow-visible lg:rounded-none lg:shadow-none"
+                : ""
+            }
+            onClick={(e) => e.stopPropagation()}
+          >
+            {!selectedOrder ? (
+              <Card>
+                <CardContent className="py-16 text-center text-sm text-zinc-500 dark:text-slate-400">
+                  Pilih salah satu order di sebelah kiri untuk memproses
+                  pembayaran, revisi item, diskon, atau cetak struk.
+                </CardContent>
+              </Card>
+            ) : (
+              <Card>
+                <CardHeader className="border-b border-zinc-100 dark:border-slate-800 pb-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle className="text-xl">
-                        {selectedOrder.tableName} — #{selectedOrder.orderNo}
-                      </CardTitle>
-                      {selectedOrder.isOpenBill && (
-                        <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
-                          OPEN BILL
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CardTitle className="text-lg sm:text-xl">
+                          {selectedOrder.tableName} — #{selectedOrder.orderNo}
+                        </CardTitle>
+                        {selectedOrder.isOpenBill && (
+                          <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
+                            OPEN BILL
+                          </Badge>
+                        )}
+                        <Badge variant={STATUS_VARIANTS[selectedOrder.status]}>
+                          {STATUS_LABELS[selectedOrder.status]}
                         </Badge>
+                      </div>
+                      {showDetailModal && (
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => setShowDetailModal(false)}
+                          aria-label="Tutup Pop-up Detail Order"
+                          className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer ${
+                            activeTab === "pending" ? "lg:hidden" : ""
+                          }`}
+                        >
+                          <X className="h-5 w-5" />
+                        </button>
                       )}
-                      <Badge variant={STATUS_VARIANTS[selectedOrder.status]}>
-                        {STATUS_LABELS[selectedOrder.status]}
-                      </Badge>
                     </div>
                     <CardDescription className="mt-1">
                       Dibuat: {formatDateTimeWIB(selectedOrder.createdAt)} •
@@ -2714,27 +2801,33 @@ export function CashierWorkspace({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-zinc-800 dark:text-slate-200">
-                        Kategori Alasan Pembatalan
+                      <label className="mb-1.5 block text-xs font-semibold text-zinc-800 dark:text-slate-200">
+                        Kategori Alasan Pembatalan (Pilih Salah Satu)
                       </label>
-                      <select
-                        aria-label="Kategori alasan pembatalan"
-                        value={cancelCategory}
-                        onChange={(e) =>
-                          setCancelCategory(
-                            e.target.value as RefundReasonCategory
-                          )
-                        }
-                        className="h-11 w-full rounded-lg border border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-zinc-900 dark:text-slate-100"
-                      >
-                        <option value="outlet_fault">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => setCancelCategory("outlet_fault")}
+                          className={`min-h-11 rounded-lg border px-3 py-2.5 text-left text-xs font-semibold transition cursor-pointer ${
+                            cancelCategory === "outlet_fault"
+                              ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/60 dark:text-red-100"
+                              : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200 hover:bg-zinc-50 dark:hover:bg-slate-800"
+                          }`}
+                        >
                           Kesalahan Outlet (Bahan habis / salah masak / kualitas)
-                        </option>
-                        <option value="other">
-                          Alasan Lainnya (Batal sebelum masak / permintaan
-                          khusus)
-                        </option>
-                      </select>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCancelCategory("other")}
+                          className={`min-h-11 rounded-lg border px-3 py-2.5 text-left text-xs font-semibold transition cursor-pointer ${
+                            cancelCategory === "other"
+                              ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/60 dark:text-red-100"
+                              : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200 hover:bg-zinc-50 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          Alasan Lainnya (Batal sebelum masak / permintaan khusus)
+                        </button>
+                      </div>
                     </div>
 
                     <div>
@@ -2817,6 +2910,7 @@ export function CashierWorkspace({
               </CardContent>
             </Card>
           )}
+          </div>
         </div>
       </div>
       </div>
@@ -2824,7 +2918,7 @@ export function CashierWorkspace({
       {/* POPUP MODAL QRIS TAGIHAN DI LAYAR KASIR */}
       {showQrisPopup && selectedOrder && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
           onClick={() => {
             if (!isSubmitting) setShowQrisPopup(false);
           }}
@@ -2926,7 +3020,7 @@ export function CashierWorkspace({
 
       {/* POPUP MODAL PESANAN BARU / KLAIM QRIS MASUK DARI MEJA */}
       {incomingOrderAlert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm animate-in fade-in">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm animate-in fade-in">
           <div className="w-full max-w-lg rounded-2xl border-2 border-emerald-500 dark:border-emerald-700 bg-white dark:bg-slate-900 p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div className="flex items-center gap-3">

@@ -78,12 +78,12 @@ export function OperationalTabsShell({
   return (
     <div className="space-y-4">
       {/* Navigasi 4 Tab Operasional Terpadu (Layar Kasir, Layar Kitchen, Layar Antar, Tutupan Shift) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 shadow-2xs print:hidden">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 shadow-2xs print:hidden">
+        <div className="flex w-full sm:w-auto items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
           <button
             type="button"
             onClick={() => handleSelectTab("kasir")}
-            className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+            className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3.5 sm:px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
               activeTab === "kasir"
                 ? "bg-[#1B5E86] text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -105,10 +105,10 @@ export function OperationalTabsShell({
           </button>
 
           {kitchenData && (
-            <button
+              <button
               type="button"
               onClick={() => handleSelectTab("kitchen")}
-              className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+              className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3.5 sm:px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
                 activeTab === "kitchen"
                   ? "bg-[#1B5E86] text-white shadow-xs"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -134,7 +134,7 @@ export function OperationalTabsShell({
             <button
               type="button"
               onClick={() => handleSelectTab("antar")}
-              className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+              className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3.5 sm:px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
                 activeTab === "antar"
                   ? "bg-[#1B5E86] text-white shadow-xs"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"

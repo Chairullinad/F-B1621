@@ -2,18 +2,21 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
   Banknote,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Maximize2,
   Package,
   PlusCircle,
   Printer,
   QrCode,
   ReceiptText,
+  ShoppingBag,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -80,6 +83,12 @@ export function ManualOrderPos({
 
   const [cart, setCart] = useState<ManualCartItem[]>([]);
   const [pickerProduct, setPickerProduct] = useState<ProductRow | null>(null);
+  const [mobileSheetSnap, setMobileSheetSnap] = useState<
+    "collapsed" | "half" | "full"
+  >(isAppendMode ? "half" : "collapsed");
+  const [dragDeltaY, setDragDeltaY] = useState<number>(0);
+  const sheetDragStartYRef = useRef<number | null>(null);
+  const sheetDragActiveRef = useRef<boolean>(false);
   const [discountType, setDiscountType] = useState<
     "none" | "amount" | "percent"
   >("none");
@@ -168,6 +177,66 @@ export function ManualOrderPos({
       ? Math.max(0, parsedCashReceived - totalsPreview.total)
       : 0;
 
+  const totalCartQty = useMemo(
+    () => cart.reduce((sum, item) => sum + item.qty, 0),
+    [cart]
+  );
+
+  function handleSheetPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    sheetDragStartYRef.current = e.clientY;
+    sheetDragActiveRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Abaikan jika browser tidak mendukung pointer capture
+    }
+  }
+
+  function handleSheetPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!sheetDragActiveRef.current || sheetDragStartYRef.current === null) {
+      return;
+    }
+    const delta = e.clientY - sheetDragStartYRef.current;
+    // Batasi geseran visual agar tetap nyaman di layar
+    setDragDeltaY(Math.max(-220, Math.min(260, delta)));
+  }
+
+  function handleSheetPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (!sheetDragActiveRef.current || sheetDragStartYRef.current === null) {
+      return;
+    }
+    const delta = e.clientY - sheetDragStartYRef.current;
+    sheetDragActiveRef.current = false;
+    sheetDragStartYRef.current = null;
+    setDragDeltaY(0);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Abaikan
+    }
+
+    if (delta <= -45) {
+      // Geser ke atas -> perbesar pop-up rincian order
+      setMobileSheetSnap((prev) => {
+        if (prev === "collapsed") return delta <= -160 ? "full" : "half";
+        return "full";
+      });
+      return;
+    }
+    if (delta >= 45) {
+      // Geser ke bawah -> perkecil pop-up rincian order
+      setMobileSheetSnap((prev) => {
+        if (prev === "full") return delta >= 160 ? "collapsed" : "half";
+        return "collapsed";
+      });
+      return;
+    }
+    // Tap ringan pada handle/header saat collapsed langsung buka half sheet
+    if (Math.abs(delta) < 8 && mobileSheetSnap === "collapsed") {
+      setMobileSheetSnap("half");
+    }
+  }
+
   const destinationLabel = useMemo(
     () =>
       activeOpenBill?.destinationLabel ??
@@ -247,6 +316,8 @@ export function ManualOrderPos({
         },
       ];
     });
+    // Auto pop-up panel Rincian Order pada tablet kecil / HP saat menu dipilih
+    setMobileSheetSnap((prev) => (prev === "collapsed" ? "half" : prev));
   }
 
   function handleAddToCart(product: ManualOrderWorkspaceData["products"][number]) {
@@ -289,6 +360,7 @@ export function ManualOrderPos({
     setDiscountValueInput("");
     setDiscountReason("");
     setCashReceivedInput("");
+    setMobileSheetSnap("collapsed");
     setIdempotencyKey(
       `manual-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
     );
@@ -574,7 +646,7 @@ export function ManualOrderPos({
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Kolom Kiri: Pilihan Tipe/Atas Nama & Katalog Produk */}
-        <div className="space-y-4 lg:col-span-7">
+        <div className="space-y-4 pb-24 lg:col-span-7 lg:pb-0">
           <Card>
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -753,9 +825,127 @@ export function ManualOrderPos({
           </Card>
         </div>
 
-        {/* Kolom Kanan: Keranjang, Diskon, & Pembayaran / Open Bill */}
-        <div className="lg:col-span-5">
-          <Card>
+        {/* Backdrop ringan saat sheet Rincian Order diperbesar penuh di tablet kecil/HP */}
+        {mobileSheetSnap === "full" && (
+          <div
+            className="fixed inset-0 z-20 bg-slate-950/35 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobileSheetSnap("half")}
+          />
+        )}
+
+        {/* Kolom Kanan (Desktop) / Auto Pop-Up & Swipeable Bottom Sheet (Tablet Kecil & HP) */}
+        <div
+          style={
+            dragDeltaY !== 0
+              ? { transform: `translateY(${dragDeltaY}px)` }
+              : undefined
+          }
+          className={`fixed bottom-0 left-0 right-0 z-30 flex flex-col rounded-t-2xl border-t-2 border-sky-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-[0_-10px_35px_rgba(15,23,42,0.18)] lg:static lg:z-auto lg:col-span-5 lg:block lg:h-auto lg:rounded-none lg:border-0 lg:bg-transparent lg:shadow-none lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto ${
+            dragDeltaY === 0 ? "transition-all duration-200" : ""
+          } ${
+            mobileSheetSnap === "full"
+              ? "h-[86vh]"
+              : mobileSheetSnap === "half"
+                ? "h-[56vh]"
+                : "h-[74px]"
+          }`}
+        >
+          {/* Handle Geser (Drag / Swipe) khusus Tablet Kecil & HP */}
+          <div
+            onPointerDown={handleSheetPointerDown}
+            onPointerMove={handleSheetPointerMove}
+            onPointerUp={handleSheetPointerUp}
+            onPointerCancel={handleSheetPointerUp}
+            className="flex shrink-0 flex-col gap-1.5 border-b border-slate-100 dark:border-slate-800 px-3.5 pt-2 pb-2.5 touch-none select-none cursor-grab active:cursor-grabbing lg:hidden"
+          >
+            <div className="mx-auto h-1.5 w-12 rounded-full bg-slate-300 dark:bg-slate-600" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1E88E5] text-white shadow-2xs">
+                  <ShoppingBag className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                    {isAppendMode && activeOpenBill
+                      ? `Open Bill #${activeOpenBill.orderNo}`
+                      : "Rincian Order"}{" "}
+                    ({totalCartQty} item)
+                  </p>
+                  <p className="text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {formatRupiah(totalsPreview.total)}
+                    <span className="ml-1.5 text-[10px] font-medium text-slate-400">
+                      • Geser atas/bawah
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="flex shrink-0 items-center gap-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {mobileSheetSnap === "collapsed" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setMobileSheetSnap("half")}
+                    className="min-h-10 bg-[#1E88E5] text-white hover:bg-[#1976D2] font-bold"
+                  >
+                    <ChevronUp className="mr-1 h-4 w-4" />
+                    Buka
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setMobileSheetSnap((prev) =>
+                          prev === "full" ? "half" : "full"
+                        )
+                      }
+                      aria-label={
+                        mobileSheetSnap === "full"
+                          ? "Perkecil pop-up rincian order"
+                          : "Perbesar pop-up rincian order"
+                      }
+                      className="min-h-10 px-2.5"
+                    >
+                      {mobileSheetSnap === "full" ? (
+                        <>
+                          <ChevronDown className="mr-1 h-4 w-4" />
+                          Setengah
+                        </>
+                      ) : (
+                        <>
+                          <ChevronUp className="mr-1 h-4 w-4" />
+                          Penuh
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setMobileSheetSnap("collapsed")}
+                      aria-label="Tutup sementara pop-up rincian order"
+                      className="min-h-10 min-w-10 px-2 text-slate-500"
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className={`${
+              mobileSheetSnap === "collapsed" ? "hidden lg:block" : "flex-1 overflow-y-auto"
+            } lg:overflow-visible`}
+          >
+          <Card className="border-0 shadow-none lg:border lg:shadow-xs">
             <CardHeader className="border-b border-zinc-100 dark:border-slate-800 pb-3">
               <CardTitle className="text-lg">
                 {isAppendMode && activeOpenBill
@@ -1192,13 +1382,14 @@ export function ManualOrderPos({
               )}
             </CardContent>
           </Card>
+          </div>
         </div>
       </div>
 
       {/* POPUP MODAL QRIS KASIR (ORDER MANUAL) */}
       {showQrisModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
           onClick={() => {
             if (!isSubmitting) setShowQrisModal(false);
           }}
@@ -1304,7 +1495,7 @@ export function ManualOrderPos({
       {/* POPUP HASIL PEMBAYARAN MANUAL (BERHASIL / GAGAL) */}
       {paymentResultModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
           onClick={() => {
             if (paymentResultModal.status === "error") {
               setPaymentResultModal(null);
