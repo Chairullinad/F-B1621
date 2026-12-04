@@ -30,6 +30,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   CashierPrinterToolbar,
   StationPrintDialog,
@@ -244,6 +245,97 @@ export function CashierWorkspace({
   onPendingCountChangeRef.current = onPendingCountChange;
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [pullRefreshDistance, setPullRefreshDistance] = useState(0);
+  const pullTouchStartYRef = useRef<number | null>(null);
+  const pullTouchActiveRef = useRef(false);
+
+  const handleManualSyncOrders = useCallback(
+    async (source: "button" | "pull") => {
+      if (isManualSyncing) return;
+      setIsManualSyncing(true);
+      try {
+        const latest = await syncCashierWorkspaceAction({
+          historyStartDate: historyFilterRef.current.startDate,
+          historyEndDate: historyFilterRef.current.endDate,
+        });
+        setLiveData(latest);
+        onPendingCountChangeRef.current?.(latest.pendingOrders.length);
+        toast.success(
+          source === "pull"
+            ? `Pesanan diperbarui (${latest.pendingOrders.length} menunggu bayar). Bluetooth tetap terhubung.`
+            : `Pesanan terbaru dimuat (${latest.pendingOrders.length} menunggu bayar).`
+        );
+      } catch {
+        toast.error("Gagal menyegarkan data pesanan. Periksa koneksi internet.");
+      } finally {
+        setIsManualSyncing(false);
+      }
+    },
+    [isManualSyncing]
+  );
+
+  function isScrolledAtTopForPull(target: EventTarget | null): boolean {
+    if (typeof window === "undefined") return false;
+    if (window.scrollY > 4) return false;
+    let el = target instanceof HTMLElement ? target : null;
+    while (el && el !== document.body) {
+      const style = window.getComputedStyle(el);
+      if (
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
+        el.scrollHeight > el.clientHeight &&
+        el.scrollTop > 4
+      ) {
+        return false;
+      }
+      el = el.parentElement;
+    }
+    return true;
+  }
+
+  function handleCashierTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (!isActiveTab || isManualSyncing || e.touches.length !== 1) return;
+    if (!isScrolledAtTopForPull(e.target)) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    pullTouchStartYRef.current = touch.clientY;
+    pullTouchActiveRef.current = true;
+  }
+
+  function handleCashierTouchMove(e: React.TouchEvent<HTMLDivElement>) {
+    if (!pullTouchActiveRef.current || pullTouchStartYRef.current === null) {
+      return;
+    }
+    if (e.touches.length !== 1) {
+      pullTouchActiveRef.current = false;
+      pullTouchStartYRef.current = null;
+      setPullRefreshDistance(0);
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+    const delta = touch.clientY - pullTouchStartYRef.current;
+    if (delta <= 0) {
+      pullTouchActiveRef.current = false;
+      pullTouchStartYRef.current = null;
+      setPullRefreshDistance(0);
+      return;
+    }
+    if (delta > 12) {
+      setPullRefreshDistance(Math.min(96, Math.round(delta * 0.55)));
+    }
+  }
+
+  function handleCashierTouchEnd() {
+    if (!pullTouchActiveRef.current) return;
+    pullTouchActiveRef.current = false;
+    pullTouchStartYRef.current = null;
+    const pulledEnough = pullRefreshDistance >= 52;
+    setPullRefreshDistance(0);
+    if (pulledEnough) {
+      void handleManualSyncOrders("pull");
+    }
+  }
 
   useEffect(() => {
     const activeFilter = historyFilterRef.current;
@@ -1447,7 +1539,29 @@ export function CashierWorkspace({
 
   return (
     <div className="contents">
-      <div className={isActiveTab ? "space-y-4" : "hidden"}>
+      <div
+        className={isActiveTab ? "space-y-4" : "hidden"}
+        onTouchStart={handleCashierTouchStart}
+        onTouchMove={handleCashierTouchMove}
+        onTouchEnd={handleCashierTouchEnd}
+        onTouchCancel={handleCashierTouchEnd}
+      >
+        {(pullRefreshDistance > 16 || isManualSyncing) && (
+          <div className="flex items-center justify-center rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/90 dark:bg-sky-950/50 px-3 py-2 text-xs font-semibold text-sky-900 dark:text-sky-200 transition-all">
+            <RefreshCw
+              className={`mr-1.5 h-3.5 w-3.5 ${
+                isManualSyncing || pullRefreshDistance >= 52
+                  ? "animate-spin"
+                  : ""
+              }`}
+            />
+            {isManualSyncing
+              ? "Memperbarui pesanan masuk (Bluetooth tetap tersambung)..."
+              : pullRefreshDistance >= 52
+                ? "Lepas untuk cek pesanan masuk"
+                : "Tarik ke bawah untuk cek pesanan masuk"}
+          </div>
+        )}
         {/* Peringatan Autoplay Browser jika Suara Beep Belum Dibuka Kuncinya */}
       {soundEnabled && !audioUnlocked && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
@@ -1578,6 +1692,19 @@ export function CashierWorkspace({
                   : "Menghubungkan..."}
             </span>
           </div>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isManualSyncing}
+            onClick={() => void handleManualSyncOrders("button")}
+            title="Cek pesanan masuk terbaru tanpa memutus koneksi printer Bluetooth"
+            className="min-h-11"
+          >
+            <RefreshCw
+              className={`mr-1.5 h-4 w-4 ${isManualSyncing ? "animate-spin" : ""}`}
+            />
+            {isManualSyncing ? "Memuat..." : "Refresh Pesanan"}
+          </Button>
           <Input
             type="search"
             placeholder="Cari no order / meja / atas nama / nominal..."

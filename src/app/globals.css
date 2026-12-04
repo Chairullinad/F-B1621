@@ -41,6 +41,7 @@
 
 html {
   font-size: 16px;
+  overscroll-behavior-y: contain;
 }
 
 body {
@@ -48,6 +49,7 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 16px;
+  overscroll-behavior-y: contain;
   -webkit-tap-highlight-color: transparent;
 }
 

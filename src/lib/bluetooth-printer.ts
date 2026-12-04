@@ -33,6 +33,7 @@ interface BluetoothDeviceLike {
   id: string;
   name?: string;
   gatt?: BluetoothRemoteGATTServerLike;
+  watchAdvertisements?: (options?: { signal?: AbortSignal }) => Promise<void>;
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
 }
@@ -54,9 +55,18 @@ export interface BluetoothPrinterState {
 
 export interface BluetoothPrintCapabilities {
   webBluetoothSupported: boolean;
+  supportsGetDevices: boolean;
   isSecureContext: boolean;
   isAndroid: boolean;
   isIos: boolean;
+}
+
+export interface ReconnectStationsReport {
+  states: Record<string, BluetoothPrinterState>;
+  connectedCount: number;
+  savedTargetCount: number;
+  permittedDeviceCount: number;
+  browserSupportsGetDevices: boolean;
 }
 
 export interface StationReconnectTarget {
@@ -195,6 +205,7 @@ export function getBluetoothPrintCapabilities(): BluetoothPrintCapabilities {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return {
       webBluetoothSupported: false,
+      supportsGetDevices: false,
       isSecureContext: false,
       isAndroid: false,
       isIos: false,
@@ -204,9 +215,11 @@ export function getBluetoothPrintCapabilities(): BluetoothPrintCapabilities {
   const ua = navigator.userAgent || "";
   const isAndroid = /Android/i.test(ua);
   const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const bt = getNavigatorBluetooth();
 
   return {
-    webBluetoothSupported: getNavigatorBluetooth() !== null,
+    webBluetoothSupported: bt !== null,
+    supportsGetDevices: Boolean(bt && typeof bt.getDevices === "function"),
     isSecureContext: Boolean(window.isSecureContext),
     isAndroid,
     isIos,
@@ -619,14 +632,57 @@ async function resolveCachedOrPermittedDeviceForTarget(
 }
 
 /**
- * Mencoba menyambungkan ulang beberapa station printer yang sudah pernah dipasangkan di browser ini
- * secara serial melalui antrean GATT agar tidak saling memutus koneksi.
+ * Mengaktifkan deteksi beacon BLE singkat (`watchAdvertisements`) pada perangkat hasil
+ * `navigator.bluetooth.getDevices()` pasca-refresh agar Chrome mengenali kembali printer
+ * sebelum membuka koneksi GATT.
  */
-export async function tryReconnectStationPrinters(
+async function wakeDeviceViaAdvertisementIfSupported(
+  device: BluetoothDeviceLike,
+  timeoutMs = 1500
+): Promise<void> {
+  if (typeof device.watchAdvertisements !== "function") {
+    return;
+  }
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      device.removeEventListener?.("advertisementreceived", onAd);
+      try {
+        controller?.abort();
+      } catch {
+        // Abaikan error saat menghentikan pemindaian advertisement
+      }
+      resolve();
+    };
+    const onAd = () => done();
+    const timer = setTimeout(done, timeoutMs);
+    device.addEventListener?.("advertisementreceived", onAd);
+    Promise.resolve(
+      device.watchAdvertisements?.(
+        controller ? { signal: controller.signal } : undefined
+      )
+    ).catch(() => {
+      done();
+    });
+  });
+}
+
+/**
+ * Mencoba menyambungkan ulang beberapa station printer sekaligus mengembalikan laporan statusnya.
+ */
+export async function reconnectStationPrintersWithReport(
   targets: ReadonlyArray<StationReconnectTarget>
-): Promise<Record<string, BluetoothPrinterState>> {
+): Promise<ReconnectStationsReport> {
   return enqueueBluetoothOperation(async () => {
     const bt = getNavigatorBluetooth();
+    const browserSupportsGetDevices = Boolean(
+      bt && typeof bt.getDevices === "function"
+    );
     let permittedDevices: BluetoothDeviceLike[] = [];
     if (bt && typeof bt.getDevices === "function") {
       try {
@@ -639,13 +695,28 @@ export async function tryReconnectStationPrinters(
       }
     }
 
+    let connectedCount = 0;
+    let savedTargetCount = 0;
+
     for (const target of targets) {
       if (manualDisconnectedStations.has(target.stationId)) {
         continue;
       }
 
+      const localMeta = loadSavedStationPrinterMeta(target.stationId);
+      const hasSavedBinding = Boolean(
+        stationDevices.get(target.stationId) ||
+          target.btDeviceId ||
+          target.btDeviceName ||
+          localMeta
+      );
+      if (hasSavedBinding) {
+        savedTargetCount += 1;
+      }
+
       const existing = stationConnections.get(target.stationId);
       if (existing?.device.gatt?.connected) {
+        connectedCount += 1;
         notifyStationState(target.stationId, {
           status: "connected",
           deviceId: existing.device.id,
@@ -654,7 +725,6 @@ export async function tryReconnectStationPrinters(
         continue;
       }
 
-      const localMeta = loadSavedStationPrinterMeta(target.stationId);
       const matched =
         stationDevices.get(target.stationId) ??
         findMatchingPermittedDevice(permittedDevices, {
@@ -666,33 +736,59 @@ export async function tryReconnectStationPrinters(
 
       if (!matched) continue;
 
+      const label =
+        matched.name?.trim() ||
+        target.btDeviceName ||
+        localMeta?.deviceName ||
+        "Printer";
       notifyStationState(target.stationId, {
         status: "connecting",
         deviceId: matched.id,
-        deviceName:
-          matched.name?.trim() ||
-          target.btDeviceName ||
-          localMeta?.deviceName ||
-          "Printer",
+        deviceName: label,
       });
 
       try {
         await attachStationDeviceConnection(target.stationId, matched);
+        connectedCount += 1;
       } catch {
+        if (typeof matched.watchAdvertisements === "function") {
+          try {
+            await wakeDeviceViaAdvertisementIfSupported(matched, 1500);
+            await delay(80);
+            await attachStationDeviceConnection(target.stationId, matched);
+            connectedCount += 1;
+            continue;
+          } catch {
+            // Lanjut ke status disconnected bila tetap gagal
+          }
+        }
         notifyStationState(target.stationId, {
           status: "disconnected",
           deviceId: matched.id,
-          deviceName:
-            matched.name?.trim() ||
-            target.btDeviceName ||
-            localMeta?.deviceName ||
-            null,
+          deviceName: label,
         });
       }
     }
 
-    return snapshotStationStates();
+    return {
+      states: snapshotStationStates(),
+      connectedCount,
+      savedTargetCount,
+      permittedDeviceCount: permittedDevices.length,
+      browserSupportsGetDevices,
+    };
   });
+}
+
+/**
+ * Mencoba menyambungkan ulang beberapa station printer yang sudah pernah dipasangkan di browser ini
+ * secara serial melalui antrean GATT agar tidak saling memutus koneksi.
+ */
+export async function tryReconnectStationPrinters(
+  targets: ReadonlyArray<StationReconnectTarget>
+): Promise<Record<string, BluetoothPrinterState>> {
+  const report = await reconnectStationPrintersWithReport(targets);
+  return report.states;
 }
 
 /**

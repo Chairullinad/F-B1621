@@ -25,15 +25,17 @@ import {
   connectBluetoothPrinter,
   connectBluetoothPrinterForStation,
   getAllStationPrinterStates,
+  getBluetoothPrintCapabilities,
   getBluetoothPrinterState,
+  loadSavedStationPrinterMeta,
   printEscPosForStation,
   printEscPosOverBluetooth,
   printOrderToStations,
+  reconnectStationPrintersWithReport,
   subscribeAllStationPrinterStates,
   subscribeBluetoothPrinterState,
   triggerRawBtPrint,
   tryReconnectSavedBluetoothPrinter,
-  tryReconnectStationPrinters,
   type BluetoothPrinterState,
   type StationPrintOutcome,
 } from "@/lib/bluetooth-printer";
@@ -162,20 +164,54 @@ export function useCashierPrintController(
   const stationsRef = useRef(printerStations);
   stationsRef.current = printerStations;
 
-  const reconnectAll = useCallback(async () => {
+  const reconnectAll = useCallback(async (interactive = false) => {
     const active = stationsRef.current.filter(
       (s) => s.deletedAt === null && s.isActive
     );
     if (active.length > 0) {
-      await tryReconnectStationPrinters(
+      const report = await reconnectStationPrintersWithReport(
         active.map((s) => ({
           stationId: s.id,
           btDeviceId: s.btDeviceId,
           btDeviceName: s.btDeviceName,
         }))
       );
-    } else {
-      await tryReconnectSavedBluetoothPrinter();
+      if (interactive) {
+        if (report.savedTargetCount === 0) {
+          toast.info(
+            "Belum ada printer yang dipasangkan di station aktif. Ketuk Atur Station -> Hubungkan."
+          );
+        } else if (report.connectedCount >= report.savedTargetCount) {
+          toast.success(
+            `Semua printer (${report.connectedCount}/${report.savedTargetCount}) berhasil tersambung.`
+          );
+        } else if (
+          !report.browserSupportsGetDevices ||
+          report.permittedDeviceCount === 0
+        ) {
+          toast.warning(
+            "Setelah refresh penuh, Chrome memutus izin otomatis Bluetooth. Ketuk tombol sambung 1x di toolbar ini."
+          );
+        } else {
+          toast.warning(
+            `Baru ${report.connectedCount}/${report.savedTargetCount} station tersambung. Ketuk tombol station yang terputus di bawah.`
+          );
+        }
+      }
+      return;
+    }
+
+    const state = await tryReconnectSavedBluetoothPrinter();
+    if (interactive) {
+      if (state.status === "connected") {
+        toast.success(
+          `Terhubung ke ${state.deviceName ?? "Printer Bluetooth"}.`
+        );
+      } else {
+        toast.warning(
+          "Printer belum tersambung otomatis setelah refresh. Ketuk tombol Hubungkan BT."
+        );
+      }
     }
   }, []);
 
@@ -187,17 +223,21 @@ export function useCashierPrintController(
     const unsubMulti = subscribeAllStationPrinterStates(setStationBtStates);
     const unsubDefault = subscribeBluetoothPrinterState(setDefaultBtState);
 
-    void reconnectAll();
+    void reconnectAll(false);
+    const delayedRetryTimer = window.setTimeout(() => {
+      void reconnectAll(false);
+    }, 900);
 
     const onVisibilityOrFocus = () => {
       if (!document.hidden) {
-        void reconnectAll();
+        void reconnectAll(false);
       }
     };
     document.addEventListener("visibilitychange", onVisibilityOrFocus);
     window.addEventListener("focus", onVisibilityOrFocus);
 
     return () => {
+      window.clearTimeout(delayedRetryTimer);
       unsubMulti();
       unsubDefault();
       document.removeEventListener("visibilitychange", onVisibilityOrFocus);
@@ -382,10 +422,15 @@ export function CashierPrinterToolbar({
   stationBtStates: Record<string, BluetoothPrinterState>;
   defaultBtState: BluetoothPrinterState;
   isAutoPrinting: boolean;
-  onReconnectAll: () => Promise<void>;
+  onReconnectAll: (interactive?: boolean) => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [connectingSlot, setConnectingSlot] = useState<string | null>(null);
+  const [hasMounted, setHasMounted] = useState(false);
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
 
   const activeStations = useMemo(
     () => printerStations.filter((s) => s.deletedAt === null && s.isActive),
@@ -398,6 +443,25 @@ export function CashierPrinterToolbar({
         (s) => stationBtStates[s.id]?.status === "connected"
       ).length,
     [activeStations, stationBtStates]
+  );
+
+  const disconnectedSavedStations = useMemo(() => {
+    return activeStations.filter((s) => {
+      if (stationBtStates[s.id]?.status === "connected") return false;
+      const hasLocalMeta = hasMounted && Boolean(loadSavedStationPrinterMeta(s.id));
+      return Boolean(s.btDeviceId || s.btDeviceName || hasLocalMeta);
+    });
+  }, [activeStations, stationBtStates, hasMounted]);
+
+  const savedDefaultPrinter = useMemo(() => {
+    if (!hasMounted || activeStations.length > 0) return null;
+    if (defaultBtState.status === "connected") return null;
+    return loadSavedStationPrinterMeta("__default__");
+  }, [hasMounted, activeStations.length, defaultBtState.status]);
+
+  const supportsGetDevices = useMemo(
+    () => (hasMounted ? getBluetoothPrintCapabilities().supportsGetDevices : true),
+    [hasMounted]
   );
 
   async function handleConnectStation(station: PrinterStationView) {
@@ -527,7 +591,7 @@ export function CashierPrinterToolbar({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => void onReconnectAll()}
+            onClick={() => void onReconnectAll(true)}
             title="Segarkan & sambungkan ulang semua printer Bluetooth"
             className="min-h-10 text-xs"
           >
@@ -547,6 +611,59 @@ export function CashierPrinterToolbar({
           </Button>
         </div>
       </div>
+
+      {(disconnectedSavedStations.length > 0 || savedDefaultPrinter !== null) && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/35 px-3 py-2 text-xs">
+          <div className="min-w-0">
+            <p className="font-bold text-amber-950 dark:text-amber-200">
+              Printer terputus (biasanya setelah refresh browser) — ketuk 1x untuk sambung ulang:
+            </p>
+            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+              Agar tidak putus saat cek order di tablet, gunakan tombol{" "}
+              <strong>Refresh Pesanan</strong> atau tarik layar ke bawah di tab Pesanan.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {disconnectedSavedStations.map((station) => (
+              <Button
+                key={station.id}
+                type="button"
+                size="sm"
+                disabled={connectingSlot === station.id}
+                onClick={() => void handleConnectStation(station)}
+                className="min-h-10 bg-amber-600 text-white hover:bg-amber-700 font-bold text-xs"
+              >
+                {connectingSlot === station.id ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Bluetooth className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {connectingSlot === station.id
+                  ? "Menyambung..."
+                  : `Sambungkan ${station.stationName}${station.btDeviceName ? ` (${station.btDeviceName})` : ""}`}
+              </Button>
+            ))}
+            {savedDefaultPrinter && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={connectingSlot === "__default__"}
+                onClick={() => void handleConnectDefault()}
+                className="min-h-10 bg-amber-600 text-white hover:bg-amber-700 font-bold text-xs"
+              >
+                {connectingSlot === "__default__" ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Bluetooth className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                {connectingSlot === "__default__"
+                  ? "Menyambung..."
+                  : `Sambungkan ${savedDefaultPrinter.deviceName}`}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {expanded && (
         <div className="mt-3 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
@@ -704,6 +821,25 @@ export function CashierPrinterToolbar({
               </div>
             </div>
           )}
+
+          <div className="rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 px-3 py-2 text-[11px] text-sky-950 dark:text-sky-200 space-y-1">
+            <p className="font-bold">
+              Tips Tablet Agar Printer Tidak Putus Terus Saat Refresh:
+            </p>
+            <p>
+              1. Untuk cek order baru, tekan <strong>Refresh Pesanan</strong> / tarik layar di tab Pesanan (bukan ikon reload Chrome).
+            </p>
+            <p>
+              2. Agar auto-reconnect berjalan otomatis pasca-refresh di Chrome Android: buka{" "}
+              <code className="rounded bg-white/80 dark:bg-slate-900 px-1 py-0.5 font-mono text-[10px]">
+                chrome://flags/#enable-web-bluetooth-new-permissions-backend
+              </code>{" "}
+              &rarr; pilih <strong>Enabled</strong>, lalu tambahkan web ke Layar Utama (PWA).
+              {!supportsGetDevices
+                ? " (Browser saat ini belum mengekspos API persistent getDevices.)"
+                : ""}
+            </p>
+          </div>
         </div>
       )}
     </div>
