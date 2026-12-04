@@ -14,7 +14,6 @@ import {
   Maximize2,
   Package,
   PlusCircle,
-  Printer,
   QrCode,
   ReceiptText,
   ShoppingBag,
@@ -23,7 +22,6 @@ import {
 } from "lucide-react";
 import {
   CashierPrinterToolbar,
-  StationPrintDialog,
   useCashierPrintController,
 } from "@/components/cashier/station-print-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -129,11 +127,6 @@ export function ManualOrderPos({
   const printController = useCashierPrintController(
     initialData.printerStations
   );
-  const [printDialogTarget, setPrintDialogTarget] = useState<{
-    orderId: string;
-    orderNo: string;
-    isOpenBill: boolean;
-  } | null>(null);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -657,31 +650,6 @@ export function ManualOrderPos({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {completedOrder.orderId && (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() =>
-                    setPrintDialogTarget({
-                      orderId: completedOrder.orderId,
-                      orderNo: completedOrder.orderNo,
-                      isOpenBill: Boolean(completedOrder.isOpenBill),
-                    })
-                  }
-                >
-                  <Printer className="mr-1.5 h-4 w-4" />
-                  {completedOrder.isOpenBill
-                    ? "Cetak Tiket Station / Open Bill"
-                    : `Cetak Struk / Station (#${completedOrder.orderNo})`}
-                </Button>
-                <Link href={`/struk/${completedOrder.orderId}`}>
-                  <Button type="button" size="sm" variant="outline">
-                    Lihat Struk
-                  </Button>
-                </Link>
-              </>
-            )}
             {completedOrder.isOpenBill && completedOrder.orderId && (
               <Link href={`/kasir?orderId=${encodeURIComponent(completedOrder.orderId)}`}>
                 <Button type="button" size="sm" variant="secondary">
@@ -1716,58 +1684,33 @@ export function ManualOrderPos({
 
             <div className="mt-5 flex flex-col gap-2">
               {paymentResultModal.status === "success" ? (
-                <>
-                  {paymentResultModal.orderId && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        const ordId = paymentResultModal.orderId!;
-                        const ordNo = paymentResultModal.orderNo ?? "Order";
-                        const openBill = Boolean(paymentResultModal.isOpenBill);
-                        setPaymentResultModal(null);
-                        setPrintDialogTarget({
-                          orderId: ordId,
-                          orderNo: ordNo,
-                          isOpenBill: openBill,
-                        });
-                      }}
-                      className="min-h-11 w-full font-semibold"
-                    >
-                      <Printer className="mr-1.5 h-4 w-4" />
-                      {paymentResultModal.isOpenBill
-                        ? "Cetak Tiket Station / Open Bill"
-                        : "Cetak Struk / Pilih Station"}
-                    </Button>
-                  )}
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setPaymentResultModal(null)}
-                      className="min-h-11 flex-1 font-semibold"
-                    >
-                      Kembali
-                    </Button>
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        const targetUrl =
-                          paymentResultModal.isOpenBill &&
-                          paymentResultModal.orderId
-                            ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
-                            : "/kasir?tab=kitchen";
-                        setPaymentResultModal(null);
-                        router.push(targetUrl);
-                      }}
-                      className="min-h-11 flex-1 bg-emerald-700 font-bold text-white hover:bg-emerald-800"
-                    >
-                      {paymentResultModal.isOpenBill
-                        ? "Lihat di Antrean Kasir"
-                        : "Lanjut"}
-                    </Button>
-                  </div>
-                </>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setPaymentResultModal(null)}
+                    className="min-h-11 flex-1 font-semibold"
+                  >
+                    Kembali
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      const targetUrl =
+                        paymentResultModal.isOpenBill &&
+                        paymentResultModal.orderId
+                          ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
+                          : "/kasir?tab=kitchen";
+                      setPaymentResultModal(null);
+                      router.push(targetUrl);
+                    }}
+                    className="min-h-11 flex-1 bg-emerald-700 font-bold text-white hover:bg-emerald-800"
+                  >
+                    {paymentResultModal.isOpenBill
+                      ? "Lihat di Antrean Kasir"
+                      : "Lanjut"}
+                  </Button>
+                </div>
               ) : (
                 <Button
                   type="button"
@@ -1794,16 +1737,6 @@ export function ManualOrderPos({
           addConfiguredItem(payload);
           setPickerProduct(null);
         }}
-      />
-
-      <StationPrintDialog
-        open={Boolean(printDialogTarget)}
-        orderId={printDialogTarget?.orderId ?? null}
-        orderNo={printDialogTarget?.orderNo ?? ""}
-        isOpenBill={Boolean(printDialogTarget?.isOpenBill)}
-        printerStations={initialData.printerStations}
-        stationBtStates={printController.stationBtStates}
-        onClose={() => setPrintDialogTarget(null)}
       />
     </div>
   );

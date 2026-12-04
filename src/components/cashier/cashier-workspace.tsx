@@ -346,7 +346,6 @@ export function CashierWorkspace({
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     text: string;
-    paidOrderId?: string;
   } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -1124,7 +1123,6 @@ export function CashierWorkspace({
       setFeedback({
         type: res.ok ? "success" : "error",
         text: `${res.message}${extraPrintNote}`,
-        paidOrderId: res.orderId,
       });
       router.refresh();
     } finally {
@@ -1157,7 +1155,6 @@ export function CashierWorkspace({
       setFeedback({
         type: res.ok ? "success" : "error",
         text: `${res.message}${extraPrintNote}`,
-        paidOrderId: res.orderId,
       });
       router.refresh();
     } finally {
@@ -1288,7 +1285,6 @@ export function CashierWorkspace({
       setFeedback({
         type: res.ok ? "success" : "error",
         text: `${res.message}${extraPrintNote}`,
-        paidOrderId: res.orderId,
       });
       if (res.ok) {
         setActionMode("payment");
@@ -1379,7 +1375,6 @@ export function CashierWorkspace({
       setFeedback({
         type: res.ok ? "success" : "error",
         text: res.message,
-        paidOrderId: res.orderId,
       });
       if (res.ok) {
         setActionMode("payment");
@@ -1499,33 +1494,6 @@ export function CashierWorkspace({
         >
           <span>{feedback.text}</span>
           <div className="flex flex-wrap items-center gap-2">
-            {feedback.paidOrderId && (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  onClick={() =>
-                    setPrintDialogTarget({
-                      orderId: feedback.paidOrderId!,
-                      orderNo:
-                        initialData.recentOrders.find(
-                          (o) => o.id === feedback.paidOrderId
-                        )?.orderNo ?? "Struk",
-                      isOpenBill: false,
-                    })
-                  }
-                >
-                  <Printer className="mr-1.5 h-4 w-4" />
-                  Cetak Struk / Station
-                </Button>
-                <Link href={`/struk/${feedback.paidOrderId}`}>
-                  <Button type="button" size="sm" variant="outline">
-                    Lihat Struk
-                  </Button>
-                </Link>
-              </>
-            )}
             <Button
               type="button"
               size="sm"
@@ -1925,8 +1893,8 @@ export function CashierWorkspace({
             ) : (
               <Card>
                 <CardHeader className="border-b border-zinc-100 dark:border-slate-800 pb-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
+                <div className="flex flex-col gap-3">
+                  <div className="w-full min-w-0">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <CardTitle className="text-lg sm:text-xl">
@@ -2112,38 +2080,32 @@ export function CashierWorkspace({
                         </Button>
                       )}
 
-                    {((selectedOrder.status !== "pending" &&
-                      selectedOrder.status !== "expired") ||
-                      (selectedOrder.status === "pending" &&
-                        selectedOrder.isOpenBill)) && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="default"
-                          onClick={() =>
-                            setPrintDialogTarget({
-                              orderId: selectedOrder.id,
-                              orderNo: selectedOrder.orderNo,
-                              isOpenBill:
-                                selectedOrder.isOpenBill &&
-                                selectedOrder.status === "pending",
-                            })
-                          }
-                        >
-                          <Printer className="mr-1.5 h-4 w-4" />
-                          {selectedOrder.isOpenBill &&
-                          selectedOrder.status === "pending"
-                            ? "Cetak Tiket Station / Open Bill"
-                            : "Cetak Struk / Station"}
-                        </Button>
-                        <Link href={`/struk/${selectedOrder.id}`}>
-                          <Button type="button" size="sm" variant="secondary">
-                            Lihat Struk
+                    {activeTab === "history" &&
+                      selectedOrder.status !== "pending" &&
+                      selectedOrder.status !== "expired" && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            onClick={() =>
+                              setPrintDialogTarget({
+                                orderId: selectedOrder.id,
+                                orderNo: selectedOrder.orderNo,
+                                isOpenBill: false,
+                              })
+                            }
+                          >
+                            <Printer className="mr-1.5 h-4 w-4" />
+                            Cetak Struk / Station
                           </Button>
-                        </Link>
-                      </div>
-                    )}
+                          <Link href={`/struk/${selectedOrder.id}`}>
+                            <Button type="button" size="sm" variant="secondary">
+                              Lihat Struk
+                            </Button>
+                          </Link>
+                        </div>
+                      )}
                   </div>
                 </div>
               </CardHeader>
