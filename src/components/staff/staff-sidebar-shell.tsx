@@ -273,6 +273,7 @@ export function StaffSidebarShell({
           { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
           { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
+          { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],
       },
       {
@@ -438,6 +439,7 @@ export function StaffSidebarShell({
           { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
           { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
+          { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],
       },
       {

@@ -1779,6 +1779,38 @@ async function fetchVoidRecordsSafe(params: {
   return { rows, tableMissing: false };
 }
 
+function mapVoidRowsToRecordViews(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  outletNameMap: ReadonlyMap<string, string>
+): OrderVoidRecordView[] {
+  return rows.map((row) => {
+    const rowOutletId = String(row.outlet_id ?? "");
+    const rawScope = String(row.void_scope ?? "full_order");
+    return {
+      id: String(row.id),
+      outletId: rowOutletId,
+      outletName: outletNameMap.get(rowOutletId) ?? "Outlet",
+      orderId: String(row.order_id),
+      orderNo: String(row.order_no ?? "-"),
+      tableName: String(row.table_name ?? "-"),
+      voidScope: rawScope === "partial_item" ? "partial_item" : "full_order",
+      orderStatusAtVoid: String(row.order_status_at_void ?? "cancelled"),
+      productId: row.product_id ? String(row.product_id) : null,
+      productName: String(row.product_name ?? "-"),
+      qtyBefore: Number(row.qty_before ?? 0),
+      qtyAfter: Number(row.qty_after ?? 0),
+      qtyCancelled: Number(row.qty_cancelled ?? 0),
+      unitPrice: Number(row.unit_price ?? 0),
+      voidAmount: Number(row.void_amount ?? 0),
+      reasonCategory: String(row.reason_category ?? "other"),
+      reason: String(row.reason ?? "-"),
+      actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
+      actorName: String(row.actor_name ?? "-"),
+      createdAt: String(row.created_at),
+    };
+  });
+}
+
 export async function getTransactionsDashboardData(rawFilters?: {
   period?: "month" | "today" | "7d" | "30d" | "all";
   startDate?: string;
@@ -2106,32 +2138,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
 
   const voidTableReady = !voidResult.tableMissing;
   const voidRecords: OrderVoidRecordView[] = voidTableReady
-    ? voidResult.rows.map((row) => {
-      const rowOutletId = String(row.outlet_id ?? "");
-      const rawScope = String(row.void_scope ?? "full_order");
-      return {
-        id: String(row.id),
-        outletId: rowOutletId,
-        outletName: outletNameMap.get(rowOutletId) ?? "Outlet",
-        orderId: String(row.order_id),
-        orderNo: String(row.order_no ?? "-"),
-        tableName: String(row.table_name ?? "-"),
-        voidScope: rawScope === "partial_item" ? "partial_item" : "full_order",
-        orderStatusAtVoid: String(row.order_status_at_void ?? "cancelled"),
-        productId: row.product_id ? String(row.product_id) : null,
-        productName: String(row.product_name ?? "-"),
-        qtyBefore: Number(row.qty_before ?? 0),
-        qtyAfter: Number(row.qty_after ?? 0),
-        qtyCancelled: Number(row.qty_cancelled ?? 0),
-        unitPrice: Number(row.unit_price ?? 0),
-        voidAmount: Number(row.void_amount ?? 0),
-        reasonCategory: String(row.reason_category ?? "other"),
-        reason: String(row.reason ?? "-"),
-        actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
-        actorName: String(row.actor_name ?? "-"),
-        createdAt: String(row.created_at),
-      };
-    })
+    ? mapVoidRowsToRecordViews(voidResult.rows, outletNameMap)
     : allTransactions
       .filter((tx) => tx.status === "cancelled")
       .map((tx) => {
@@ -2202,6 +2209,260 @@ export async function getTransactionsDashboardData(rawFilters?: {
     summary,
     transactions: filteredTransactions,
     voidRecords,
+    voidTableReady,
+  };
+}
+
+export interface ClosingShiftVoidRecordsData {
+  staff: {
+    userId: string;
+    fullName: string;
+    role: UserRole;
+    outletId: string;
+  };
+  outletName: string;
+  periodLabel: string;
+  activeStartDate: string | null;
+  activeEndDate: string | null;
+  isCustomRange: boolean;
+  cashiers: Array<{ id: string; fullName: string; role: UserRole }>;
+  voidRecords: OrderVoidRecordView[];
+  orderCashierEntries: Array<[string, string | null]>;
+  voidTableReady: boolean;
+}
+
+/**
+ * Loader cepat khusus submenu Closing Shift -> Pembatalan & Void Item (/closing-shift/pembatalan).
+ * Memakai hak akses `kasir` agar dapat dibuka oleh Owner maupun semua staf Kasir outlet.
+ */
+export async function getClosingShiftVoidRecordsData(rawFilters?: {
+  period?: "month" | "today" | "7d" | "30d" | "all";
+  startDate?: string;
+  endDate?: string;
+}): Promise<ClosingShiftVoidRecordsData> {
+  const staff = await requireStaffRole(["owner", "cashier"], "kasir");
+  const admin = createSupabaseAdminClient();
+
+  const customRange = parseWibDateRange(
+    rawFilters?.startDate,
+    rawFilters?.endDate
+  );
+  const period = rawFilters?.period ?? "month";
+  const periodBounds = getWibPeriodBounds(period);
+  const bounds = customRange
+    ? {
+        startIso: customRange.startIso,
+        endIso: customRange.endIso,
+        label: customRange.label,
+      }
+    : periodBounds.startIso && periodBounds.endIso
+      ? {
+          startIso: periodBounds.startIso,
+          endIso: periodBounds.endIso,
+          label: periodBounds.label,
+        }
+      : null;
+
+  const [outletRes, profilesRes, voidResult] = await Promise.all([
+    admin
+      .from("outlets")
+      .select("id, name")
+      .eq("id", staff.outletId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+    admin
+      .from("profiles")
+      .select("id, full_name, role, outlet_id, is_active, deleted_at")
+      .eq("outlet_id", staff.outletId),
+    fetchVoidRecordsSafe({
+      admin,
+      selectedOutletId: staff.outletId,
+      bounds,
+    }),
+  ]);
+
+  const outletName = String(outletRes.data?.name ?? "Outlet Aktif");
+  const outletNameMap = new Map<string, string>([[staff.outletId, outletName]]);
+
+  const profileMap = new Map<string, string>();
+  const profileCandidates: Array<{
+    id: string;
+    fullName: string;
+    role: UserRole;
+    outletId: string | null;
+    isActive: boolean;
+    deletedAt: string | null;
+  }> = [];
+
+  for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const uid = String(p.id);
+    const fullName = String(p.full_name);
+    profileMap.set(uid, fullName);
+    profileCandidates.push({
+      id: uid,
+      fullName,
+      role: p.role as UserRole,
+      outletId: p.outlet_id ? String(p.outlet_id) : null,
+      isActive: p.is_active !== false,
+      deletedAt: (p.deleted_at as string | null) ?? null,
+    });
+  }
+
+  const voidTableReady = !voidResult.tableMissing;
+  let voidRecords: OrderVoidRecordView[] = [];
+  const orderCashierEntries: Array<[string, string | null]> = [];
+
+  if (voidTableReady) {
+    voidRecords = mapVoidRowsToRecordViews(voidResult.rows, outletNameMap);
+    const distinctOrderIds = Array.from(
+      new Set(voidRecords.map((r) => r.orderId))
+    );
+    const orderActorRows = await fetchOrderRelatedChunks<{
+      id: string;
+      paid_by: string | null;
+      cancelled_by: string | null;
+    }>(distinctOrderIds, (chunk, from, to) =>
+      admin
+        .from("orders")
+        .select("id, paid_by, cancelled_by")
+        .eq("outlet_id", staff.outletId)
+        .in("id", chunk)
+        .range(from, to)
+    );
+    for (const row of orderActorRows) {
+      orderCashierEntries.push([
+        String(row.id),
+        row.paid_by ?? row.cancelled_by ?? null,
+      ]);
+    }
+  } else {
+    let cancelQuery = admin
+      .from("orders")
+      .select(
+        "id, order_no, order_type, table_id, customer_name, total, paid_by, cancelled_by, cancelled_at, cancel_reason, created_at"
+      )
+      .eq("outlet_id", staff.outletId)
+      .eq("status", "cancelled")
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (bounds) {
+      cancelQuery = cancelQuery
+        .gte("created_at", bounds.startIso)
+        .lte("created_at", bounds.endIso);
+    }
+
+    const { data: cancelledOrders } = await cancelQuery;
+    const cancelRows = (cancelledOrders ?? []) as Array<Record<string, unknown>>;
+    const cancelOrderIds = cancelRows.map((o) => String(o.id));
+    const [tablesRes, itemRows, refundRows] = await Promise.all([
+      admin.from("tables").select("id, name").eq("outlet_id", staff.outletId),
+      fetchOrderRelatedChunks<OrderItemRow>(cancelOrderIds, (chunk, from, to) =>
+        admin
+          .from("order_items")
+          .select("*")
+          .in("order_id", chunk)
+          .range(from, to)
+      ),
+      fetchOrderRelatedChunks<Record<string, unknown>>(
+        cancelOrderIds,
+        (chunk, from, to) =>
+          admin.from("refunds").select("*").in("order_id", chunk).range(from, to)
+      ),
+    ]);
+
+    const tableMap = new Map<string, string>(
+      (tablesRes.data ?? []).map((t) => [String(t.id), String(t.name)])
+    );
+    const itemsByOrder = new Map<string, OrderItemRow[]>();
+    for (const row of itemRows) {
+      const list = itemsByOrder.get(row.order_id) ?? [];
+      list.push(row);
+      itemsByOrder.set(row.order_id, list);
+    }
+    const refundByOrder = new Map<string, Record<string, unknown>>();
+    for (const r of refundRows) {
+      refundByOrder.set(String(r.order_id), r);
+    }
+
+    voidRecords = cancelRows.map((raw) => {
+      const oid = String(raw.id);
+      const actorId =
+        (raw.paid_by as string | null) ??
+        (raw.cancelled_by as string | null) ??
+        null;
+      orderCashierEntries.push([oid, actorId]);
+      const items = itemsByOrder.get(oid) ?? [];
+      const ref = refundByOrder.get(oid);
+      const draft = buildFullOrderVoidDraft({
+        items: items.map((i) => ({
+          productId: i.product_id,
+          productName: i.product_name,
+          unitPrice: Number(i.unit_price),
+          qty: Number(i.qty),
+          lineTotal: Number(i.line_total),
+        })),
+        orderTotal: ref ? Number(ref.amount ?? 0) : Number(raw.total ?? 0),
+      });
+      return {
+        id: `fallback-${oid}`,
+        outletId: staff.outletId,
+        outletName,
+        orderId: oid,
+        orderNo: String(raw.order_no ?? "-"),
+        tableName: formatOrderDestinationLabel({
+          orderType: (raw.order_type as OrderType) ?? "dine_in",
+          tableName: raw.table_id ? tableMap.get(String(raw.table_id)) : null,
+          customerName: (raw.customer_name as string | null) ?? null,
+          fallbackNoTable: "-",
+        }),
+        voidScope: "full_order",
+        orderStatusAtVoid: ref ? "paid" : "pending",
+        productId: draft.productId,
+        productName: draft.productName,
+        qtyBefore: draft.qtyBefore,
+        qtyAfter: 0,
+        qtyCancelled: draft.qtyCancelled,
+        unitPrice: draft.unitPrice,
+        voidAmount: draft.voidAmount,
+        reasonCategory: String(ref?.reason_category ?? "other"),
+        reason: String(
+          ref?.reason ?? raw.cancel_reason ?? "Order dibatalkan"
+        ),
+        actorUserId: actorId,
+        actorName: actorId ? profileMap.get(actorId) ?? "Staf Kasir" : "-",
+        createdAt: String(raw.cancelled_at ?? raw.created_at),
+      };
+    });
+  }
+
+  const transactionActorIds = new Set<string>();
+  for (const rec of voidRecords) {
+    if (rec.actorUserId) transactionActorIds.add(rec.actorUserId);
+  }
+  const cashiers = buildOutletAccountOptions<UserRole>({
+    profiles: profileCandidates,
+    selectedOutletId: staff.outletId,
+    transactionActorIds,
+  });
+
+  return {
+    staff: {
+      userId: staff.userId,
+      fullName: staff.fullName,
+      role: staff.role,
+      outletId: staff.outletId,
+    },
+    outletName,
+    periodLabel: bounds?.label ?? "Semua Periode",
+    activeStartDate:
+      customRange?.startDateWib ?? periodBounds.startDateWib ?? null,
+    activeEndDate: customRange?.endDateWib ?? periodBounds.endDateWib ?? null,
+    isCustomRange: Boolean(customRange),
+    cashiers,
+    voidRecords,
+    orderCashierEntries,
     voidTableReady,
   };
 }

@@ -44,6 +44,7 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pemasukan"), true);
     assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pengeluaran"), true);
     assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pembukuan"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/closing-shift/pembatalan"), true);
     assert.equal(canRoleAccessPathname("cashier", "/order-manual"), true);
     assert.equal(canRoleAccessPathname("cashier", "/struk/ord-1"), true);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/transaksi"), true);

@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -14,7 +13,6 @@ import {
   Edit3,
   FileText,
   History,
-  LayoutGrid,
   Plus,
   Printer,
   RefreshCw,
@@ -25,6 +23,10 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import {
+  ClosingShiftSubmenuNav,
+  type ClosingShiftView,
+} from "@/components/closing-shift/closing-shift-submenu-nav";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { MenuSalesReportCard } from "@/components/shared/menu-sales-report-card";
@@ -80,13 +82,7 @@ import {
   type ShiftTransactionMetrics,
 } from "@/server/cashier-shift";
 
-export type ClosingShiftView =
-  | "all"
-  | "kas"
-  | "pemasukan"
-  | "pengeluaran"
-  | "pembukuan"
-  | "penjualan";
+export type { ClosingShiftView };
 
 const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
   name: string;
@@ -123,39 +119,6 @@ const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
     qty: "1 pack",
     amount: "15000",
     category: "Operasional Floor/Kasir",
-  },
-];
-
-const SUBMENU_TABS: ReadonlyArray<{
-  key: ClosingShiftView;
-  href: string;
-  label: string;
-}> = [
-  { key: "all", href: "/closing-shift", label: "All (Ringkasan & Struk)" },
-  {
-    key: "kas",
-    href: "/closing-shift/kas",
-    label: "Kas Awal, Kas Akhir & Penutup",
-  },
-  {
-    key: "pemasukan",
-    href: "/closing-shift/pemasukan",
-    label: "Pemasukan Kas",
-  },
-  {
-    key: "pengeluaran",
-    href: "/closing-shift/pengeluaran",
-    label: "Pengeluaran Kas",
-  },
-  {
-    key: "pembukuan",
-    href: "/closing-shift/pembukuan",
-    label: "Input Pembukuan",
-  },
-  {
-    key: "penjualan",
-    href: "/closing-shift/penjualan",
-    label: "Penjualan Menu",
   },
 ];
 
@@ -2338,36 +2301,7 @@ export function ClosingShiftWorkspace({
         </div>
 
         {/* Submenu Bar Website */}
-        <nav
-          aria-label="Navigasi Submenu Closing Shift"
-          className="flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800 pt-3"
-        >
-          {SUBMENU_TABS.map((tab) => {
-            const isActive = activeView === tab.key;
-            return (
-              <Link
-                key={tab.key}
-                href={tab.href}
-                className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors ${
-                  isActive
-                    ? "bg-[#1B5E86] text-white shadow-xs"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                }`}
-              >
-                {tab.key === "all" && <LayoutGrid className="h-4 w-4" />}
-                {tab.key === "kas" && <Wallet className="h-4 w-4" />}
-                {tab.key === "pemasukan" && (
-                  <ArrowDownCircle className="h-4 w-4" />
-                )}
-                {tab.key === "pengeluaran" && (
-                  <ArrowUpCircle className="h-4 w-4" />
-                )}
-                {tab.key === "pembukuan" && <BookOpen className="h-4 w-4" />}
-                <span>{tab.label}</span>
-              </Link>
-            );
-          })}
-        </nav>
+        <ClosingShiftSubmenuNav activeView={activeView} />
       </div>
 
       {!initialData.draftTableReady && (
