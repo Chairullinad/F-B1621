@@ -1,6 +1,7 @@
 "use client";
 
 import { encodeEscPosBytesToBase64 } from "./escpos";
+import { selectMatchingPermittedBluetoothDevice } from "./printers";
 
 interface BluetoothCharacteristicPropertiesLike {
   write?: boolean;
@@ -461,7 +462,29 @@ async function attachStationDeviceConnection(
     }
   }
 
-  const server = await connectGattWithRetry(device, 2);
+  let server: BluetoothRemoteGATTServerLike;
+  try {
+    server = await connectGattWithRetry(device, 2);
+  } catch (initialErr) {
+    // Sebagian tablet Android / chip BLE hanya stabil 1 koneksi GATT aktif sekaligus.
+    // Jika gagal membuka GATT ke printer ini sementara printer fisik lain masih memegang GATT,
+    // bebaskan GATT printer lain yang sedang idle lalu coba sambungkan ulang sekali lagi.
+    const otherActivePhysical = Array.from(stationConnections.values()).filter(
+      (conn) => conn.device.id !== device.id && conn.device.gatt?.connected
+    );
+    if (otherActivePhysical.length === 0) {
+      throw initialErr;
+    }
+    for (const other of otherActivePhysical) {
+      try {
+        other.device.gatt?.disconnect();
+      } catch {
+        // Abaikan error pemutusan GATT sebelumnya
+      }
+    }
+    await delay(240);
+    server = await connectGattWithRetry(device, 2);
+  }
   const characteristic = await resolveWritableCharacteristic(server);
   const deviceName = device.name?.trim() || "Printer Thermal Bluetooth";
 
@@ -509,50 +532,51 @@ function ensureBluetoothAvailable(): NavigatorBluetoothLike {
   return bt;
 }
 
+function collectClaimedDeviceIdsExcluding(
+  excludeStationId: string
+): Set<string> {
+  const claimed = new Set<string>();
+  for (const [slotId, conn] of stationConnections.entries()) {
+    if (slotId !== excludeStationId) {
+      claimed.add(conn.device.id);
+    }
+  }
+  for (const [slotId, dev] of stationDevices.entries()) {
+    if (slotId !== excludeStationId) {
+      claimed.add(dev.id);
+    }
+  }
+  for (const [slotId, meta] of Object.entries(loadStationRegistryMap())) {
+    if (slotId !== excludeStationId) {
+      claimed.add(meta.deviceId);
+    }
+  }
+  return claimed;
+}
+
 function findMatchingPermittedDevice(
   permittedDevices: ReadonlyArray<BluetoothDeviceLike>,
   target: {
+    stationId: string;
     btDeviceId?: string | null;
     btDeviceName?: string | null;
     localMeta?: { deviceId: string; deviceName: string } | null;
   }
 ): BluetoothDeviceLike | undefined {
-  const candidateIds = [target.localMeta?.deviceId, target.btDeviceId].filter(
-    (v): v is string => typeof v === "string" && v.length > 0
-  );
-
-  for (const id of candidateIds) {
-    const foundCached = knownDevicesById.get(id);
-    if (foundCached) return foundCached;
-
-    const foundById = permittedDevices.find((d) => d.id === id);
-    if (foundById) return foundById;
+  const poolMap = new Map<string, BluetoothDeviceLike>();
+  for (const dev of knownDevicesById.values()) {
+    poolMap.set(dev.id, dev);
+  }
+  for (const dev of permittedDevices) {
+    poolMap.set(dev.id, dev);
   }
 
-  const candidateName = (
-    target.btDeviceName ??
-    target.localMeta?.deviceName ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  if (candidateName) {
-    const cachedByName = Array.from(knownDevicesById.values()).filter(
-      (d) => (d.name ?? "").trim().toLowerCase() === candidateName
-    );
-    if (cachedByName.length === 1) {
-      return cachedByName[0];
-    }
-
-    const matchedByName = permittedDevices.filter(
-      (d) => (d.name ?? "").trim().toLowerCase() === candidateName
-    );
-    if (matchedByName.length === 1) {
-      return matchedByName[0];
-    }
-  }
-
-  return undefined;
+  return selectMatchingPermittedBluetoothDevice(Array.from(poolMap.values()), {
+    btDeviceId: target.btDeviceId,
+    btDeviceName: target.btDeviceName,
+    localMeta: target.localMeta,
+    claimedDeviceIds: collectClaimedDeviceIdsExcluding(target.stationId),
+  });
 }
 
 async function resolveCachedOrPermittedDeviceForTarget(
@@ -583,6 +607,7 @@ async function resolveCachedOrPermittedDeviceForTarget(
     }
     return (
       findMatchingPermittedDevice(permittedDevices, {
+        stationId: target.stationId,
         btDeviceId: target.btDeviceId,
         btDeviceName: target.btDeviceName,
         localMeta,
@@ -633,6 +658,7 @@ export async function tryReconnectStationPrinters(
       const matched =
         stationDevices.get(target.stationId) ??
         findMatchingPermittedDevice(permittedDevices, {
+          stationId: target.stationId,
           btDeviceId: target.btDeviceId,
           btDeviceName: target.btDeviceName,
           localMeta,
@@ -1009,7 +1035,7 @@ export async function printOrderToStations(
       }
 
       if (i + 1 < jobs.length) {
-        await delay(180);
+        await delay(240);
       }
     }
 

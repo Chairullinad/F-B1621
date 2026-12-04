@@ -12,8 +12,6 @@ import {
   ChefHat,
   ChevronDown,
   ChevronUp,
-  ClipboardCheck,
-  Coffee,
   Printer,
   Receipt,
   Settings,
@@ -190,12 +188,13 @@ export function ReceiptPrintView({
         if (
           savedMode === "both" ||
           savedMode === "customer" ||
-          savedMode === "bar" ||
-          savedMode === "checker" ||
           savedMode === "kitchen"
         ) {
           resolvedMode = savedMode;
           setPrintMode(savedMode);
+        } else if (savedMode === "bar" || savedMode === "checker") {
+          resolvedMode = "kitchen";
+          setPrintMode("kitchen");
         }
       }
     } catch {
@@ -927,32 +926,18 @@ export function ReceiptPrintView({
             <Button
               type="button"
               size="sm"
-              variant={printMode === "bar" ? "default" : "outline"}
-              className="min-h-[44px]"
-              onClick={() => updatePrintMode("bar")}
-            >
-              <Coffee className="mr-1.5 h-3.5 w-3.5" />
-              Daftar Menu Bar
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={printMode === "checker" ? "default" : "outline"}
-              className="min-h-[44px]"
-              onClick={() => updatePrintMode("checker")}
-            >
-              <ClipboardCheck className="mr-1.5 h-3.5 w-3.5" />
-              Daftar Menu Checker
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={printMode === "kitchen" ? "default" : "outline"}
+              variant={
+                printMode === "kitchen" ||
+                printMode === "bar" ||
+                printMode === "checker"
+                  ? "default"
+                  : "outline"
+              }
               className="min-h-[44px]"
               onClick={() => updatePrintMode("kitchen")}
             >
               <ChefHat className="mr-1.5 h-3.5 w-3.5" />
-              Tiket Kitchen Saja
+              Tiket Kitchen / Bar / Checker
             </Button>
           </div>
         )}

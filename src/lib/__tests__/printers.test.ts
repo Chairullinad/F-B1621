@@ -11,6 +11,8 @@ import {
   filterPrinterStations,
   inferStationRoleFromName,
   mapPrinterStationRow,
+  resolveStationsForSlipMode,
+  selectMatchingPermittedBluetoothDevice,
 } from "../printers.ts";
 import type { OrderReceiptDetail } from "../../server/cashier.ts";
 
@@ -276,5 +278,69 @@ describe("src/lib/printers.ts", () => {
     assert.equal(jobs.length, 2);
     assert.ok(Buffer.from(jobs[0]!.bytes).toString("ascii").includes("BAR: BAR MINUMAN"));
     assert.ok(Buffer.from(jobs[1]!.bytes).toString("ascii").includes("DAPUR: DAPUR UTAMA"));
+  });
+
+  it("mencocokkan 2 printer Bluetooth dengan nama model yang sama ke slot berbeda dan menyaring station per mode slip", () => {
+    const devices = [
+      { id: "dev-front-1", name: "RPP02N" },
+      { id: "dev-kitchen-2", name: "RPP02N" },
+    ];
+
+    const first = selectMatchingPermittedBluetoothDevice(devices, {
+      btDeviceId: "foreign-tablet-id-1",
+      btDeviceName: "RPP02N",
+      claimedDeviceIds: new Set<string>(),
+    });
+    assert.equal(first?.id, "dev-front-1");
+
+    const second = selectMatchingPermittedBluetoothDevice(devices, {
+      btDeviceId: "foreign-tablet-id-2",
+      btDeviceName: "RPP02N",
+      claimedDeviceIds: new Set<string>(["dev-front-1"]),
+    });
+    assert.equal(second?.id, "dev-kitchen-2");
+
+    const outletMap = new Map([["o1", "Latte Space"]]);
+    const stations = [
+      mapPrinterStationRow(
+        {
+          id: "s-kasir",
+          outlet_id: "o1",
+          station_name: "Kasir Depan",
+          station_role: "cashier",
+          print_template: "standard",
+          paper_size: "58mm",
+          is_active: true,
+          deleted_at: null,
+        },
+        outletMap
+      ),
+      mapPrinterStationRow(
+        {
+          id: "s-dapur",
+          outlet_id: "o1",
+          station_name: "Dapur",
+          station_role: "kitchen",
+          print_template: "compact",
+          paper_size: "58mm",
+          is_active: true,
+          deleted_at: null,
+        },
+        outletMap
+      ),
+    ];
+
+    assert.deepEqual(
+      resolveStationsForSlipMode(stations, "both").map((s) => s.id),
+      ["s-kasir", "s-dapur"]
+    );
+    assert.deepEqual(
+      resolveStationsForSlipMode(stations, "customer").map((s) => s.id),
+      ["s-kasir"]
+    );
+    assert.deepEqual(
+      resolveStationsForSlipMode(stations, "kitchen").map((s) => s.id),
+      ["s-dapur"]
+    );
   });
 });

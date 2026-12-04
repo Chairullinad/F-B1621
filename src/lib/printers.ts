@@ -219,3 +219,79 @@ export function buildSamplePrinterPreviewLines(params: {
   lines.push(divider);
   return lines;
 }
+
+/**
+ * Memilih perangkat Bluetooth Web Bluetooth yang cocok untuk sebuah station:
+ * 1) Utamakan kecocokan `deviceId` lokal / database.
+ * 2) Jika jatuh ke kecocokan nama dan ada >=2 printer model bernama sama,
+ *    prioritaskan perangkat yang belum diklaim oleh station lain.
+ */
+export function selectMatchingPermittedBluetoothDevice<
+  T extends { id: string; name?: string | null },
+>(
+  permittedDevices: ReadonlyArray<T>,
+  target: {
+    btDeviceId?: string | null;
+    btDeviceName?: string | null;
+    localMeta?: { deviceId: string; deviceName: string } | null;
+    claimedDeviceIds?: ReadonlySet<string>;
+  }
+): T | undefined {
+  const candidateIds = [target.localMeta?.deviceId, target.btDeviceId].filter(
+    (v): v is string => typeof v === "string" && v.length > 0
+  );
+
+  for (const id of candidateIds) {
+    const foundById = permittedDevices.find((d) => d.id === id);
+    if (foundById) return foundById;
+  }
+
+  const candidateName = (
+    target.btDeviceName ??
+    target.localMeta?.deviceName ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (candidateName) {
+    const matchedByName = permittedDevices.filter(
+      (d) => (d.name ?? "").trim().toLowerCase() === candidateName
+    );
+    if (matchedByName.length === 1) {
+      return matchedByName[0];
+    }
+    if (matchedByName.length > 1) {
+      const unclaimed = target.claimedDeviceIds
+        ? matchedByName.filter((d) => !target.claimedDeviceIds!.has(d.id))
+        : matchedByName;
+      return unclaimed[0] ?? matchedByName[0];
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Menentukan daftar station aktif tujuan cetak berdasarkan mode slip terpilih
+ * pada dialog cetak kasir.
+ */
+export function resolveStationsForSlipMode(
+  stations: ReadonlyArray<PrinterStationView>,
+  mode: "both" | "customer" | "kitchen" | "bar" | "checker"
+): PrinterStationView[] {
+  const active = stations.filter((s) => s.deletedAt === null && s.isActive);
+  if (active.length === 0) return [];
+
+  if (mode === "customer") {
+    const cashiers = active.filter((s) => s.stationRole === "cashier");
+    return cashiers.length > 0 ? cashiers : active;
+  }
+
+  if (mode === "kitchen" || mode === "bar" || mode === "checker") {
+    const nonCashiers = active.filter((s) => s.stationRole !== "cashier");
+    return nonCashiers.length > 0 ? nonCashiers : active;
+  }
+
+  return active;
+}

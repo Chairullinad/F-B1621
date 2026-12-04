@@ -18,6 +18,7 @@ import {
   QrCode,
   ReceiptText,
   ShoppingBag,
+  UserRound,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -125,7 +126,11 @@ export function ManualOrderPos({
     orderId?: string;
     orderNo?: string;
     isOpenBill?: boolean;
+    needsCustomerName?: boolean;
+    pendingAction?: "submit_paid" | "create_open_bill";
   } | null>(null);
+  const [modalCustomerName, setModalCustomerName] = useState<string>("");
+  const [modalNameError, setModalNameError] = useState<string | null>(null);
   const printController = useCashierPrintController(
     initialData.printerStations
   );
@@ -384,16 +389,27 @@ export function ManualOrderPos({
     );
   }
 
-  function validateCustomerNameOrNotify(): string | null {
-    const trimmed = customerName.trim();
+  function validateCustomerNameOrNotify(
+    pendingAction: "submit_paid" | "create_open_bill",
+    overrideCustomerName?: string
+  ): string | null {
+    const rawName =
+      typeof overrideCustomerName === "string"
+        ? overrideCustomerName
+        : customerName;
+    const trimmed = rawName.trim();
     if (trimmed.length < 2) {
       const msg =
-        "Isi kolom Atas Nama pelanggan terlebih dahulu (minimal 2 karakter).";
+        "Masukkan Atas Nama pelanggan langsung di sini (minimal 2 karakter).";
       setErrorMsg(msg);
+      setModalCustomerName(trimmed);
+      setModalNameError(null);
       setPaymentResultModal({
         status: "error",
         title: "Atas Nama Wajib Diisi",
         message: msg,
+        needsCustomerName: true,
+        pendingAction,
       });
       return null;
     }
@@ -409,9 +425,36 @@ export function ManualOrderPos({
     }));
   }
 
+  function handleSubmitModalCustomerName(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = modalCustomerName.trim();
+    if (trimmed.length < 2) {
+      setModalNameError("Minimal 2 karakter agar bisa disimpan ke pesanan.");
+      return;
+    }
+    const action = paymentResultModal?.pendingAction;
+    setCustomerName(trimmed);
+    setErrorMsg(null);
+    setModalNameError(null);
+    setPaymentResultModal(null);
+
+    if (action === "create_open_bill") {
+      void executeCreateOpenBill(trimmed);
+    } else {
+      void executeSubmitOrder(trimmed);
+    }
+  }
+
   async function handleSubmitOrder() {
+    await executeSubmitOrder();
+  }
+
+  async function executeSubmitOrder(overrideCustomerName?: string) {
     if (cart.length === 0) return;
-    const cleanCustomerName = validateCustomerNameOrNotify();
+    const cleanCustomerName = validateCustomerNameOrNotify(
+      "submit_paid",
+      overrideCustomerName
+    );
     if (!cleanCustomerName) return;
 
     if (isEntertainMode && entertainReason.trim().length < 3) {
@@ -513,8 +556,15 @@ export function ManualOrderPos({
   }
 
   async function handleCreateOpenBill() {
+    await executeCreateOpenBill();
+  }
+
+  async function executeCreateOpenBill(overrideCustomerName?: string) {
     if (cart.length === 0) return;
-    const cleanCustomerName = validateCustomerNameOrNotify();
+    const cleanCustomerName = validateCustomerNameOrNotify(
+      "create_open_bill",
+      overrideCustomerName
+    );
     if (!cleanCustomerName) return;
 
     setIsSubmitting(true);
@@ -1672,6 +1722,10 @@ export function ManualOrderPos({
                 <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
                   <CheckCircle2 className="h-8 w-8" />
                 </div>
+              ) : paymentResultModal.needsCustomerName ? (
+                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                  <UserRound className="h-8 w-8" />
+                </div>
               ) : (
                 <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">
                   <AlertCircle className="h-8 w-8" />
@@ -1718,24 +1772,29 @@ export function ManualOrderPos({
             <div className="mt-5 flex flex-col gap-2">
               {paymentResultModal.status === "success" ? (
                 <>
-                  {paymentResultModal.isOpenBill && paymentResultModal.orderId && (
+                  {paymentResultModal.orderId && (
                     <Button
                       type="button"
                       variant="outline"
                       onClick={() => {
                         const ordId = paymentResultModal.orderId!;
-                        const ordNo = paymentResultModal.orderNo ?? "Open Bill";
+                        const ordNo = paymentResultModal.orderNo ?? "Order";
+                        const openBillFlag = Boolean(
+                          paymentResultModal.isOpenBill
+                        );
                         setPaymentResultModal(null);
                         setPrintDialogTarget({
                           orderId: ordId,
                           orderNo: ordNo,
-                          isOpenBill: true,
+                          isOpenBill: openBillFlag,
                         });
                       }}
                       className="min-h-11 w-full border-emerald-400 font-semibold text-emerald-900 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-200 dark:hover:bg-emerald-950/50"
                     >
                       <Printer className="mr-1.5 h-4 w-4" />
-                      Cetak Tiket Station (Bar/Checker/Dapur)
+                      {paymentResultModal.isOpenBill
+                        ? "Cetak Tiket Station (Bar/Checker/Dapur)"
+                        : "Cetak Struk & Station Printer"}
                     </Button>
                   )}
                   <div className="flex gap-2">
@@ -1766,6 +1825,54 @@ export function ManualOrderPos({
                     </Button>
                   </div>
                 </>
+              ) : paymentResultModal.needsCustomerName ? (
+                <form
+                  onSubmit={handleSubmitModalCustomerName}
+                  className="space-y-3"
+                >
+                  <div>
+                    <Input
+                      type="text"
+                      autoFocus
+                      aria-label="Atas Nama Pelanggan (Pop-up)"
+                      placeholder="Masukkan Atas Nama pelanggan (cth: Kak Budi)..."
+                      value={modalCustomerName}
+                      maxLength={80}
+                      onChange={(e) => {
+                        setModalCustomerName(e.target.value);
+                        if (modalNameError) setModalNameError(null);
+                      }}
+                      className="h-11 font-semibold"
+                    />
+                    {modalNameError && (
+                      <p className="mt-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                        {modalNameError}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setPaymentResultModal(null);
+                        setModalNameError(null);
+                      }}
+                      className="min-h-11 flex-1 font-semibold"
+                    >
+                      Tutup
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="min-h-11 flex-[1.5] bg-emerald-700 font-bold text-white hover:bg-emerald-800"
+                    >
+                      {paymentResultModal.pendingAction === "create_open_bill"
+                        ? "Simpan & Buat Open Bill"
+                        : "Simpan & Buat Order"}
+                    </Button>
+                  </div>
+                </form>
               ) : (
                 <Button
                   type="button"

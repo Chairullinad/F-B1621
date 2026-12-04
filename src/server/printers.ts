@@ -128,6 +128,14 @@ function isMissingPrinterTableError(message: string): boolean {
   );
 }
 
+function revalidatePrinterRelatedPaths(): void {
+  revalidatePath("/dashboard/printer");
+  revalidatePath("/kasir");
+  revalidatePath("/order-manual");
+  revalidatePath("/dapur");
+  revalidatePath("/struk", "layout");
+}
+
 /**
  * Mengambil data halaman Pengaturan Printer.
  * Owner dapat melihat semua cabang; non-owner selalu terkunci pada cabang tugasnya.
@@ -346,8 +354,7 @@ export async function createPrinterStationAction(
     };
   }
 
-  revalidatePath("/dashboard/printer");
-  revalidatePath("/struk", "layout");
+  revalidatePrinterRelatedPaths();
   return {
     ok: true,
     stationId: String(inserted.id),
@@ -433,8 +440,7 @@ export async function updatePrinterStationAction(
     return { ok: false, message: "Printer tidak ditemukan." };
   }
 
-  revalidatePath("/dashboard/printer");
-  revalidatePath("/struk", "layout");
+  revalidatePrinterRelatedPaths();
   return {
     ok: true,
     message: `Pengaturan printer "${parsed.data.stationName}" berhasil diperbarui.`,
@@ -483,8 +489,7 @@ export async function archivePrinterStationAction(rawInput: {
     return { ok: false, message: "Printer tidak ditemukan atau sudah diarsipkan." };
   }
 
-  revalidatePath("/dashboard/printer");
-  revalidatePath("/struk", "layout");
+  revalidatePrinterRelatedPaths();
   return {
     ok: true,
     message: `Printer "${archived.station_name}" dipindahkan ke Arsip.`,
@@ -532,8 +537,7 @@ export async function restorePrinterStationAction(rawInput: {
     return { ok: false, message: "Printer tidak ditemukan." };
   }
 
-  revalidatePath("/dashboard/printer");
-  revalidatePath("/struk", "layout");
+  revalidatePrinterRelatedPaths();
   return {
     ok: true,
     message: `Printer "${restored.station_name}" diaktifkan kembali.`,
@@ -594,8 +598,7 @@ export async function bindPrinterBluetoothDeviceAction(
     };
   }
 
-  revalidatePath("/dashboard/printer");
-  revalidatePath("/struk", "layout");
+  revalidatePrinterRelatedPaths();
   return {
     ok: true,
     message: parsed.data.btDeviceId

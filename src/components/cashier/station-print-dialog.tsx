@@ -8,8 +8,6 @@ import {
   BluetoothOff,
   CheckCircle2,
   ChefHat,
-  ClipboardCheck,
-  Coffee,
   ExternalLink,
   Loader2,
   Printer,
@@ -57,6 +55,7 @@ import {
 } from "@/lib/print-preferences";
 import {
   PRINTER_STATION_ROLE_SHORT_LABELS,
+  resolveStationsForSlipMode,
   type PrinterStationView,
 } from "@/lib/printers";
 import {
@@ -82,27 +81,17 @@ const SLIP_MODE_OPTIONS: ReadonlyArray<{
     desc: "Struk rincian harga pelanggan",
   },
   {
-    mode: "bar",
-    label: "Menu Bar",
-    desc: "Daftar item & catatan untuk station Bar",
-  },
-  {
-    mode: "checker",
-    label: "Menu Checker",
-    desc: "Daftar cek meja sebelum diantar",
-  },
-  {
     mode: "kitchen",
-    label: "Tiket Kitchen",
-    desc: "Tiket masak dapur tanpa harga",
+    label: "Tiket Kitchen / Bar / Checker",
+    desc: "Daftar menu & catatan tanpa harga untuk Dapur, Bar, & Checker",
   },
 ];
 
 function renderSlipModeIcon(mode: ReceiptPrintMode) {
   if (mode === "customer") return <Receipt className="h-3.5 w-3.5" />;
-  if (mode === "bar") return <Coffee className="h-3.5 w-3.5" />;
-  if (mode === "checker") return <ClipboardCheck className="h-3.5 w-3.5" />;
-  if (mode === "kitchen") return <ChefHat className="h-3.5 w-3.5" />;
+  if (mode === "kitchen" || mode === "bar" || mode === "checker") {
+    return <ChefHat className="h-3.5 w-3.5" />;
+  }
   return <Printer className="h-3.5 w-3.5" />;
 }
 
@@ -110,6 +99,42 @@ export interface AutoPrintDispatchResult {
   attempted: boolean;
   ok: boolean;
   summaryText: string;
+}
+
+function summarizeMultiStationOutcomes(
+  outcomes: ReadonlyArray<StationPrintOutcome>,
+  prefix: string
+): {
+  allOk: boolean;
+  anyOk: boolean;
+  text: string;
+} {
+  const succeeded = outcomes.filter((o) => o.ok);
+  const failed = outcomes.filter((o) => !o.ok);
+  const okNames = succeeded.map((o) =>
+    o.deviceName ? `${o.stationName} (${o.deviceName})` : o.stationName
+  );
+  const failNames = failed.map((o) => o.stationName);
+
+  if (failed.length === 0 && succeeded.length > 0) {
+    return {
+      allOk: true,
+      anyOk: true,
+      text: `${prefix} terkirim ke: ${okNames.join(" + ")}.`,
+    };
+  }
+  if (succeeded.length > 0 && failed.length > 0) {
+    return {
+      allOk: false,
+      anyOk: true,
+      text: `${prefix} terkirim ke ${okNames.join(" + ")}, TETAPI belum tercetak di: ${failNames.join(", ")}.`,
+    };
+  }
+  return {
+    allOk: false,
+    anyOk: false,
+    text: `${prefix} gagal ke: ${failNames.join(", ")}. Pastikan printer Bluetooth tersambung di perangkat ini.`,
+  };
 }
 
 /**
@@ -252,20 +277,25 @@ export function useCashierPrintController(
           });
 
           const res = await printOrderToStations(jobs);
-          const successNames = res.outcomes
-            .filter((o) => o.ok)
-            .map((o) => o.stationName);
+          const summary = summarizeMultiStationOutcomes(
+            res.outcomes,
+            "Auto-cetak"
+          );
 
-          if (res.successCount > 0) {
+          if (summary.anyOk) {
             void recordReceiptReprintAction({ orderId: receipt.orderId }).catch(
               () => undefined
             );
-            const msg =
-              res.failureCount === 0
-                ? `Auto-cetak terkirim ke: ${successNames.join(" + ")}.`
-                : `Auto-cetak ke ${successNames.join(" + ")} (${res.failureCount} station belum terhubung).`;
-            toast.success(msg);
-            return { attempted: true, ok: true, summaryText: msg };
+            if (summary.allOk) {
+              toast.success(summary.text);
+            } else {
+              toast.warning(summary.text);
+            }
+            return {
+              attempted: true,
+              ok: summary.allOk,
+              summaryText: summary.text,
+            };
           }
 
           return {
@@ -680,7 +710,7 @@ export function CashierPrinterToolbar({
 
 /**
  * Dialog Pilihan Cetak Struk & Station sebelum mencetak dari Kasir / Order Manual:
- * - Memilih APA yang dicetak (Struk Kasir, Daftar Menu Bar, Daftar Menu Checker, Tiket Kitchen, atau Depan + Dapur)
+ * - Memilih APA yang dicetak (Depan + Dapur, Struk Kasir, atau Tiket Kitchen / Bar / Checker)
  * - Memilih KEMANA dicetak (Printer Station tertentu atau Cetak Otomatis ke semua station terkait)
  */
 export function StationPrintDialog({
@@ -768,6 +798,11 @@ export function StationPrintDialog({
     });
   }, [receipt, paperSize, slipMode, onlyLatestBatch]);
 
+  const targetStationsForSlip = useMemo(
+    () => (receipt ? resolveStationsForSlipMode(activeStations, slipMode) : []),
+    [receipt, activeStations, slipMode]
+  );
+
   if (!open || !orderId) return null;
 
   const hasBatchHistory =
@@ -792,25 +827,29 @@ export function StationPrintDialog({
         });
         const res = await printOrderToStations(jobs);
         setOutcomes(res.outcomes);
-        if (res.successCount > 0) {
+        const summary = summarizeMultiStationOutcomes(
+          res.outcomes,
+          "Cetak otomatis"
+        );
+        if (summary.anyOk) {
           void recordReceiptReprintAction({ orderId: receipt.orderId }).catch(
             () => undefined
           );
-          const printed = res.outcomes
-            .filter((o) => o.ok)
-            .map((o) => `${o.stationName} (${o.deviceName})`)
-            .join(", ");
-          const msg = `Berhasil cetak ke ${res.successCount}/${targetStations.length} printer: ${printed}`;
           setStatusMessage({
-            type: res.failureCount === 0 ? "success" : "error",
-            text: msg,
+            type: summary.allOk ? "success" : "error",
+            text: summary.text,
           });
-          toast.success(`Tercetak ke ${res.successCount} station.`);
+          if (summary.allOk) {
+            toast.success(summary.text);
+          } else {
+            toast.warning(summary.text);
+          }
         } else {
           setStatusMessage({
             type: "error",
             text: "Belum ada printer station yang tersambung. Klik Hubungkan BT di station tujuan atau gunakan RawBT / Browser.",
           });
+          toast.error(summary.text);
         }
         return;
       }
@@ -850,14 +889,7 @@ export function StationPrintDialog({
         paperSize: station.paperSize,
         mode: slipMode,
         stationName: station.stationName,
-        stationRole:
-          slipMode === "bar"
-            ? "bar"
-            : slipMode === "checker"
-              ? "checker"
-              : slipMode === "kitchen"
-                ? "kitchen"
-                : effectiveRole,
+        stationRole: effectiveRole,
         printTemplate: station.printTemplate,
         onlyLatestKitchenBatch:
           slipMode === "customer" ? false : onlyLatestBatch,
@@ -889,7 +921,54 @@ export function StationPrintDialog({
     if (!receipt) return;
     setBusyAction("default-bt");
     setStatusMessage(null);
+    setOutcomes([]);
     try {
+      if (targetStationsForSlip.length > 0) {
+        const jobs =
+          slipMode === "both"
+            ? buildStationPrintJobsForOrder({
+                receipt,
+                stations: targetStationsForSlip,
+                onlyLatestKitchenBatch: onlyLatestBatch,
+              })
+            : targetStationsForSlip.map((station) => ({
+                stationId: station.id,
+                stationName: station.stationName,
+                btDeviceId: station.btDeviceId,
+                btDeviceName: station.btDeviceName,
+                bytes: buildOrderReceiptEscPosBytes(receipt, {
+                  paperSize: station.paperSize,
+                  mode: slipMode,
+                  stationName: station.stationName,
+                  stationRole: resolveEffectiveStationRole(station),
+                  printTemplate: station.printTemplate,
+                  onlyLatestKitchenBatch:
+                    slipMode === "customer" ? false : onlyLatestBatch,
+                }),
+              }));
+
+        const res = await printOrderToStations(jobs);
+        setOutcomes(res.outcomes);
+        const summary = summarizeMultiStationOutcomes(res.outcomes, "Cetak slip");
+        if (summary.anyOk) {
+          void recordReceiptReprintAction({ orderId: receipt.orderId }).catch(
+            () => undefined
+          );
+        }
+        setStatusMessage({
+          type: summary.allOk ? "success" : "error",
+          text: summary.text,
+        });
+        if (summary.allOk) {
+          toast.success(summary.text);
+        } else if (summary.anyOk) {
+          toast.warning(summary.text);
+        } else {
+          toast.error(summary.text);
+        }
+        return;
+      }
+
       const payload = buildOrderReceiptEscPosBytes(receipt, {
         paperSize,
         mode: slipMode,
@@ -1064,9 +1143,14 @@ export function StationPrintDialog({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   {SLIP_MODE_OPTIONS.map((opt) => {
-                    const selected = slipMode === opt.mode;
+                    const selected =
+                      opt.mode === "kitchen"
+                        ? slipMode === "kitchen" ||
+                          slipMode === "bar" ||
+                          slipMode === "checker"
+                        : slipMode === opt.mode;
                     return (
                       <button
                         key={opt.mode}
@@ -1163,6 +1247,20 @@ export function StationPrintDialog({
                   </div>
                 )}
 
+                {activeStations.length === 0 && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Belum ada station aktif di cabang ini (cetak default hanya mengirim ke 1 printer).
+                    </span>
+                    <Link
+                      href="/dashboard/printer"
+                      className="font-bold underline hover:text-amber-950 dark:hover:text-amber-100"
+                    >
+                      Atur Multi-Printer &rarr;
+                    </Link>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button
                     type="button"
@@ -1175,7 +1273,9 @@ export function StationPrintDialog({
                     <Bluetooth className="mr-1.5 h-3.5 w-3.5 text-[#1E88E5]" />
                     {busyAction === "default-bt"
                       ? "Mencetak..."
-                      : "Cetak Bluetooth (Printer Depan/Default)"}
+                      : targetStationsForSlip.length > 0
+                        ? `Cetak Bluetooth (${targetStationsForSlip.map((s) => s.stationName).join(" + ")})`
+                        : "Cetak Bluetooth (Printer Default)"}
                   </Button>
                   <Button
                     type="button"
