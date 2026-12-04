@@ -1,14 +1,18 @@
 "use server";
 
-import { parseWibDateRange } from "@/lib/datetime";
+import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import {
   filterVisibleOutletsForStaff,
   resolveScopedSingleOutletId,
 } from "@/lib/outlets";
+import {
+  summarizeTransactionsByWibDay,
+  type DailyTransactionReportSummary,
+} from "@/lib/report-daily";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus, PaymentMethod, UserRole } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
-import { fetchAllPaginated } from "@/server/query-helpers";
+import { fetchAllPaginated, fetchInChunksPaginated } from "@/server/query-helpers";
 
 export interface HourlySalesPoint {
   hour: string; // e.g. "10:00"
@@ -107,11 +111,18 @@ export interface EsbDashboardAnalyticsData {
   };
   topProducts: TopProductView[];
   bestOutlets: OutletPerformanceView[];
+  dailySalesSummary: DailyTransactionReportSummary;
   businessTips: BusinessTipsData;
 }
 
 function getWibPeriodBounds(period: "today" | "month"): {
-  current: { startIso: string; endIso: string; label: string };
+  current: {
+    startIso: string;
+    endIso: string;
+    label: string;
+    startDateWib: string;
+    endDateWib: string;
+  };
   previous: { startIso: string; endIso: string };
 } {
   const wibOffsetMs = 7 * 60 * 60 * 1000;
@@ -135,11 +146,14 @@ function getWibPeriodBounds(period: "today" | "month"): {
       dateStyle: "medium",
     });
 
+    const todayStr = toWibDateString(new Date(curStartMs));
     return {
       current: {
         startIso: new Date(curStartMs).toISOString(),
         endIso: new Date(curEndMs).toISOString(),
         label: `Hari Ini (${formatter.format(new Date(curStartMs))})`,
+        startDateWib: todayStr,
+        endDateWib: todayStr,
       },
       previous: {
         startIso: new Date(prevStartMs).toISOString(),
@@ -148,10 +162,9 @@ function getWibPeriodBounds(period: "today" | "month"): {
     };
   }
 
-  // Month
+  // Month: tanggal 1 s/d hari berjalan WIB (auto-update)
   const curStartMs = Date.UTC(year, month, 1, 0, 0, 0, 0) - wibOffsetMs;
-  const nextMonthStartMs = Date.UTC(year, month + 1, 1, 0, 0, 0, 0) - wibOffsetMs;
-  const curEndMs = nextMonthStartMs - 1;
+  const curEndMs = Date.UTC(year, month, date, 23, 59, 59, 999) - wibOffsetMs;
 
   // Previous Month
   const prevStartMs = Date.UTC(year, month - 1, 1, 0, 0, 0, 0) - wibOffsetMs;
@@ -167,7 +180,9 @@ function getWibPeriodBounds(period: "today" | "month"): {
     current: {
       startIso: new Date(curStartMs).toISOString(),
       endIso: new Date(curEndMs).toISOString(),
-      label: `Bulan ${monthFormatter.format(new Date(curStartMs))}`,
+      label: `Bulan ${monthFormatter.format(new Date(curStartMs))} (Tgl 1–${date})`,
+      startDateWib: toWibDateString(new Date(curStartMs)),
+      endDateWib: toWibDateString(new Date(curEndMs)),
     },
     previous: {
       startIso: new Date(prevStartMs).toISOString(),
@@ -197,13 +212,15 @@ export async function getEsbDashboardAnalytics(params?: {
   const admin = createSupabaseAdminClient();
 
   const customRange = parseWibDateRange(params?.startDate, params?.endDate);
-  const selectedPeriod = params?.period ?? "today";
+  const selectedPeriod = params?.period ?? "month";
   const bounds = customRange
     ? {
         current: {
           startIso: customRange.startIso,
           endIso: customRange.endIso,
           label: customRange.label,
+          startDateWib: customRange.startDateWib,
+          endDateWib: customRange.endDateWib,
         },
         previous: {
           startIso: customRange.prevStartIso,
@@ -291,27 +308,61 @@ export async function getEsbDashboardAnalytics(params?: {
 
   const curOrderIds = curOrders.map((o) => String(o.id));
 
-  // Ambil payments & order items untuk periode saat ini
-  const [paymentsRes, itemsRes, refundsRes, qrisAuditsRes] = curOrderIds.length > 0
-    ? await Promise.all([
-        admin.from("payments").select("order_id, method, amount_received").in("order_id", curOrderIds),
-        admin.from("order_items").select("order_id, product_id, product_name, unit_price, qty, line_total").in("order_id", curOrderIds),
-        admin.from("refunds").select("order_id, amount").in("order_id", curOrderIds),
+  // Ambil payments & order items untuk periode saat ini (dipecah chunk aman <= 40 UUID)
+  const [paymentRows, itemRows, refundRows, qrisAuditRows] = await Promise.all([
+    fetchInChunksPaginated<{ order_id: string; method: PaymentMethod }>({
+      ids: curOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("payments")
+          .select("order_id, method, amount_received")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: curOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("order_items")
+          .select("order_id, product_id, product_name, unit_price, qty, line_total")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<{ order_id: string; amount: number }>({
+      ids: curOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("refunds")
+          .select("order_id, amount")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<{ entity_id: string }>({
+      ids: curOrderIds,
+      onError: (err) => {
+        console.warn(
+          "[dashboard-analytics] Gagal membaca audit_logs QRIS:",
+          err.message
+        );
+        return "ignore";
+      },
+      fetchChunk: (chunk, from, to) =>
         admin
           .from("audit_logs")
           .select("entity_id")
           .eq("entity", "orders")
-          .in("entity_id", curOrderIds)
-          .eq("action", "payment.qris_verified"),
-      ])
-    : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
+          .in("entity_id", chunk)
+          .eq("action", "payment.qris_verified")
+          .range(from, to),
+    }),
+  ]);
 
   const qrisOrderIds = new Set<string>(
-    ((qrisAuditsRes.data ?? []) as Array<{ entity_id: string }>).map((a) => String(a.entity_id))
+    qrisAuditRows.map((a) => String(a.entity_id))
   );
 
   const paymentByOrder = new Map<string, PaymentMethod>();
-  for (const p of (paymentsRes.data ?? []) as Array<{ order_id: string; method: PaymentMethod }>) {
+  for (const p of paymentRows) {
     paymentByOrder.set(
       p.order_id,
       qrisOrderIds.has(p.order_id) ? "qris" : (p.method ?? "cash")
@@ -319,7 +370,7 @@ export async function getEsbDashboardAnalytics(params?: {
   }
 
   const refundByOrder = new Map<string, number>();
-  for (const r of (refundsRes.data ?? []) as Array<{ order_id: string; amount: number }>) {
+  for (const r of refundRows) {
     refundByOrder.set(r.order_id, Number(r.amount));
   }
 
@@ -492,7 +543,7 @@ export async function getEsbDashboardAnalytics(params?: {
     productCategoryMap.set(String(p.id), catName);
   }
 
-  for (const item of (itemsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const item of itemRows) {
     const prodId = String(item.product_id);
     const prodName = String(item.product_name);
     const qty = Number(item.qty ?? 0);
@@ -684,6 +735,26 @@ export async function getEsbDashboardAnalytics(params?: {
     totalBill: out.id === activeOutletId ? curTotalBill : 0,
   }));
 
+  const dailySalesSummary = summarizeTransactionsByWibDay(
+    curOrders.map((ord) => {
+      const id = String(ord.id);
+      const refundAmt = refundByOrder.get(id) ?? 0;
+      const payMethod = paymentByOrder.get(id) ?? null;
+      return {
+        id,
+        status: String(ord.status ?? "pending"),
+        total: Number(ord.total ?? 0),
+        discount: Number(ord.discount ?? 0),
+        cashierId: ord.cashier_id ? String(ord.cashier_id) : null,
+        paymentMethod: payMethod,
+        paidAt: (ord.paid_at as string | null) ?? null,
+        createdAt: String(ord.created_at),
+        isEntertain: Boolean(ord.is_entertain),
+        refund: refundAmt > 0 ? { amount: refundAmt } : null,
+      };
+    })
+  );
+
   return {
     staff: {
       fullName: staff.fullName,
@@ -697,8 +768,8 @@ export async function getEsbDashboardAnalytics(params?: {
       outletId: activeOutletId,
       period: selectedPeriod,
       periodLabel: bounds.current.label,
-      startDate: customRange?.startDateWib ?? null,
-      endDate: customRange?.endDateWib ?? null,
+      startDate: bounds.current.startDateWib,
+      endDate: bounds.current.endDateWib,
       isCustomRange: Boolean(customRange),
     },
     availableOutlets,
@@ -732,6 +803,7 @@ export async function getEsbDashboardAnalytics(params?: {
     },
     topProducts,
     bestOutlets,
+    dailySalesSummary,
     businessTips,
   };
 }

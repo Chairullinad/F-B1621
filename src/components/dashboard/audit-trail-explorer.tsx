@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { formatDateTimeWIB } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
+import { summarizeAmountByWibDay } from "@/lib/report-daily";
 import {
   verifyAuditChainNowAction,
   type AuditChainVerificationStatus,
@@ -35,7 +37,7 @@ export function AuditTrailExplorer({
   activePeriod,
 }: {
   initialData: AuditTrailDashboardData;
-  activePeriod: "today" | "7d" | "30d" | "all";
+  activePeriod: "month" | "today" | "7d" | "30d" | "all";
 }) {
   const router = useRouter();
   const [viewMode, setViewMode] = useState<"logs" | "order_timeline">("logs");
@@ -294,6 +296,7 @@ export function AuditTrailExplorer({
           )}
           {(
             [
+              { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
               { key: "today", label: "Hari Ini" },
               { key: "7d", label: "7 Hari" },
               { key: "30d", label: "30 Hari" },
@@ -384,6 +387,7 @@ export function AuditTrailExplorer({
 
       {/* MODE 1: TABEL SEMUA CATATAN AUDIT & INSPEKTOR BEFORE/AFTER */}
       {viewMode === "logs" ? (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="lg:col-span-7">
             <Card>
@@ -570,6 +574,36 @@ export function AuditTrailExplorer({
               </Card>
             )}
           </div>
+        </div>
+        {(() => {
+          const auditDaily = summarizeAmountByWibDay(
+            filteredLogs,
+            (l) => l.createdAt,
+            () => 0
+          );
+          return (
+            <DailySubtotalCard
+              title="Subtotal Aktivitas Audit Per Hari & Grand Total"
+              subtitle={`Periode ${initialData.periodLabel}`}
+              columns={[
+                { key: "count", label: "Catatan Audit", align: "right" },
+              ]}
+              rows={auditDaily.days.map((d) => ({
+                dateYmd: d.dateYmd,
+                cells: {
+                  count: { text: `${d.count} kejadian`, tone: "accent" },
+                },
+              }))}
+              grandTotalLabel={`GRAND TOTAL (${auditDaily.days.length} HARI)`}
+              grandTotalCells={{
+                count: {
+                  text: `${auditDaily.grandTotalCount} kejadian`,
+                  tone: "positive",
+                },
+              }}
+            />
+          );
+        })()}
         </div>
       ) : (
         /* MODE 2: RIWAYAT LENGKAP PER ORDER (TIMELINE KRONOLOGIS) */

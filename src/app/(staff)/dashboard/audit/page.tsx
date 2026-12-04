@@ -20,7 +20,7 @@ export default async function DashboardAuditPage({
     sp.period === "30d" ||
     sp.period === "all"
       ? sp.period
-      : "7d";
+      : "month";
 
   const data = await getAuditTrailDashboardData({
     period,

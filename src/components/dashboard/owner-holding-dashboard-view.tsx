@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { formatRupiah } from "@/lib/money";
 import type { OwnerHoldingAnalyticsData } from "@/server/owner-holding-analytics";
 import { switchActiveOutletAction } from "@/server/outlets";
@@ -764,10 +765,55 @@ export function OwnerHoldingDashboardView({
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
+                <tr>
+                  <td className="py-2.5 pr-3 whitespace-nowrap">GRAND TOTAL</td>
+                  {initialData.monthlyChart.map((m) => (
+                    <td key={m.monthIndex} className="py-2.5 px-1.5 text-right tabular-nums">
+                      {m.totalSales > 0 ? formatCompactRupiahAxis(m.totalSales).replace("Rp ", "") : "-"}
+                    </td>
+                  ))}
+                  <td className="py-2.5 pl-3 text-right tabular-nums whitespace-nowrap text-[#1B5E86] dark:text-sky-300">
+                    {formatRupiah(initialData.totalAnnualSales)}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
       </section>
+
+      {initialData.dailyHoldings && initialData.dailyHoldings.length > 0 && (
+        <DailySubtotalCard
+          title="Subtotal Penjualan Gabungan Outlet Per Hari & Grand Total"
+          subtitle={`Periode ${initialData.rangeLabel ?? initialData.selectedYear}`}
+          columns={[
+            { key: "bills", label: "Bill Lunas", align: "right" },
+            { key: "subtotal", label: "Sub Total Hari", align: "right" },
+          ]}
+          rows={[...initialData.dailyHoldings]
+            .filter((d) => d.totalBills > 0 || d.totalSales > 0)
+            .sort((a, b) => b.dateYmd.localeCompare(a.dateYmd))
+            .map((d) => ({
+              dateYmd: d.dateYmd,
+              cells: {
+                bills: { text: `${d.totalBills} bill`, tone: "muted" },
+                subtotal: { text: formatRupiah(d.totalSales), tone: "positive" },
+              },
+            }))}
+          grandTotalLabel={`GRAND TOTAL (${initialData.rangeLabel ?? initialData.selectedYear})`}
+          grandTotalCells={{
+            bills: {
+              text: `${initialData.totalAnnualBills} bill`,
+              tone: "muted",
+            },
+            subtotal: {
+              text: formatRupiah(initialData.totalAnnualSales),
+              tone: "positive",
+            },
+          }}
+        />
+      )}
     </div>
   );
 }

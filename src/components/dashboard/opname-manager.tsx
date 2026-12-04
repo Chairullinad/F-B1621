@@ -5,9 +5,12 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRupiah, roundRupiah } from "@/lib/money";
+import { summarizeAmountByWibDay } from "@/lib/report-daily";
+import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
 import {
   approveOrRejectStockOpnameAction,
   submitBlindStockOpnameAction,
@@ -56,7 +59,7 @@ export function OpnameManager({
   const [opnameDateFilter, setOpnameDateFilter] = React.useState<{
     startDate: string;
     endDate: string;
-  } | null>(null);
+  } | null>(() => getDefaultMonthToDateRangeWIB());
 
   const filteredOpnames = React.useMemo(() => {
     if (!opnameDateFilter) return initialData.opnames;
@@ -66,6 +69,16 @@ export function OpnameManager({
         opn.opname_date <= opnameDateFilter.endDate
     );
   }, [initialData.opnames, opnameDateFilter]);
+
+  const opnameDailySummary = React.useMemo(
+    () =>
+      summarizeAmountByWibDay(
+        filteredOpnames,
+        (opn) => opn.opname_date,
+        (opn) => opn.total_variance_amount
+      ),
+    [filteredOpnames]
+  );
 
   React.useEffect(() => {
     try {
@@ -690,7 +703,7 @@ export function OpnameManager({
             endDate={opnameDateFilter?.endDate ?? ""}
             hasActiveCustomRange={Boolean(opnameDateFilter)}
             onApply={(range) => setOpnameDateFilter(range)}
-            onReset={() => setOpnameDateFilter(null)}
+            onReset={() => setOpnameDateFilter(getDefaultMonthToDateRangeWIB())}
           />
         </div>
         {filteredOpnames.length === 0 ? (
@@ -786,6 +799,56 @@ export function OpnameManager({
             ))}
           </div>
         )}
+
+        <DailySubtotalCard
+          title="Subtotal Selisih Stock Opname Per Hari & Grand Total"
+          subtitle={
+            opnameDateFilter
+              ? `Periode ${opnameDateFilter.startDate} s/d ${opnameDateFilter.endDate}`
+              : "Semua periode opname"
+          }
+          columns={[
+            { key: "count", label: "Dokumen Opname", align: "right" },
+            { key: "subtotal", label: "Sub Total Selisih", align: "right" },
+          ]}
+          rows={opnameDailySummary.days.map((d) => ({
+            dateYmd: d.dateYmd,
+            cells: {
+              count: { text: `${d.count} dokumen`, tone: "muted" },
+              subtotal: {
+                text:
+                  d.subtotalAmount < 0
+                    ? `- ${formatRupiah(Math.abs(d.subtotalAmount))}`
+                    : formatRupiah(d.subtotalAmount),
+                tone:
+                  d.subtotalAmount < 0
+                    ? "negative"
+                    : d.subtotalAmount > 0
+                      ? "positive"
+                      : "default",
+              },
+            },
+          }))}
+          grandTotalLabel={`GRAND TOTAL (${opnameDailySummary.days.length} HARI)`}
+          grandTotalCells={{
+            count: {
+              text: `${opnameDailySummary.grandTotalCount} dokumen`,
+              tone: "muted",
+            },
+            subtotal: {
+              text:
+                opnameDailySummary.grandTotalAmount < 0
+                  ? `- ${formatRupiah(Math.abs(opnameDailySummary.grandTotalAmount))}`
+                  : formatRupiah(opnameDailySummary.grandTotalAmount),
+              tone:
+                opnameDailySummary.grandTotalAmount < 0
+                  ? "negative"
+                  : opnameDailySummary.grandTotalAmount > 0
+                    ? "positive"
+                    : "default",
+            },
+          }}
+        />
       </div>
     </div>
   );

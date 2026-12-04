@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { parseWibDateRange } from "@/lib/datetime";
+import { getWibPeriodBounds, parseWibDateRange } from "@/lib/datetime";
 import { resolveScopedReportOutletScope } from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { UserRole } from "@/lib/types/database";
@@ -66,37 +66,8 @@ export interface AuditTrailDashboardData {
   orderTimelines: OrderAuditTimelineGroup[];
 }
 
-function getWibPeriodStartIso(period: "today" | "7d" | "30d" | "all"): string | null {
-  if (period === "all") return null;
-  const nowUtcMs = Date.now();
-  const wibOffsetMs = 7 * 60 * 60 * 1000;
-  const nowWib = new Date(nowUtcMs + wibOffsetMs);
-
-  const startOfTodayWibUtcMs =
-    Date.UTC(
-      nowWib.getUTCFullYear(),
-      nowWib.getUTCMonth(),
-      nowWib.getUTCDate(),
-      0,
-      0,
-      0,
-      0
-    ) - wibOffsetMs;
-
-  const daysLookback = period === "today" ? 0 : period === "7d" ? 6 : 29;
-  return new Date(
-    startOfTodayWibUtcMs - daysLookback * 24 * 60 * 60 * 1000
-  ).toISOString();
-}
-
-/**
- * Mengambil seluruh data untuk halaman Jejak Audit Owner (/dashboard/audit):
- * - Status verifikasi rantai hash SHA-256 (verify_audit_chain)
- * - Daftar catatan audit_logs (append-only)
- * - Pengelompokan Riwayat Lengkap per Order (siapa membuat, merevisi, diskon, bayar, siap, antar, batal/refund)
- */
 export async function getAuditTrailDashboardData(rawFilters?: {
-  period?: "today" | "7d" | "30d" | "all";
+  period?: "month" | "today" | "7d" | "30d" | "all";
   startDate?: string;
   endDate?: string;
   outletId?: string;
@@ -136,20 +107,13 @@ export async function getAuditTrailDashboardData(rawFilters?: {
       : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
 
   const customRange = parseWibDateRange(rawFilters?.startDate, rawFilters?.endDate);
-  const period = rawFilters?.period ?? "7d";
+  const period = rawFilters?.period ?? "month";
+  const periodBounds = getWibPeriodBounds(period);
   const startIso = customRange
     ? customRange.startIso
-    : getWibPeriodStartIso(period);
-  const endIso = customRange ? customRange.endIso : null;
-  const periodLabel = customRange
-    ? customRange.label
-    : period === "today"
-      ? "Hari Ini (WIB)"
-      : period === "7d"
-        ? "7 Hari Terakhir"
-        : period === "30d"
-          ? "30 Hari Terakhir"
-          : "Semua Periode";
+    : periodBounds.startIso;
+  const endIso = customRange ? customRange.endIso : periodBounds.endIso;
+  const periodLabel = customRange ? customRange.label : periodBounds.label;
 
   let logsQuery = admin
     .from("audit_logs")
@@ -360,8 +324,8 @@ export async function getAuditTrailDashboardData(rawFilters?: {
     selectedOutletId,
     isHoldingMode,
     outlets,
-    activeStartDate: customRange?.startDateWib ?? null,
-    activeEndDate: customRange?.endDateWib ?? null,
+    activeStartDate: customRange?.startDateWib ?? periodBounds.startDateWib ?? null,
+    activeEndDate: customRange?.endDateWib ?? periodBounds.endDateWib ?? null,
     isCustomRange: Boolean(customRange),
     periodLabel,
     chainVerification,

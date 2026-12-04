@@ -430,8 +430,8 @@ export async function getFinancialReportData(params?: {
   return {
     periodLabel,
     activePeriod,
-    activeStartDate: customRange?.startDateWib ?? null,
-    activeEndDate: customRange?.endDateWib ?? null,
+    activeStartDate: periodBounds.startDateWib ?? null,
+    activeEndDate: periodBounds.endDateWib ?? null,
     isCustomRange: Boolean(customRange),
     kpi: {
       totalRevenue,

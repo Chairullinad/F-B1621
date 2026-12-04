@@ -838,7 +838,7 @@ export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
       .select("*")
       .eq("outlet_id", staff.outletId)
       .order("created_at", { ascending: false })
-      .limit(25),
+      .limit(200),
   ]);
 
   const ingredients = (ingRes.data ?? []).map((r) => {
@@ -1318,7 +1318,7 @@ export async function getWastePageData(): Promise<WastePageData> {
       .eq("outlet_id", staff.outletId)
       .order("waste_date", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(50),
+      .limit(200),
     admin
       .from("accounting_journals")
       .select("amount")
@@ -1474,7 +1474,7 @@ export async function getSupplierPageData(): Promise<SupplierPageData> {
       .select("*")
       .eq("outlet_id", staff.outletId)
       .order("created_at", { ascending: false })
-      .limit(35),
+      .limit(200),
     admin
       .from("ingredients")
       .select("*")
@@ -1834,7 +1834,7 @@ export async function getStockTransferPageData(): Promise<StockTransferPageData>
       .select("*")
       .eq("outlet_id", staff.outletId)
       .order("created_at", { ascending: false })
-      .limit(35),
+      .limit(200),
   ]);
 
   return {

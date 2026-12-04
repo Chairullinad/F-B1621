@@ -4,9 +4,12 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRupiah } from "@/lib/money";
+import { summarizeAmountByWibDay } from "@/lib/report-daily";
+import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
 import { recordWasteAction, type WastePageData } from "@/server/inventory";
 
 export function WasteManager({ initialData }: { initialData: WastePageData }) {
@@ -24,7 +27,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
   const [dateFilter, setDateFilter] = React.useState<{
     startDate: string;
     endDate: string;
-  } | null>(null);
+  } | null>(() => getDefaultMonthToDateRangeWIB());
 
   const filteredWasteLogs = React.useMemo(() => {
     if (!dateFilter) return initialData.wasteLogs;
@@ -34,6 +37,16 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
         w.waste_date <= dateFilter.endDate
     );
   }, [initialData.wasteLogs, dateFilter]);
+
+  const wasteDailySummary = React.useMemo(
+    () =>
+      summarizeAmountByWibDay(
+        filteredWasteLogs,
+        (w) => w.waste_date,
+        (w) => w.cost_amount
+      ),
+    [filteredWasteLogs]
+  );
 
   const totalWaste = filteredWasteLogs.reduce(
     (s, x) => s + x.cost_amount,
@@ -198,7 +211,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
             endDate={dateFilter?.endDate ?? ""}
             hasActiveCustomRange={Boolean(dateFilter)}
             onApply={(range) => setDateFilter(range)}
-            onReset={() => setDateFilter(null)}
+            onReset={() => setDateFilter(getDefaultMonthToDateRangeWIB())}
           />
         </div>
         <div className="overflow-x-auto">
@@ -241,8 +254,47 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
                 </tr>
               ))}
             </tbody>
+            <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
+              <tr>
+                <td colSpan={4} className="px-3 py-3 text-xs uppercase tracking-wider">
+                  Grand Total Kerugian Waste ({filteredWasteLogs.length} catatan)
+                </td>
+                <td className="px-3 py-3 text-right text-red-600 dark:text-red-400 tabular-nums">
+                  {formatRupiah(totalWaste)}
+                </td>
+                <td colSpan={2} className="px-3 py-3" />
+              </tr>
+            </tfoot>
           </table>
         </div>
+
+        <DailySubtotalCard
+          title="Subtotal Kerugian Waste Per Hari & Grand Total"
+          subtitle={
+            dateFilter
+              ? `Periode ${dateFilter.startDate} s/d ${dateFilter.endDate}`
+              : "Semua periode waste"
+          }
+          columns={[
+            { key: "count", label: "Catatan", align: "right" },
+            { key: "subtotal", label: "Sub Total Hari", align: "right" },
+          ]}
+          rows={wasteDailySummary.days.map((d) => ({
+            dateYmd: d.dateYmd,
+            cells: {
+              count: { text: `${d.count}x`, tone: "muted" },
+              subtotal: { text: formatRupiah(d.subtotalAmount), tone: "negative" },
+            },
+          }))}
+          grandTotalLabel={`GRAND TOTAL (${wasteDailySummary.days.length} HARI)`}
+          grandTotalCells={{
+            count: { text: `${wasteDailySummary.grandTotalCount}x`, tone: "muted" },
+            subtotal: {
+              text: formatRupiah(wasteDailySummary.grandTotalAmount),
+              tone: "negative",
+            },
+          }}
+        />
       </div>
     </div>
   );

@@ -12,6 +12,7 @@ import {
   X as CloseIcon,
 } from "lucide-react";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { formatRupiah } from "@/lib/money";
 import type {
   CompositionSlice,
@@ -148,7 +149,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
                     : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
-                Bulan
+                Bulan Ini (Tgl 1–Hari Ini)
               </button>
             </div>
 
@@ -632,6 +633,55 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
           />
         </div>
       </div>
+
+      {/* 6B. Rekap Subtotal Penjualan Per Hari & Grand Total */}
+      <DailySubtotalCard
+        title="Subtotal Penjualan Per Hari & Grand Total"
+        subtitle={`Akumulasi harian WIB untuk periode ${data.filter.periodLabel}`}
+        columns={[
+          { key: "bills", label: "Bill Lunas", align: "right" },
+          { key: "gross", label: "Penjualan Kotor", align: "right" },
+          { key: "refund", label: "Refund", align: "right" },
+          { key: "net", label: "Penjualan Bersih", align: "right" },
+        ]}
+        rows={data.dailySalesSummary.days.map((d) => ({
+          dateYmd: d.dateYmd,
+          cells: {
+            bills: { text: `${d.paidOrdersCount} bill`, tone: "muted" },
+            gross: { text: formatRupiah(d.grossSales), tone: "default" },
+            refund: {
+              text: d.totalRefund > 0 ? `- ${formatRupiah(d.totalRefund)}` : "Rp 0",
+              tone: d.totalRefund > 0 ? "negative" : "muted",
+            },
+            net: { text: formatRupiah(d.netSales), tone: "positive" },
+          },
+        }))}
+        grandTotalLabel={`GRAND TOTAL (${data.dailySalesSummary.grandTotal.daysCount} HARI)`}
+        grandTotalCells={{
+          bills: {
+            text: `${data.dailySalesSummary.grandTotal.paidOrdersCount} bill`,
+            tone: "muted",
+          },
+          gross: {
+            text: formatRupiah(data.dailySalesSummary.grandTotal.grossSales),
+            tone: "default",
+          },
+          refund: {
+            text:
+              data.dailySalesSummary.grandTotal.totalRefund > 0
+                ? `- ${formatRupiah(data.dailySalesSummary.grandTotal.totalRefund)}`
+                : "Rp 0",
+            tone:
+              data.dailySalesSummary.grandTotal.totalRefund > 0
+                ? "negative"
+                : "muted",
+          },
+          net: {
+            text: formatRupiah(data.dailySalesSummary.grandTotal.netSales),
+            tone: "positive",
+          },
+        }}
+      />
 
       {/* 7. Section Tips Bisnis (Persis Screenshot Rekomendasi 5 Menu Terlaris & Kurang Laris) */}
       <div className="space-y-4" id="tabel-menu-terlaris">

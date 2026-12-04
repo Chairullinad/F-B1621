@@ -8,7 +8,7 @@ import {
   buildFullOrderVoidDraft,
   type OrderVoidScope,
 } from "@/lib/cashier-voids";
-import { parseWibDateRange } from "@/lib/datetime";
+import { getWibPeriodBounds, parseWibDateRange } from "@/lib/datetime";
 import {
   calculateCashChange,
   calculateDiscountAmount,
@@ -53,6 +53,7 @@ import { getCachedOutletMenuCatalog } from "@/server/outlet-catalog-cache";
 import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import {
   fetchAllPaginated,
+  fetchInChunksPaginated,
   isUniqueOrderNoViolation,
 } from "@/server/query-helpers";
 import { broadcastOutletOrderChange } from "@/server/realtime-broadcast";
@@ -240,46 +241,6 @@ export interface TransactionsDashboardData {
   transactions: TransactionRowView[];
   voidRecords: OrderVoidRecordView[];
   voidTableReady: boolean;
-}
-
-function getWibDayBoundsIso(daysLookback: number): {
-  startIso: string;
-  endIso: string;
-  label: string;
-} {
-  // WIB = UTC+7
-  const nowUtcMs = Date.now();
-  const wibOffsetMs = 7 * 60 * 60 * 1000;
-  const nowWib = new Date(nowUtcMs + wibOffsetMs);
-
-  const year = nowWib.getUTCFullYear();
-  const month = nowWib.getUTCMonth();
-  const date = nowWib.getUTCDate();
-
-  const startOfTodayWibUtcMs =
-    Date.UTC(year, month, date, 0, 0, 0, 0) - wibOffsetMs;
-  const endOfTodayWibUtcMs =
-    Date.UTC(year, month, date, 23, 59, 59, 999) - wibOffsetMs;
-
-  const startMs =
-    daysLookback <= 0
-      ? startOfTodayWibUtcMs
-      : startOfTodayWibUtcMs - daysLookback * 24 * 60 * 60 * 1000;
-
-  const label =
-    daysLookback === 0
-      ? "Hari Ini (WIB)"
-      : daysLookback === 6
-        ? "7 Hari Terakhir"
-        : daysLookback === 29
-          ? "30 Hari Terakhir"
-          : "Semua Periode";
-
-  return {
-    startIso: new Date(startMs).toISOString(),
-    endIso: new Date(endOfTodayWibUtcMs).toISOString(),
-    label,
-  };
 }
 
 /**
@@ -626,6 +587,7 @@ function formatOpenBillMigrationHint(rawMessage?: string | null): string {
     lower.includes("customer_name") ||
     lower.includes("open_bill_kitchen_status") ||
     lower.includes("orders_dine_in_requires_table") ||
+    lower.includes("current_kitchen_batch") ||
     lower.includes("kitchen_batch")
   ) {
     return `${msg} — Pastikan migrasi supabase/migrations/20261202000018_open_bill_and_customer_name.sql sudah dijalankan pada database.`;
@@ -1456,27 +1418,24 @@ async function fetchOrderRelatedChunks<TRow>(
   ) => PromiseLike<{
     data: unknown[] | null;
     error: { message?: string | null; code?: string | null } | null;
-  }>
+  }>,
+  onError?: (error: Error, chunkIds: string[]) => "throw" | "ignore"
 ): Promise<TRow[]> {
-  if (orderIds.length === 0) return [];
-  const allRows: TRow[] = [];
-  const chunkSize = 150;
-  for (let i = 0; i < orderIds.length; i += chunkSize) {
-    const chunk = orderIds.slice(i, i + chunkSize);
-    const chunkRows = await fetchAllPaginated<TRow>(
-      async (from, to) => {
-        const res = await fetchChunk(chunk, from, to);
-        return {
-          data: (res.data as TRow[] | null) ?? null,
-          error: res.error,
-        };
-      },
-      1000,
-      20
-    );
-    allRows.push(...chunkRows);
-  }
-  return allRows;
+  return fetchInChunksPaginated<TRow>({
+    ids: orderIds,
+    chunkSize: 40,
+    pageSize: 1000,
+    maxPagesPerChunk: 20,
+    maxConcurrency: 4,
+    onError,
+    fetchChunk: async (chunkIds, from, to) => {
+      const res = await fetchChunk(chunkIds, from, to);
+      return {
+        data: (res.data as TRow[] | null) ?? null,
+        error: res.error,
+      };
+    },
+  });
 }
 
 async function fetchVoidRecordsSafe(params: {
@@ -1513,10 +1472,13 @@ async function fetchVoidRecordsSafe(params: {
         msg.includes("order_void_records") ||
         msg.includes("schema cache") ||
         msg.includes("relation");
-      if (tableMissing) {
-        return { rows: [], tableMissing: true };
+      if (!tableMissing) {
+        console.error(
+          "[transactions] Gagal membaca order_void_records, menggunakan fallback transaksi:",
+          res.error.message
+        );
       }
-      throw new Error(res.error.message);
+      return { rows: [], tableMissing: true };
     }
 
     const batch = (res.data ?? []) as Array<Record<string, unknown>>;
@@ -1530,7 +1492,7 @@ async function fetchVoidRecordsSafe(params: {
 }
 
 export async function getTransactionsDashboardData(rawFilters?: {
-  period?: "today" | "7d" | "30d" | "all";
+  period?: "month" | "today" | "7d" | "30d" | "all";
   startDate?: string;
   endDate?: string;
   status?: string;
@@ -1590,20 +1552,21 @@ export async function getTransactionsDashboardData(rawFilters?: {
       : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
 
   const customRange = parseWibDateRange(rawFilters?.startDate, rawFilters?.endDate);
-  const period = rawFilters?.period ?? "today";
+  const period = rawFilters?.period ?? "month";
+  const periodBounds = getWibPeriodBounds(period);
   const bounds = customRange
     ? {
       startIso: customRange.startIso,
       endIso: customRange.endIso,
       label: customRange.label,
     }
-    : period === "today"
-      ? getWibDayBoundsIso(0)
-      : period === "7d"
-        ? getWibDayBoundsIso(6)
-        : period === "30d"
-          ? getWibDayBoundsIso(29)
-          : null;
+    : periodBounds.startIso && periodBounds.endIso
+      ? {
+        startIso: periodBounds.startIso,
+        endIso: periodBounds.endIso,
+        label: periodBounds.label,
+      }
+      : null;
 
   const profilesQuery = admin
     .from("profiles")
@@ -1715,7 +1678,14 @@ export async function getTransactionsDashboardData(rawFilters?: {
             .eq("entity", "orders")
             .in("entity_id", chunk)
             .eq("action", "payment.qris_verified")
-            .range(from, to)
+            .range(from, to),
+        (err) => {
+          console.warn(
+            "[transactions] Gagal membaca audit_logs QRIS (fallback ke payments.method):",
+            err.message
+          );
+          return "ignore";
+        }
       ),
     ]);
 
@@ -1937,8 +1907,9 @@ export async function getTransactionsDashboardData(rawFilters?: {
     isHoldingMode,
     outlets,
     cashiers,
-    activeStartDate: customRange?.startDateWib ?? null,
-    activeEndDate: customRange?.endDateWib ?? null,
+    activeStartDate:
+      customRange?.startDateWib ?? periodBounds.startDateWib ?? null,
+    activeEndDate: customRange?.endDateWib ?? periodBounds.endDateWib ?? null,
     isCustomRange: Boolean(customRange),
     summary,
     transactions: filteredTransactions,

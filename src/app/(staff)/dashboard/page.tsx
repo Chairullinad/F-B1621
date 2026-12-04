@@ -44,7 +44,7 @@ export default async function OwnerDashboardPage({
   }
 
   const data = await getEsbDashboardAnalytics({
-    period: sp.period === "month" ? "month" : "today",
+    period: sp.period === "today" ? "today" : "month",
     outletId:
       staff.role === "owner"
         ? (sp.outletId ?? staff.selectedOutletId ?? undefined)

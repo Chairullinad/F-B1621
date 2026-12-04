@@ -25,10 +25,14 @@ import {
   type ShiftOrderFinancialRow,
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
+import {
+  summarizeMenuSalesByWibDay,
+  type DailyMenuSalesSummary,
+  type MenuSalesDailyOrderInput,
+} from "@/lib/report-daily";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
   summarizeMenuSalesFromOrders,
-  type MenuSalesBreakdownOrderInput,
   type MenuSalesBreakdownSummary,
 } from "@/lib/transactions";
 import type {
@@ -38,7 +42,7 @@ import type {
   UserRole,
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
-import { fetchAllPaginated } from "@/server/query-helpers";
+import { fetchAllPaginated, fetchInChunksPaginated } from "@/server/query-helpers";
 
 // ============================================================================
 // TYPES UNTUK LAPORAN & STRUK TUTUPAN SHIFT KASIR
@@ -109,6 +113,7 @@ export interface ShiftTransactionMetrics {
   paidOrders: ShiftOrderSummaryItem[];
   soldItemsSummary: ShiftSoldProductSummary[];
   menuSalesSummary?: MenuSalesBreakdownSummary;
+  menuSalesDailySummary?: DailyMenuSalesSummary;
   cancelledOrders: ShiftCancelledOrderItem[];
 }
 
@@ -155,6 +160,7 @@ export interface ShiftClosingWorkspaceData {
   };
   staffNames: string[];
   currentMetrics: ShiftTransactionMetrics;
+  salesMetrics?: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
   bookkeepingRange: { startDate: string; endDate: string };
@@ -328,7 +334,7 @@ export async function computeShiftTransactionMetrics(params: {
         "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason";
       const res = await admin
         .from("orders")
-        .select(`${baseCols}, customer_name`)
+        .select(`${baseCols}, customer_name, is_entertain`)
         .eq("outlet_id", params.outletId)
         .gte("created_at", params.shiftStartIso)
         .lte("created_at", params.shiftEndIso)
@@ -338,7 +344,8 @@ export async function computeShiftTransactionMetrics(params: {
 
       if (
         res.error &&
-        res.error.message.toLowerCase().includes("customer_name")
+        (res.error.message.toLowerCase().includes("customer_name") ||
+          res.error.message.toLowerCase().includes("is_entertain"))
       ) {
         return admin
           .from("orders")
@@ -365,42 +372,64 @@ export async function computeShiftTransactionMetrics(params: {
 
   const orderIds = rawOrders.map((o) => String(o.id));
 
-  const [itemsRes, paymentsRes, refundsRes, qrisAuditsRes] =
-    orderIds.length > 0
-      ? await Promise.all([
-          admin
-            .from("order_items")
-            .select("order_id, product_name, qty, line_total")
-            .in("order_id", orderIds)
-            .order("created_at", { ascending: true }),
-          admin
-            .from("payments")
-            .select("order_id, method")
-            .in("order_id", orderIds),
-          admin
-            .from("refunds")
-            .select("order_id, amount, reason")
-            .in("order_id", orderIds),
-          admin
-            .from("audit_logs")
-            .select("entity_id")
-            .eq("entity", "orders")
-            .in("entity_id", orderIds)
-            .eq("action", "payment.qris_verified"),
-        ])
-      : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
+  const [itemRows, paymentRows, refundRows, qrisAuditRows] = await Promise.all([
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: orderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("order_items")
+          .select("order_id, product_name, qty, line_total")
+          .in("order_id", chunk)
+          .order("created_at", { ascending: true })
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: orderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("payments")
+          .select("order_id, method")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: orderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("refunds")
+          .select("order_id, amount, reason")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<{ entity_id: string }>({
+      ids: orderIds,
+      onError: (err) => {
+        console.warn(
+          "[cashier-shift] Gagal membaca audit_logs QRIS:",
+          err.message
+        );
+        return "ignore";
+      },
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("audit_logs")
+          .select("entity_id")
+          .eq("entity", "orders")
+          .in("entity_id", chunk)
+          .eq("action", "payment.qris_verified")
+          .range(from, to),
+    }),
+  ]);
 
   const qrisVerifiedOrderIds = new Set<string>(
-    ((qrisAuditsRes.data ?? []) as Array<{ entity_id: string }>).map((a) =>
-      String(a.entity_id)
-    )
+    qrisAuditRows.map((a) => String(a.entity_id))
   );
 
   const itemsByOrder = new Map<
     string,
     Array<{ productName: string; qty: number; lineTotal: number }>
   >();
-  for (const row of (itemsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of itemRows) {
     const oid = String(row.order_id);
     const list = itemsByOrder.get(oid) ?? [];
     list.push({
@@ -412,7 +441,7 @@ export async function computeShiftTransactionMetrics(params: {
   }
 
   const paymentMethodByOrder = new Map<string, PaymentMethod>();
-  for (const row of (paymentsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of paymentRows) {
     const oid = String(row.order_id);
     paymentMethodByOrder.set(
       oid,
@@ -426,7 +455,7 @@ export async function computeShiftTransactionMetrics(params: {
     string,
     { amount: number; reason: string }
   >();
-  for (const row of (refundsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of refundRows) {
     const oid = String(row.order_id);
     refundByOrder.set(oid, {
       amount: Number(row.amount ?? 0),
@@ -435,7 +464,7 @@ export async function computeShiftTransactionMetrics(params: {
   }
 
   const financialRows: ShiftOrderFinancialRow[] = [];
-  const menuOrderInputs: MenuSalesBreakdownOrderInput[] = [];
+  const menuOrderInputs: MenuSalesDailyOrderInput[] = [];
   const paidOrders: ShiftOrderSummaryItem[] = [];
   const cancelledOrders: ShiftCancelledOrderItem[] = [];
 
@@ -485,6 +514,7 @@ export async function computeShiftTransactionMetrics(params: {
         status,
         isEntertain: Boolean(raw.is_entertain),
         total,
+        createdAt: String(raw.created_at),
         items: orderItems,
       });
 
@@ -530,6 +560,7 @@ export async function computeShiftTransactionMetrics(params: {
 
   const financials = summarizeShiftOrderFinancials(financialRows);
   const menuSalesSummary = summarizeMenuSalesFromOrders(menuOrderInputs);
+  const menuSalesDailySummary = summarizeMenuSalesByWibDay(menuOrderInputs);
 
   const soldItemsSummary: ShiftSoldProductSummary[] = menuSalesSummary.items.map(
     (item) => ({
@@ -566,6 +597,7 @@ export async function computeShiftTransactionMetrics(params: {
     paidOrders,
     soldItemsSummary,
     menuSalesSummary,
+    menuSalesDailySummary,
     cancelledOrders,
   };
 }
@@ -696,6 +728,7 @@ async function fetchActiveOutletExpenseCategories(
 export async function getShiftClosingWorkspaceData(options?: {
   bookkeepingStartDate?: string | null;
   bookkeepingEndDate?: string | null;
+  defaultSalesToMonth?: boolean;
 }): Promise<ShiftClosingWorkspaceData> {
   const staff = await requireStaffRole(["owner", "cashier"]);
   const admin = createSupabaseAdminClient();
@@ -815,6 +848,16 @@ export async function getShiftClosingWorkspaceData(options?: {
     shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
   });
 
+  const salesMetrics = options?.defaultSalesToMonth
+    ? await computeShiftTransactionMetrics({
+        outletId: staff.outletId,
+        shiftStartIso: new Date(
+          `${defaultRange.startDate}T00:00:00+07:00`
+        ).toISOString(),
+        shiftEndIso: nowIso,
+      })
+    : currentMetrics;
+
   const transferBookkeepingEntries: TransferBookkeepingEntryView[] = (
     (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
   ).map((j) => {
@@ -887,6 +930,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     },
     staffNames,
     currentMetrics,
+    salesMetrics,
     recentReports,
     transferBookkeepingEntries,
     bookkeepingRange,

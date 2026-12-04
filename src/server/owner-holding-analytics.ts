@@ -6,6 +6,7 @@ import {
   mapOutletRowToView,
   type OutletView,
 } from "@/lib/outlets";
+import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
@@ -72,6 +73,7 @@ export interface OwnerHoldingAnalyticsData {
   bestOutletSales: number;
   outlets: HoldingOutletSummary[];
   monthlyChart: HoldingMonthlyBucket[];
+  dailyHoldings?: Array<{ dateYmd: string; totalSales: number; totalBills: number }>;
 }
 
 function getWibYearMonthFromDate(date: Date): { year: number; month: number } {
@@ -111,7 +113,13 @@ export async function getOwnerHoldingAnalytics(params?: {
 
   const admin = createSupabaseAdminClient();
   const nowWib = getWibYearMonthFromDate(new Date());
-  const customRange = parseWibDateRange(params?.startDate, params?.endDate);
+  const explicitCustomRange = parseWibDateRange(params?.startDate, params?.endDate);
+  const mtdDefault = getDefaultMonthToDateRangeWIB();
+  const customRange =
+    explicitCustomRange ??
+    (!params?.year
+      ? parseWibDateRange(mtdDefault.startDate, mtdDefault.endDate)
+      : null);
 
   const requestedYear = params?.year;
   const fallbackYear = customRange
@@ -392,5 +400,12 @@ export async function getOwnerHoldingAnalytics(params?: {
     bestOutletSales,
     outlets: outletSummaries,
     monthlyChart,
+    dailyHoldings: useDailyBuckets
+      ? bucketKeys.map((dateYmd, idx) => ({
+          dateYmd,
+          totalSales: monthlyChart[idx]?.totalSales ?? 0,
+          totalBills: monthlyChart[idx]?.totalBills ?? 0,
+        }))
+      : undefined,
   };
 }

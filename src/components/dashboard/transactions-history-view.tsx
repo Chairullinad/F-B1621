@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { MenuSalesReportCard } from "@/components/shared/menu-sales-report-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { formatDateTimeWIB } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
+import {
+  summarizeAmountByWibDay,
+  summarizeMenuSalesByWibDay,
+  summarizeTransactionsByWibDay,
+} from "@/lib/report-daily";
 import {
   filterTransactionsByAccount,
   filterVoidRecordsByAccount,
@@ -97,7 +103,7 @@ export function TransactionsHistoryView({
   initialTab = "transactions",
 }: {
   initialData: TransactionsDashboardData;
-  activePeriod: "today" | "7d" | "30d" | "all";
+  activePeriod: "month" | "today" | "7d" | "30d" | "all";
   initialTab?: "transactions" | "menu" | "voids";
 }) {
   const router = useRouter();
@@ -153,6 +159,11 @@ export function TransactionsHistoryView({
 
   const menuSalesSummary = useMemo(
     () => summarizeMenuSalesFromOrders(accountTransactions),
+    [accountTransactions]
+  );
+
+  const menuSalesDailySummary = useMemo(
+    () => summarizeMenuSalesByWibDay(accountTransactions),
     [accountTransactions]
   );
 
@@ -234,6 +245,26 @@ export function TransactionsHistoryView({
     }
     return { fullOrderCount, partialItemCount, totalVoidAmount };
   }, [filteredVoidRecords]);
+
+  const txDailySummary = useMemo(
+    () => summarizeTransactionsByWibDay(filteredList),
+    [filteredList]
+  );
+
+  const filteredListGrandTotal = useMemo(
+    () => filteredList.reduce((sum, tx) => sum + tx.total, 0),
+    [filteredList]
+  );
+
+  const voidDailySummary = useMemo(
+    () =>
+      summarizeAmountByWibDay(
+        filteredVoidRecords,
+        (rec) => rec.createdAt,
+        (rec) => rec.voidAmount
+      ),
+    [filteredVoidRecords]
+  );
 
   function handleExportVoidCsv() {
     const headers = [
@@ -369,6 +400,7 @@ export function TransactionsHistoryView({
           <div className="flex flex-wrap gap-1.5">
             {(
               [
+                { key: "month", label: "Bulan Ini (Tgl 1–Hari Ini)" },
                 { key: "today", label: "Hari Ini (WIB)" },
                 { key: "7d", label: "7 Hari Terakhir" },
                 { key: "30d", label: "30 Hari Terakhir" },
@@ -584,6 +616,7 @@ export function TransactionsHistoryView({
             outletName={initialData.scopeLabel}
             periodLabel={summary.periodLabel}
             summary={menuSalesSummary}
+            dailySummary={menuSalesDailySummary}
           />
         </div>
       ) : activeTab === "transactions" ? (
@@ -720,6 +753,16 @@ export function TransactionsHistoryView({
                         );
                       })}
                     </tbody>
+                    <tfoot className="border-t-2 border-zinc-300 dark:border-slate-700 bg-zinc-50 dark:bg-slate-800/80 font-extrabold text-zinc-900 dark:text-slate-100">
+                      <tr>
+                        <td colSpan={3} className="px-4 py-3 text-xs uppercase tracking-wider">
+                          Grand Total ({filteredList.length} transaksi)
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums">
+                          {formatRupiah(filteredListGrandTotal)}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               )}
@@ -908,6 +951,50 @@ export function TransactionsHistoryView({
           )}
         </div>
       </div>
+      <DailySubtotalCard
+        title="Rekap Subtotal Penjualan Per Hari & Grand Total"
+        subtitle={`Akumulasi harian WIB untuk ${summary.periodLabel}`}
+        columns={[
+          { key: "orders", label: "Transaksi", align: "right" },
+          { key: "gross", label: "Penjualan Kotor", align: "right" },
+          { key: "refund", label: "Total Refund", align: "right" },
+          { key: "net", label: "Penjualan Bersih", align: "right" },
+        ]}
+        rows={txDailySummary.days.map((d) => ({
+          dateYmd: d.dateYmd,
+          cells: {
+            orders: { text: `${d.paidOrdersCount}/${d.totalOrdersCount}`, tone: "muted" },
+            gross: { text: formatRupiah(d.grossSales), tone: "default" },
+            refund: {
+              text: d.totalRefund > 0 ? `- ${formatRupiah(d.totalRefund)}` : "Rp 0",
+              tone: d.totalRefund > 0 ? "negative" : "muted",
+            },
+            net: { text: formatRupiah(d.netSales), tone: "positive" },
+          },
+        }))}
+        grandTotalLabel={`GRAND TOTAL (${txDailySummary.grandTotal.daysCount} HARI)`}
+        grandTotalCells={{
+          orders: {
+            text: `${txDailySummary.grandTotal.paidOrdersCount}/${txDailySummary.grandTotal.totalOrdersCount}`,
+            tone: "muted",
+          },
+          gross: {
+            text: formatRupiah(txDailySummary.grandTotal.grossSales),
+            tone: "default",
+          },
+          refund: {
+            text:
+              txDailySummary.grandTotal.totalRefund > 0
+                ? `- ${formatRupiah(txDailySummary.grandTotal.totalRefund)}`
+                : "Rp 0",
+            tone: txDailySummary.grandTotal.totalRefund > 0 ? "negative" : "muted",
+          },
+          net: {
+            text: formatRupiah(txDailySummary.grandTotal.netSales),
+            tone: "positive",
+          },
+        }}
+      />
         </>
       ) : (
         <div className="space-y-4">
@@ -1094,11 +1181,46 @@ export function TransactionsHistoryView({
                         </tr>
                       ))}
                     </tbody>
+                    <tfoot className="border-t-2 border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 font-extrabold text-zinc-900 dark:text-slate-100">
+                      <tr>
+                        <td colSpan={4} className="px-4 py-3 text-xs uppercase tracking-wider">
+                          Grand Total Pembatalan &amp; Void ({filteredVoidRecords.length} kejadian)
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap text-red-700 dark:text-red-400 tabular-nums">
+                          {formatRupiah(voidMetrics.totalVoidAmount)}
+                        </td>
+                        <td className="px-4 py-3" />
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               )}
             </CardContent>
           </Card>
+
+          <DailySubtotalCard
+            title="Subtotal Pembatalan & Void Per Hari & Grand Total"
+            subtitle={`Akumulasi harian WIB untuk ${summary.periodLabel}`}
+            columns={[
+              { key: "count", label: "Kejadian", align: "right" },
+              { key: "subtotal", label: "Sub Total Batal/Void", align: "right" },
+            ]}
+            rows={voidDailySummary.days.map((d) => ({
+              dateYmd: d.dateYmd,
+              cells: {
+                count: { text: `${d.count}x`, tone: "muted" },
+                subtotal: { text: formatRupiah(d.subtotalAmount), tone: "negative" },
+              },
+            }))}
+            grandTotalLabel={`GRAND TOTAL (${voidDailySummary.days.length} HARI)`}
+            grandTotalCells={{
+              count: { text: `${voidDailySummary.grandTotalCount}x`, tone: "muted" },
+              subtotal: {
+                text: formatRupiah(voidDailySummary.grandTotalAmount),
+                tone: "negative",
+              },
+            }}
+          />
         </div>
       )}
     </div>

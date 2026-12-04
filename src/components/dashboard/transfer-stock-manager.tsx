@@ -1,8 +1,12 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { formatRupiah } from "@/lib/money";
+import { summarizeAmountByWibDay } from "@/lib/report-daily";
+import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
 import {
   approveStockTransferAction,
   createStockTransferAction,
@@ -41,16 +45,40 @@ export function TransferStockManager({
     initialData.currentRole === "owner" ||
     initialData.currentRole === "cashier";
 
-  const pendingCount = initialData.transfers.filter(
+  const [dateFilter, setDateFilter] = useState<{
+    startDate: string;
+    endDate: string;
+  } | null>(() => getDefaultMonthToDateRangeWIB());
+
+  const filteredTransfers = useMemo(() => {
+    if (!dateFilter) return initialData.transfers;
+    return initialData.transfers.filter(
+      (trf) =>
+        trf.transfer_date >= dateFilter.startDate &&
+        trf.transfer_date <= dateFilter.endDate
+    );
+  }, [initialData.transfers, dateFilter]);
+
+  const transferDailySummary = useMemo(
+    () =>
+      summarizeAmountByWibDay(
+        filteredTransfers,
+        (trf) => trf.transfer_date,
+        (trf) => trf.total_value
+      ),
+    [filteredTransfers]
+  );
+
+  const pendingCount = filteredTransfers.filter(
     (t) => t.status === "pending"
   ).length;
-  const inTransitCount = initialData.transfers.filter(
+  const inTransitCount = filteredTransfers.filter(
     (t) => t.status === "in_transit"
   ).length;
-  const receivedCount = initialData.transfers.filter(
+  const receivedCount = filteredTransfers.filter(
     (t) => t.status === "received"
   ).length;
-  const totalValueTransferred = initialData.transfers
+  const totalValueTransferred = filteredTransfers
     .filter((t) => t.status === "received")
     .reduce((s, t) => s + t.total_value, 0);
 
@@ -259,15 +287,24 @@ export function TransferStockManager({
       </div>
 
       {/* Daftar Riwayat & Approval Transfer Stok */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-        <div className="mb-4">
-          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            Daftar Dokumen Transfer / Mutasi Stok
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Klik Approve untuk mengirim barang (In-Transit), lalu klik Terima
-            Barang saat tiba di lokasi tujuan.
-          </p>
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Daftar Dokumen Transfer / Mutasi Stok ({filteredTransfers.length})
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Klik Approve untuk mengirim barang (In-Transit), lalu klik Terima
+              Barang saat tiba di lokasi tujuan.
+            </p>
+          </div>
+          <DateRangeFilter
+            startDate={dateFilter?.startDate ?? ""}
+            endDate={dateFilter?.endDate ?? ""}
+            hasActiveCustomRange={Boolean(dateFilter)}
+            onApply={(range) => setDateFilter(range)}
+            onReset={() => setDateFilter(getDefaultMonthToDateRangeWIB())}
+          />
         </div>
 
         <div className="overflow-x-auto">
@@ -285,7 +322,7 @@ export function TransferStockManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.transfers.map((trf) => (
+              {filteredTransfers.map((trf) => (
                 <tr key={trf.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/60">
                   <td className="px-3 py-3 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
                     {trf.transfer_no}
@@ -378,8 +415,47 @@ export function TransferStockManager({
                 </tr>
               ))}
             </tbody>
+            <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
+              <tr>
+                <td colSpan={4} className="px-3 py-3 text-xs uppercase tracking-wider">
+                  Grand Total Nilai Mutasi ({filteredTransfers.length} dokumen)
+                </td>
+                <td className="px-3 py-3 text-right font-mono tabular-nums">
+                  {formatRupiah(transferDailySummary.grandTotalAmount)}
+                </td>
+                <td colSpan={3} className="px-3 py-3" />
+              </tr>
+            </tfoot>
           </table>
         </div>
+
+        <DailySubtotalCard
+          title="Subtotal Nilai Transfer Stok Per Hari & Grand Total"
+          subtitle={
+            dateFilter
+              ? `Periode ${dateFilter.startDate} s/d ${dateFilter.endDate}`
+              : "Semua periode transfer stok"
+          }
+          columns={[
+            { key: "count", label: "Dokumen", align: "right" },
+            { key: "subtotal", label: "Sub Total Nilai", align: "right" },
+          ]}
+          rows={transferDailySummary.days.map((d) => ({
+            dateYmd: d.dateYmd,
+            cells: {
+              count: { text: `${d.count} dok`, tone: "muted" },
+              subtotal: { text: formatRupiah(d.subtotalAmount), tone: "accent" },
+            },
+          }))}
+          grandTotalLabel={`GRAND TOTAL (${transferDailySummary.days.length} HARI)`}
+          grandTotalCells={{
+            count: { text: `${transferDailySummary.grandTotalCount} dok`, tone: "muted" },
+            subtotal: {
+              text: formatRupiah(transferDailySummary.grandTotalAmount),
+              tone: "positive",
+            },
+          }}
+        />
       </div>
 
       {/* Modal Buat Transfer Stok */}

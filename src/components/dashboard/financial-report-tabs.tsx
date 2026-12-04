@@ -20,11 +20,13 @@ import {
 } from "lucide-react";
 import { DailyEmailReportTemplate } from "@/components/dashboard/daily-email-report-template";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import {
   FINANCIAL_PERIOD_OPTIONS,
   type FinancialPeriodKey,
 } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
+import { summarizeAmountByWibDay } from "@/lib/report-daily";
 import {
   createManualAccountingEntryAction,
   type FinancialReportData,
@@ -116,6 +118,46 @@ export function FinancialReportTabs({
     if (journalFilter === "all") return true;
     return j.source_type === journalFilter;
   });
+
+  const journalDailySummary = summarizeAmountByWibDay(
+    filteredJournals,
+    (j) => j.entry_date,
+    (j) => j.amount
+  );
+
+  const revenueDailySummary = summarizeAmountByWibDay(
+    initialData.journals.filter((j) => j.source_type === "order_paid"),
+    (j) => j.entry_date,
+    (j) => j.amount
+  );
+
+  const expenseDailySummary = summarizeAmountByWibDay(
+    initialData.journals.filter(
+      (j) =>
+        j.source_type === "expense_salary" ||
+        j.source_type === "expense_rent" ||
+        j.source_type === "expense_utility" ||
+        j.source_type === "expense_other" ||
+        j.source_type === "waste" ||
+        j.source_type === "opname"
+    ),
+    (j) => j.entry_date,
+    (j) => j.amount
+  );
+
+  const cashFlowDailyDates = Array.from(
+    new Set([
+      ...revenueDailySummary.days.map((d) => d.dateYmd),
+      ...expenseDailySummary.days.map((d) => d.dateYmd),
+    ])
+  ).sort((a, b) => b.localeCompare(a));
+
+  const revenueByDate = new Map(
+    revenueDailySummary.days.map((d) => [d.dateYmd, d.subtotalAmount])
+  );
+  const expenseByDate = new Map(
+    expenseDailySummary.days.map((d) => [d.dateYmd, d.subtotalAmount])
+  );
 
   function buildReportUrl(next: {
     outletId?: string;
@@ -629,8 +671,43 @@ export function FinancialReportTabs({
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
+                <tr>
+                  <td colSpan={5} className="px-3 py-3 text-xs uppercase tracking-wider">
+                    Grand Total ({journalDailySummary.grandTotalCount} entri jurnal)
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums">
+                    {formatRupiah(journalDailySummary.grandTotalAmount)}
+                  </td>
+                  <td className="px-3 py-3" />
+                </tr>
+              </tfoot>
             </table>
           </div>
+
+          <DailySubtotalCard
+            title="Subtotal Jurnal Umum Per Hari & Grand Total"
+            subtitle={`Periode ${initialData.periodLabel}`}
+            columns={[
+              { key: "count", label: "Entri", align: "right" },
+              { key: "subtotal", label: "Sub Total Hari", align: "right" },
+            ]}
+            rows={journalDailySummary.days.map((d) => ({
+              dateYmd: d.dateYmd,
+              cells: {
+                count: { text: `${d.count} jurnal`, tone: "muted" },
+                subtotal: { text: formatRupiah(d.subtotalAmount), tone: "accent" },
+              },
+            }))}
+            grandTotalLabel={`GRAND TOTAL (${journalDailySummary.days.length} HARI)`}
+            grandTotalCells={{
+              count: { text: `${journalDailySummary.grandTotalCount} jurnal`, tone: "muted" },
+              subtotal: {
+                text: formatRupiah(journalDailySummary.grandTotalAmount),
+                tone: "positive",
+              },
+            }}
+          />
         </div>
       )}
 
@@ -760,6 +837,43 @@ export function FinancialReportTabs({
                 {formatRupiah(incomeStatement.netProfit)}
               </span>
             </div>
+
+            <DailySubtotalCard
+              title="Rekap Pendapatan & Beban Per Hari (Jurnal) + Grand Total"
+              subtitle={`Periode ${initialData.periodLabel}`}
+              columns={[
+                { key: "rev", label: "Pendapatan (Jurnal)", align: "right" },
+                { key: "exp", label: "Beban Operasional", align: "right" },
+                { key: "net", label: "Selisih Harian", align: "right" },
+              ]}
+              rows={cashFlowDailyDates.map((ymd) => {
+                const r = revenueByDate.get(ymd) ?? 0;
+                const e = expenseByDate.get(ymd) ?? 0;
+                const net = r - e;
+                return {
+                  dateYmd: ymd,
+                  cells: {
+                    rev: { text: formatRupiah(r), tone: "positive" },
+                    exp: { text: formatRupiah(e), tone: e > 0 ? "negative" : "muted" },
+                    net: { text: formatRupiah(net), tone: net >= 0 ? "accent" : "negative" },
+                  },
+                };
+              })}
+              grandTotalLabel={`GRAND TOTAL (${cashFlowDailyDates.length} HARI)`}
+              grandTotalCells={{
+                rev: { text: formatRupiah(revenueDailySummary.grandTotalAmount), tone: "positive" },
+                exp: {
+                  text: formatRupiah(expenseDailySummary.grandTotalAmount),
+                  tone: expenseDailySummary.grandTotalAmount > 0 ? "negative" : "muted",
+                },
+                net: {
+                  text: formatRupiah(
+                    revenueDailySummary.grandTotalAmount - expenseDailySummary.grandTotalAmount
+                  ),
+                  tone: "accent",
+                },
+              }}
+            />
           </div>
         </div>
       )}
@@ -943,6 +1057,43 @@ export function FinancialReportTabs({
                 {formatRupiah(balanceSheet.cashAndBank)}
               </span>
             </div>
+
+            <DailySubtotalCard
+              title="Arus Kas Jurnal Per Hari & Grand Total"
+              subtitle={`Periode ${initialData.periodLabel}`}
+              columns={[
+                { key: "inflow", label: "Kas Masuk", align: "right" },
+                { key: "outflow", label: "Kas Keluar / Beban", align: "right" },
+                { key: "net", label: "Selisih Hari", align: "right" },
+              ]}
+              rows={cashFlowDailyDates.map((ymd) => {
+                const r = revenueByDate.get(ymd) ?? 0;
+                const e = expenseByDate.get(ymd) ?? 0;
+                const net = r - e;
+                return {
+                  dateYmd: ymd,
+                  cells: {
+                    inflow: { text: formatRupiah(r), tone: "positive" },
+                    outflow: { text: formatRupiah(e), tone: e > 0 ? "negative" : "muted" },
+                    net: { text: formatRupiah(net), tone: net >= 0 ? "accent" : "negative" },
+                  },
+                };
+              })}
+              grandTotalLabel={`GRAND TOTAL (${cashFlowDailyDates.length} HARI)`}
+              grandTotalCells={{
+                inflow: { text: formatRupiah(revenueDailySummary.grandTotalAmount), tone: "positive" },
+                outflow: {
+                  text: formatRupiah(expenseDailySummary.grandTotalAmount),
+                  tone: expenseDailySummary.grandTotalAmount > 0 ? "negative" : "muted",
+                },
+                net: {
+                  text: formatRupiah(
+                    revenueDailySummary.grandTotalAmount - expenseDailySummary.grandTotalAmount
+                  ),
+                  tone: "accent",
+                },
+              }}
+            />
           </div>
         </div>
       )}
@@ -1011,8 +1162,50 @@ export function FinancialReportTabs({
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
+                <tr>
+                  <td colSpan={4} className="px-3 py-3 text-xs uppercase tracking-wider">
+                    Grand Total Estimasi Pajak ({initialData.periodLabel})
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono tabular-nums">
+                    {formatRupiah(
+                      taxSummary.ppnPayable + taxSummary.pph21 + taxSummary.pphFinalUmkm
+                    )}
+                  </td>
+                  <td className="px-3 py-3" />
+                </tr>
+              </tfoot>
             </table>
           </div>
+
+          <DailySubtotalCard
+            title="Omzet Harian Penjualan & Pajak UMKM (0.5%) + Grand Total"
+            subtitle={`Periode ${initialData.periodLabel}`}
+            columns={[
+              { key: "omzet", label: "Omzet Harian (DPP)", align: "right" },
+              { key: "pph", label: "Est. PPh 0.5%", align: "right" },
+            ]}
+            rows={revenueDailySummary.days.map((d) => ({
+              dateYmd: d.dateYmd,
+              cells: {
+                omzet: { text: formatRupiah(d.subtotalAmount), tone: "default" },
+                pph: {
+                  text: formatRupiah(Math.round(d.subtotalAmount * 0.005)),
+                  tone: "accent",
+                },
+              },
+            }))}
+            grandTotalLabel={`GRAND TOTAL (${revenueDailySummary.days.length} HARI)`}
+            grandTotalCells={{
+              omzet: { text: formatRupiah(revenueDailySummary.grandTotalAmount), tone: "default" },
+              pph: {
+                text: formatRupiah(
+                  Math.round(revenueDailySummary.grandTotalAmount * 0.005)
+                ),
+                tone: "positive",
+              },
+            }}
+          />
         </div>
       )}
 

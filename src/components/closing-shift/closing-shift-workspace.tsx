@@ -217,6 +217,9 @@ export function ClosingShiftWorkspace({
   const [metrics, setMetrics] = React.useState<ShiftTransactionMetrics>(
     initialData.currentMetrics
   );
+  const [salesMetrics, setSalesMetrics] = React.useState<ShiftTransactionMetrics>(
+    initialData.salesMetrics ?? initialData.currentMetrics
+  );
   const [recentReports, setRecentReports] = React.useState<
     SavedShiftClosingReport[]
   >(initialData.recentReports);
@@ -326,6 +329,7 @@ export function ClosingShiftWorkspace({
     setDraftUpdatedAt(nextDraft.updatedAt);
     setDraftUpdatedBy(nextDraft.updatedByName);
     setMetrics(initialData.currentMetrics);
+    setSalesMetrics(initialData.salesMetrics ?? initialData.currentMetrics);
     setRecentReports(initialData.recentReports);
     setTransferEntries(initialData.transferBookkeepingEntries);
     setTfRangeStart(initialData.bookkeepingRange.startDate);
@@ -793,10 +797,10 @@ export function ClosingShiftWorkspace({
   }
 
   const fallbackMenuSalesSummary = React.useMemo(() => {
-    if (metrics.menuSalesSummary) {
-      return metrics.menuSalesSummary;
+    if (salesMetrics.menuSalesSummary) {
+      return salesMetrics.menuSalesSummary;
     }
-    const items = metrics.soldItemsSummary.map((s) => ({
+    const items = salesMetrics.soldItemsSummary.map((s) => ({
       productName: s.productName,
       totalQty: s.totalQty,
       avgUnitPrice:
@@ -811,11 +815,11 @@ export function ClosingShiftWorkspace({
       items,
       totalQty,
       totalPayment,
-      paidBillsCount: metrics.paidOrders.length,
+      paidBillsCount: salesMetrics.paidOrders.length,
       entertainQty: 0,
-      entertainAmount: metrics.entertainTotal ?? 0,
+      entertainAmount: salesMetrics.entertainTotal ?? 0,
     };
-  }, [metrics]);
+  }, [salesMetrics]);
 
   async function handleApplySalesDateRange(range: {
     startDate: string;
@@ -823,9 +827,6 @@ export function ClosingShiftWorkspace({
   }) {
     const startIso = new Date(`${range.startDate}T00:00:00+07:00`).toISOString();
     const endIso = new Date(`${range.endDate}T23:59:59.999+07:00`).toISOString();
-    setShiftStartLocal(toLocalDatetimeInputWIB(startIso));
-    setShiftEndLocal(toLocalDatetimeInputWIB(endIso));
-    setHasExplicitEndTime(true);
 
     setIsLoadingMetrics(true);
     try {
@@ -837,10 +838,46 @@ export function ClosingShiftWorkspace({
         toast.error(res.message);
         return;
       }
-      setMetrics(res.metrics);
+      setSalesMetrics(res.metrics);
       toast.success(
         `Menampilkan penjualan ${range.startDate} s/d ${range.endDate}.`
       );
+    } finally {
+      setIsLoadingMetrics(false);
+    }
+  }
+
+  async function handleApplySalesShiftPreset(
+    preset: "today" | "morning" | "evening"
+  ) {
+    const now = new Date();
+    const wibMs = now.getTime() + 7 * 60 * 60 * 1000;
+    const wibDateStr = new Date(wibMs).toISOString().slice(0, 10);
+    const nowLocalStr = new Date(wibMs).toISOString().slice(0, 16);
+
+    let startIso = new Date(`${wibDateStr}T00:00:00+07:00`).toISOString();
+    let endIso = new Date(`${nowLocalStr}:59+07:00`).toISOString();
+
+    if (preset === "morning") {
+      startIso = new Date(`${wibDateStr}T07:00:00+07:00`).toISOString();
+      endIso = new Date(`${wibDateStr}T15:00:00+07:00`).toISOString();
+    } else if (preset === "evening") {
+      startIso = new Date(`${wibDateStr}T15:00:00+07:00`).toISOString();
+      endIso = new Date(`${nowLocalStr}:59+07:00`).toISOString();
+    }
+
+    setIsLoadingMetrics(true);
+    try {
+      const res = await getShiftClosingPreviewAction({
+        shiftStartIso: startIso,
+        shiftEndIso: endIso,
+      });
+      if (!res.ok || !res.metrics) {
+        toast.error(res.message);
+        return;
+      }
+      setSalesMetrics(res.metrics);
+      toast.success("Data penjualan menu berhasil diperbarui.");
     } finally {
       setIsLoadingMetrics(false);
     }
@@ -2496,9 +2533,28 @@ export function ClosingShiftWorkspace({
               <Button
                 type="button"
                 size="sm"
+                variant={
+                  toWibYmd(salesMetrics.shiftStartIso) ===
+                    getDefaultMonthToDateRangeWIB().startDate &&
+                  toWibYmd(salesMetrics.shiftEndIso) ===
+                    getDefaultMonthToDateRangeWIB().endDate
+                    ? "default"
+                    : "outline"
+                }
+                disabled={isLoadingMetrics}
+                onClick={() =>
+                  void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
+                }
+                className="min-h-10 text-xs"
+              >
+                Bulan Ini (Tgl 1–Hari Ini)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
                 variant="outline"
                 disabled={isLoadingMetrics}
-                onClick={() => handleApplyShiftPreset("today")}
+                onClick={() => void handleApplySalesShiftPreset("today")}
                 className="min-h-10 text-xs"
               >
                 Hari Ini
@@ -2508,7 +2564,7 @@ export function ClosingShiftWorkspace({
                 size="sm"
                 variant="outline"
                 disabled={isLoadingMetrics}
-                onClick={() => handleApplyShiftPreset("morning")}
+                onClick={() => void handleApplySalesShiftPreset("morning")}
                 className="min-h-10 text-xs"
               >
                 Shift Pagi
@@ -2518,7 +2574,7 @@ export function ClosingShiftWorkspace({
                 size="sm"
                 variant="outline"
                 disabled={isLoadingMetrics}
-                onClick={() => handleApplyShiftPreset("evening")}
+                onClick={() => void handleApplySalesShiftPreset("evening")}
                 className="min-h-10 text-xs"
               >
                 Shift Sore
@@ -2540,33 +2596,24 @@ export function ClosingShiftWorkspace({
               >
                 7 Hari
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={isLoadingMetrics}
-                onClick={() =>
-                  void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
-                }
-                className="min-h-10 text-xs"
-              >
-                Bulan Ini
-              </Button>
             </div>
 
             <DateRangeFilter
-              startDate={toWibYmd(metrics.shiftStartIso)}
-              endDate={toWibYmd(metrics.shiftEndIso)}
+              startDate={toWibYmd(salesMetrics.shiftStartIso)}
+              endDate={toWibYmd(salesMetrics.shiftEndIso)}
               disabled={isLoadingMetrics}
               onApply={(range) => void handleApplySalesDateRange(range)}
-              onReset={() => handleApplyShiftPreset("today")}
+              onReset={() =>
+                void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
+              }
             />
           </div>
 
           <MenuSalesReportCard
             outletName={initialData.outlet.name}
-            periodLabel={`${toWibYmd(metrics.shiftStartIso)} s/d ${toWibYmd(metrics.shiftEndIso)}`}
+            periodLabel={`${toWibYmd(salesMetrics.shiftStartIso)} s/d ${toWibYmd(salesMetrics.shiftEndIso)}`}
             summary={fallbackMenuSalesSummary}
+            dailySummary={salesMetrics.menuSalesDailySummary}
             paperSize={btPaperSize}
           />
         </div>

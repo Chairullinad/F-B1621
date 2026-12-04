@@ -4,6 +4,6 @@ import { getShiftClosingWorkspaceData } from "@/server/cashier-shift";
 export const dynamic = "force-dynamic";
 
 export default async function ClosingShiftPenjualanPage() {
-  const data = await getShiftClosingWorkspaceData();
+  const data = await getShiftClosingWorkspaceData({ defaultSalesToMonth: true });
   return <ClosingShiftWorkspace initialData={data} activeView="penjualan" />;
 }

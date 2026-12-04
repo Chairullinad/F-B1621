@@ -14,7 +14,9 @@ import {
   type ReceiptPaperSize,
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
+import type { DailyMenuSalesSummary } from "@/lib/report-daily";
 import type { MenuSalesBreakdownSummary } from "@/lib/transactions";
+import { DailySubtotalCard } from "./daily-subtotal-card";
 
 function formatNumberId(amount: number): string {
   return Math.round(amount).toLocaleString("id-ID");
@@ -30,11 +32,13 @@ export function MenuSalesReportCard({
   outletName,
   periodLabel,
   summary,
+  dailySummary,
   paperSize = "58mm",
 }: {
   outletName: string;
   periodLabel: string;
   summary: MenuSalesBreakdownSummary;
+  dailySummary?: DailyMenuSalesSummary;
   paperSize?: ReceiptPaperSize;
 }) {
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -293,6 +297,46 @@ export function MenuSalesReportCard({
           </div>
         </div>
       </div>
+
+      {dailySummary && dailySummary.days.length > 0 && (
+        <div className="border-t border-slate-200 dark:border-slate-800 p-4 bg-slate-50/50 dark:bg-slate-950/30">
+          <DailySubtotalCard
+            title="Subtotal Penjualan Menu Per Hari & Grand Total"
+            subtitle={`Akumulasi harian dari Total Bill periode ${periodLabel}`}
+            columns={[
+              { key: "bills", label: "Bill Lunas", align: "right" },
+              { key: "qty", label: "Porsi", align: "right" },
+              { key: "subtotal", label: "Sub Total Hari", align: "right" },
+            ]}
+            rows={dailySummary.days.map((day) => ({
+              dateYmd: day.dateYmd,
+              cells: {
+                bills: { text: `${day.paidBillsCount} bill`, tone: "muted" },
+                qty: { text: `${day.totalQty} porsi`, tone: "default" },
+                subtotal: {
+                  text: formatRupiah(day.totalPayment),
+                  tone: "accent",
+                },
+              },
+            }))}
+            grandTotalLabel={`GRAND TOTAL (${dailySummary.days.length} HARI)`}
+            grandTotalCells={{
+              bills: {
+                text: `${dailySummary.grandTotalBillsCount} bill`,
+                tone: "muted",
+              },
+              qty: {
+                text: `${dailySummary.grandTotalQty} porsi`,
+                tone: "default",
+              },
+              subtotal: {
+                text: formatRupiah(dailySummary.grandTotalPayment),
+                tone: "positive",
+              },
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }
