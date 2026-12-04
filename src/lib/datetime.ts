@@ -6,8 +6,14 @@
 
 export const APP_TIMEZONE = "Asia/Jakarta";
 
-export function formatDateTimeWIB(dateInput: string | Date): string {
+export function formatDateTimeWIB(
+  dateInput: string | Date | null | undefined
+): string {
+  if (!dateInput) return "-";
   const date = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return "-";
+  }
   const formatted = new Intl.DateTimeFormat("id-ID", {
     timeZone: APP_TIMEZONE,
     day: "2-digit",
@@ -21,8 +27,14 @@ export function formatDateTimeWIB(dateInput: string | Date): string {
   return `${formatted} WIB`;
 }
 
-export function formatTimeWIB(dateInput: string | Date): string {
+export function formatTimeWIB(
+  dateInput: string | Date | null | undefined
+): string {
+  if (!dateInput) return "-";
   const date = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return "-";
+  }
   const formatted = new Intl.DateTimeFormat("id-ID", {
     timeZone: APP_TIMEZONE,
     hour: "2-digit",
@@ -47,6 +59,37 @@ export function getTodayPrefixWIB(now: Date = new Date()): string {
   const day = parts.find((p) => p.type === "day")?.value ?? "00";
 
   return `${year}${month}${day}`;
+}
+
+/**
+ * Mengonversi timestamp UTC / Date menjadi tanggal WIB format `YYYY-MM-DD`.
+ */
+export function toWibDateString(dateInput: string | Date = new Date()): string {
+  if (typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    return dateInput.trim();
+  }
+  const parsed = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(parsed.getTime())) {
+    return "1970-01-01";
+  }
+  const wibOffsetMs = 7 * 60 * 60 * 1000;
+  return new Date(parsed.getTime() + wibOffsetMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Memformat tanggal `YYYY-MM-DD` (WIB) ke label ringkas berbahasa Indonesia (mis. "Jum, 04 Des 2026").
+ */
+export function formatWibDateShortHeading(ymd: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  const parsed = new Date(`${ymd}T12:00:00+07:00`);
+  if (Number.isNaN(parsed.getTime())) return ymd;
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: APP_TIMEZONE,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(parsed);
 }
 
 export type FinancialPeriodKey = "month" | "today" | "7d" | "30d" | "all";

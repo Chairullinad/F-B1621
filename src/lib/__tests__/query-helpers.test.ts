@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { fetchAllPaginated, isUniqueOrderNoViolation } from "../query-helpers.ts";
+import {
+  fetchAllPaginated,
+  fetchInChunksPaginated,
+  isUniqueOrderNoViolation,
+} from "../query-helpers.ts";
 
 describe("src/lib/query-helpers.ts", () => {
   it("mengambil seluruh data lintas beberapa halaman melewati batas 1000 baris", async () => {
@@ -82,5 +86,48 @@ describe("src/lib/query-helpers.ts", () => {
       false
     );
     assert.equal(isUniqueOrderNoViolation(null), false);
+  });
+
+  it("memecah query .in(...) per chunk aman, membuang duplikat, dan mendukung fallback error non-fatal", async () => {
+    const rawIds = [
+      ...Array.from({ length: 85 }, (_, idx) => `id-${idx + 1}`),
+      "id-1",
+      "",
+    ];
+    const observedChunkSizes: number[] = [];
+
+    const rows = await fetchInChunksPaginated<{ id: string }>({
+      ids: rawIds,
+      chunkSize: 40,
+      fetchChunk: async (chunkIds) => {
+        observedChunkSizes.push(chunkIds.length);
+        return {
+          data: chunkIds.map((id) => ({ id })),
+          error: null,
+        };
+      },
+    });
+
+    assert.deepEqual(observedChunkSizes, [40, 40, 5]);
+    assert.equal(rows.length, 85);
+
+    const warnedErrors: string[] = [];
+    const safeRows = await fetchInChunksPaginated<{ id: string }>({
+      ids: ["a", "b", "c"],
+      chunkSize: 2,
+      onError: (err) => {
+        warnedErrors.push(err.message);
+        return "ignore";
+      },
+      fetchChunk: async (chunkIds) => {
+        if (chunkIds.includes("a")) {
+          return { data: null, error: { message: "audit_logs 414 URI Too Long" } };
+        }
+        return { data: chunkIds.map((id) => ({ id })), error: null };
+      },
+    });
+
+    assert.deepEqual(warnedErrors, ["audit_logs 414 URI Too Long"]);
+    assert.deepEqual(safeRows, [{ id: "c" }]);
   });
 });

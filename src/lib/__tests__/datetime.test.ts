@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  formatDateTimeWIB,
+  formatTimeWIB,
   getCashierHistoryPresetRange,
   getWibPeriodBounds,
   normalizeFinancialPeriod,
@@ -105,5 +107,14 @@ describe("src/lib/datetime.ts", () => {
     assert.equal(customRange.endDate, "2026-11-30");
     assert.equal(customRange.startIso, "2026-11-28T17:00:00.000Z");
     assert.equal(customRange.endIso, "2026-11-30T16:59:59.999Z");
+  });
+
+  it("tidak melempar RangeError saat formatDateTimeWIB atau formatTimeWIB menerima nilai tanggal invalid", () => {
+    assert.equal(formatDateTimeWIB(null), "-");
+    assert.equal(formatDateTimeWIB(""), "-");
+    assert.equal(formatDateTimeWIB("bukan-tanggal"), "-");
+    assert.equal(formatTimeWIB(undefined), "-");
+    assert.equal(formatTimeWIB("null"), "-");
+    assert.ok(formatDateTimeWIB("2026-12-04T07:00:00.000Z").endsWith(" WIB"));
   });
 });

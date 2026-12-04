@@ -40,6 +40,7 @@ import { runExpireOverdueOrdersJob } from "@/server/order-expiry";
 import { getCachedCashierLiteMenuCatalog } from "@/server/outlet-catalog-cache";
 import { dispatchSensitiveEventAlert } from "@/server/owner-notifications";
 import { getActivePrinterStationsForOutlet } from "@/server/printers";
+import { fetchInChunksPaginated } from "@/server/query-helpers";
 import { broadcastOutletOrderChange } from "@/server/realtime-broadcast";
 import {
   recordOrderPaidInventoryAndAccounting,
@@ -487,45 +488,78 @@ export async function getCashierWorkspaceData(rawOptions?: {
   const allRawOrders = [...pendingRows, ...recentRows];
   const allOrderIds = allRawOrders.map((o) => String(o.id));
 
-  const [itemsRes, paymentsRes, refundsRes, auditsRes] =
-    allOrderIds.length > 0
-      ? await Promise.all([
-          admin
-            .from("order_items")
-            .select(
-              "id, order_id, product_id, product_name, unit_price, qty, note, line_total"
-            )
-            .in("order_id", allOrderIds)
-            .order("created_at", { ascending: true }),
-          admin
-            .from("payments")
-            .select("id, order_id, method, amount_received, change_amount, created_at")
-            .in("order_id", allOrderIds),
-          admin
-            .from("refunds")
-            .select("id, order_id, amount, reason_category, reason, created_at")
-            .in("order_id", allOrderIds),
-          admin
-            .from("audit_logs")
-            .select("entity_id, action, after, created_at")
-            .eq("entity", "orders")
-            .in("entity_id", allOrderIds)
-            .in("action", [
-              "order.customer_claimed_qris_paid",
-              "order.payment_choice_selected",
-              "payment.qris_verified",
-            ])
-            .order("id", { ascending: false }),
-        ])
-      : [
-          { data: [] },
-          { data: [] },
-          { data: [] },
-          { data: [] },
-        ];
+  const [itemRows, paymentRows, refundRows, auditRows] = await Promise.all([
+    fetchInChunksPaginated<
+      Pick<
+        OrderItemRow,
+        | "id"
+        | "order_id"
+        | "product_id"
+        | "product_name"
+        | "unit_price"
+        | "qty"
+        | "note"
+        | "line_total"
+      >
+    >({
+      ids: allOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("order_items")
+          .select(
+            "id, order_id, product_id, product_name, unit_price, qty, note, line_total"
+          )
+          .in("order_id", chunk)
+          .order("created_at", { ascending: true })
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: allOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("payments")
+          .select("id, order_id, method, amount_received, change_amount, created_at")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: allOrderIds,
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("refunds")
+          .select("id, order_id, amount, reason_category, reason, created_at")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<{
+      entity_id: string;
+      action: string;
+      after: Record<string, unknown> | null;
+      created_at: string;
+    }>({
+      ids: allOrderIds,
+      onError: (err) => {
+        console.warn("[cashier] Gagal membaca audit_logs order:", err.message);
+        return "ignore";
+      },
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("audit_logs")
+          .select("entity_id, action, after, created_at")
+          .eq("entity", "orders")
+          .in("entity_id", chunk)
+          .in("action", [
+            "order.customer_claimed_qris_paid",
+            "order.payment_choice_selected",
+            "payment.qris_verified",
+          ])
+          .order("id", { ascending: false })
+          .range(from, to),
+    }),
+  ]);
 
   const itemsByOrder = new Map<string, CashierOrderItemView[]>();
-  for (const row of (itemsRes.data ?? []) as OrderItemRow[]) {
+  for (const row of itemRows) {
     const list = itemsByOrder.get(row.order_id) ?? [];
     list.push({
       id: row.id,
@@ -543,12 +577,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
   const claimedAtByOrder = new Map<string, string>();
   const choiceByOrder = new Map<string, PaymentMethod>();
 
-  for (const a of (auditsRes.data ?? []) as Array<{
-    entity_id: string;
-    action: string;
-    after: Record<string, unknown> | null;
-    created_at: string;
-  }>) {
+  for (const a of auditRows) {
     if (
       a.action === "order.customer_claimed_qris_paid" &&
       !claimedAtByOrder.has(a.entity_id)
@@ -576,7 +605,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
     string,
     CashierOrderCardView["payment"]
   >();
-  for (const p of (paymentsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const p of paymentRows) {
     const ordId = String(p.order_id);
     const rawMethod = (p.method as PaymentMethod) ?? "cash";
     const resolvedMethod = paymentMethodOverrideByOrder.get(ordId) ?? rawMethod;
@@ -590,7 +619,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
   }
 
   const refundByOrder = new Map<string, CashierOrderCardView["refund"]>();
-  for (const r of (refundsRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const r of refundRows) {
     const ordId = String(r.order_id);
     refundByOrder.set(ordId, {
       id: String(r.id),
