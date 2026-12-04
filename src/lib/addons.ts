@@ -315,3 +315,79 @@ export function composeOrderItemNote(
 
   return parts.length > 0 ? parts.join(" | ") : null;
 }
+
+const TEMPERATURE_ADDON_GROUP_NAMES = new Set([
+  "pilihan suhu",
+  "ice / hot",
+  "ice/hot",
+  "suhu",
+]);
+
+const EXCLUDED_FOOD_CATEGORY_KEYWORDS = [
+  "makanan",
+  "food",
+  "snack",
+  "main course",
+  "ramen",
+];
+
+/**
+ * Mengecek apakah nama grup add-on termasuk grup pilihan suhu (Ice / Hot).
+ */
+export function isTemperatureAddonGroupName(groupName: string): boolean {
+  return TEMPERATURE_ADDON_GROUP_NAMES.has(groupName.trim().toLowerCase());
+}
+
+/**
+ * Menentukan apakah produk minuman baru memenuhi aturan auto-assign add-on
+ * "Pilihan Suhu" (Ice / Hot, +Rp 0), selaras dengan kriteria migrasi 0021:
+ * Signature (kecuali Montblanc), Matcha, Coklat/Chocolate, Tea Variant/Teh,
+ * serta Klasik (Black/Americano/Latte/Cappuccino).
+ */
+export function shouldAutoAssignTemperatureAddon(params: {
+  productName: string;
+  categoryName?: string | null;
+}): boolean {
+  const productLower = params.productName.trim().toLowerCase();
+  if (!productLower) return false;
+
+  const categoryLower = (params.categoryName ?? "").trim().toLowerCase();
+
+  if (
+    productLower.includes("montblanc") ||
+    productLower.includes("mont blanc")
+  ) {
+    return false;
+  }
+
+  if (
+    EXCLUDED_FOOD_CATEGORY_KEYWORDS.some((kw) => categoryLower.includes(kw))
+  ) {
+    return false;
+  }
+
+  if (categoryLower.includes("signature")) {
+    return true;
+  }
+
+  const beverageKeywordPattern = /(matcha|coklat|cokelat|chocolate|tea)/;
+  const tehWordPattern = /\bteh\b/;
+
+  if (
+    beverageKeywordPattern.test(categoryLower) ||
+    tehWordPattern.test(categoryLower) ||
+    beverageKeywordPattern.test(productLower) ||
+    tehWordPattern.test(productLower)
+  ) {
+    return true;
+  }
+
+  if (
+    (categoryLower.includes("klasik") || categoryLower.includes("classic")) &&
+    /(black|americano|latte|cappuc)/.test(productLower)
+  ) {
+    return true;
+  }
+
+  return /\b(black|americano|latte|cappucino|cappuccino)\b/.test(productLower);
+}

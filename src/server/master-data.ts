@@ -4,6 +4,10 @@ import crypto from "node:crypto";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import {
+  isTemperatureAddonGroupName,
+  shouldAutoAssignTemperatureAddon,
+} from "@/lib/addons";
 import { formatRupiah, validateTaxAndServiceConfig } from "@/lib/money";
 import {
   mapOutletRowToSidebarView,
@@ -360,7 +364,7 @@ export async function createProductAction(rawInput: {
 
   const { data: catExists } = await admin
     .from("categories")
-    .select("id")
+    .select("id, name")
     .eq("id", parsed.data.categoryId)
     .eq("outlet_id", staff.outletId)
     .is("deleted_at", null)
@@ -394,13 +398,50 @@ export async function createProductAction(rawInput: {
     return { ok: false, message: `Gagal menambah produk: ${error?.message}` };
   }
 
+  let autoAssignedTempGroup: string | null = null;
+  if (
+    shouldAutoAssignTemperatureAddon({
+      productName: parsed.data.name,
+      categoryName: catExists.name,
+    })
+  ) {
+    const { data: addonGroups } = await admin
+      .from("product_addon_groups")
+      .select("id, name")
+      .eq("outlet_id", staff.outletId)
+      .eq("is_active", true)
+      .is("deleted_at", null)
+      .order("sort_order", { ascending: true });
+
+    const matchedTempGroup = (addonGroups ?? []).find((grp) =>
+      isTemperatureAddonGroupName(grp.name)
+    );
+    if (matchedTempGroup) {
+      const { error: assignError } = await admin
+        .from("product_addon_assignments")
+        .insert({
+          outlet_id: staff.outletId,
+          product_id: created.id,
+          addon_group_id: matchedTempGroup.id,
+          sort_order: 1,
+        });
+      if (!assignError) {
+        autoAssignedTempGroup = matchedTempGroup.name;
+      }
+    }
+  }
+
   revalidateOutletCatalogCache(staff.outletId);
   revalidatePath("/dashboard/produk");
+  revalidatePath("/dashboard/addons");
   revalidatePath("/dashboard/stok-menu");
   revalidatePath("/order-manual");
+  revalidatePath("/kasir");
   return {
     ok: true,
-    message: `Produk "${parsed.data.name}" berhasil ditambahkan.`,
+    message: autoAssignedTempGroup
+      ? `Produk "${parsed.data.name}" berhasil ditambahkan (add-on "${autoAssignedTempGroup}" otomatis terpasang).`
+      : `Produk "${parsed.data.name}" berhasil ditambahkan.`,
     product: created as ProductRow,
   };
 }

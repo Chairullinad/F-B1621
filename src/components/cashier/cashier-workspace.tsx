@@ -2107,6 +2107,26 @@ export function CashierWorkspace({
                         </Button>
                       )}
 
+                    {selectedOrder.isOpenBill &&
+                      selectedOrder.status === "pending" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setPrintDialogTarget({
+                              orderId: selectedOrder.id,
+                              orderNo: selectedOrder.orderNo,
+                              isOpenBill: true,
+                            })
+                          }
+                          className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                        >
+                          <Printer className="mr-1.5 h-3.5 w-3.5" />
+                          Cetak Tiket Station
+                        </Button>
+                      )}
+
                     {activeTab === "history" &&
                       selectedOrder.status !== "pending" &&
                       selectedOrder.status !== "expired" && (

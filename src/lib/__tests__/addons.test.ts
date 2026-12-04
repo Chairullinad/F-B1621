@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import {
   calculateUnitPriceWithAddons,
   composeOrderItemNote,
+  isTemperatureAddonGroupName,
   mapProductAddonsByProductId,
+  shouldAutoAssignTemperatureAddon,
   validateAndResolveSelectedAddons,
   type ProductAddonGroupWithOptions,
 } from "../addons.ts";
@@ -162,5 +164,82 @@ describe("src/lib/addons.ts", () => {
 
     assert.equal(mapped["prod-latte"]?.length, 1);
     assert.equal(mapped["prod-nasi-goreng"], undefined);
+  });
+
+  it("mendeteksi produk minuman yang auto-assign Pilihan Suhu (Ice/Hot) dan mengecualikan Montblanc & makanan", () => {
+    assert.equal(isTemperatureAddonGroupName("Pilihan Suhu"), true);
+    assert.equal(isTemperatureAddonGroupName("Ice / Hot"), true);
+    assert.equal(isTemperatureAddonGroupName("Level Gula"), false);
+
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Kopi Susu 1621",
+        categoryName: "Signature",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Montblanc Reserve",
+        categoryName: "Signature",
+      }),
+      false
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Uji Matcha",
+        categoryName: "Non-Coffee",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Dark Belgian",
+        categoryName: "Coklat Series",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Lychee",
+        categoryName: "Tea Variant",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Es Teh Leci",
+        categoryName: "Minuman",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Cappuccino",
+        categoryName: "Klasik",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Long Black",
+        categoryName: "Classic Coffee",
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "Matcha Toast",
+        categoryName: "Makanan Ringan",
+      }),
+      false
+    );
+    assert.equal(
+      shouldAutoAssignTemperatureAddon({
+        productName: "French Fries",
+        categoryName: "Snack",
+      }),
+      false
+    );
   });
 });
