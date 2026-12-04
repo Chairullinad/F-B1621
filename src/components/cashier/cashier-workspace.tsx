@@ -214,12 +214,14 @@ function writeAckIdSet(
 export function CashierWorkspace({
   initialData: propData,
   initialOrderId = null,
+  initialCashierTab = "pending",
   isActiveTab = true,
   onSwitchToKasirTab,
   onPendingCountChange,
 }: {
   initialData: CashierWorkspaceData;
   initialOrderId?: string | null;
+  initialCashierTab?: "pending" | "history";
   isActiveTab?: boolean;
   onSwitchToKasirTab?: () => void;
   onPendingCountChange?: (count: number) => void;
@@ -288,7 +290,13 @@ export function CashierWorkspace({
     ) {
       return "history";
     }
-    return "pending";
+    if (
+      initialOrderId &&
+      propData.pendingOrders.some((o) => o.id === initialOrderId)
+    ) {
+      return "pending";
+    }
+    return initialCashierTab;
   });
   const [showDetailModal, setShowDetailModal] = useState<boolean>(() =>
     Boolean(
@@ -312,10 +320,20 @@ export function CashierWorkspace({
         propData.recentOrders.some((o) => o.id === initialOrderId))
         ? initialOrderId
         : null) ??
+      (initialCashierTab === "history"
+        ? initialData.recentOrders[0]?.id
+        : initialData.pendingOrders[0]?.id) ??
       initialData.pendingOrders[0]?.id ??
       initialData.recentOrders[0]?.id ??
       null
   );
+
+  useEffect(() => {
+    if (!initialOrderId && initialCashierTab === "history") {
+      setActiveTab("history");
+      setShowDetailModal(false);
+    }
+  }, [initialCashierTab, initialOrderId]);
 
   useEffect(() => {
     if (!initialOrderId || appliedInitialOrderIdRef.current === initialOrderId) {
@@ -1058,6 +1076,15 @@ export function CashierWorkspace({
   function handleSwitchTab(nextTab: "pending" | "history") {
     setActiveTab(nextTab);
     setShowDetailModal(false);
+    try {
+      if (window.location.pathname === "/kasir") {
+        const nextUrl =
+          nextTab === "history" ? "/kasir?tab=history" : "/kasir";
+        window.history.replaceState(null, "", nextUrl);
+      }
+    } catch {
+      // Abaikan jika browser membatasi history API
+    }
     const list =
       nextTab === "pending"
         ? initialData.pendingOrders

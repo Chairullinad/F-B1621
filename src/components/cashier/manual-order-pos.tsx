@@ -453,33 +453,41 @@ export function ManualOrderPos({
         return;
       }
 
-      let autoPrintSummary = "";
+      let autoPrintNote = "";
+      let autoPrintFailed = false;
       if (res.orderId) {
         const autoRes = await printController.dispatchAutoPrint({
           orderId: res.orderId,
           trigger: "paid",
         });
-        if (autoRes.summaryText) {
-          autoPrintSummary = ` • ${autoRes.summaryText}`;
+        if (autoRes.attempted && !autoRes.ok) {
+          autoPrintFailed = true;
+          autoPrintNote = autoRes.summaryText ? ` • ${autoRes.summaryText}` : "";
         }
       }
 
-      const fullMessage = `${res.message}${autoPrintSummary}`;
-      setCompletedOrder({
-        orderId: res.orderId ?? "",
-        orderNo: res.orderNo ?? "",
-        message: fullMessage,
-        isOpenBill: false,
-      });
-      setPaymentResultModal({
-        status: "success",
-        title: "Pembayaran Berhasil",
-        message: fullMessage,
-        orderId: res.orderId ?? "",
-        orderNo: res.orderNo ?? "",
-        isOpenBill: false,
-      });
+      const fullMessage = `${res.message}${autoPrintNote}`;
       resetOrderComposer();
+      if (autoPrintFailed) {
+        setCompletedOrder({
+          orderId: res.orderId ?? "",
+          orderNo: res.orderNo ?? "",
+          message: fullMessage,
+          isOpenBill: false,
+        });
+        setPaymentResultModal({
+          status: "success",
+          title: "Pembayaran Berhasil",
+          message: fullMessage,
+          orderId: res.orderId ?? "",
+          orderNo: res.orderNo ?? "",
+          isOpenBill: false,
+        });
+        router.refresh();
+        return;
+      }
+
+      router.push("/kasir?tab=history");
       router.refresh();
     } catch (err) {
       const fallbackMessage =
@@ -1673,8 +1681,8 @@ export function ManualOrderPos({
                     </>
                   ) : (
                     <>
-                      Pilih <strong>Lanjut</strong> untuk masuk ke Pesanan Layar
-                      Kasir, atau <strong>Kembali</strong> untuk tetap di Order
+                      Pilih <strong>Lanjut</strong> untuk masuk ke tab Riwayat
+                      Order, atau <strong>Kembali</strong> untuk tetap di Order
                       Manual.
                     </>
                   )}
@@ -1700,7 +1708,7 @@ export function ManualOrderPos({
                         paymentResultModal.isOpenBill &&
                         paymentResultModal.orderId
                           ? `/kasir?orderId=${encodeURIComponent(paymentResultModal.orderId)}`
-                          : "/kasir?tab=kitchen";
+                          : "/kasir?tab=history";
                       setPaymentResultModal(null);
                       router.push(targetUrl);
                     }}

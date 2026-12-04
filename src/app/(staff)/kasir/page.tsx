@@ -40,6 +40,9 @@ export default async function KasirPage({
         ? "antar"
         : "kasir";
 
+  const initialCashierTab =
+    tab === "history" || tab === "riwayat" ? "history" : "pending";
+
   const [cashierData, kitchenData, waiterData] = await Promise.all([
     getCashierWorkspaceData(),
     canAccessKitchen ? getKitchenWorkspaceData() : Promise.resolve(null),
@@ -52,6 +55,7 @@ export default async function KasirPage({
       kitchenData={kitchenData}
       waiterData={waiterData}
       initialTab={initialTab}
+      initialCashierTab={initialCashierTab}
       initialOrderId={orderId ?? null}
     />
   );

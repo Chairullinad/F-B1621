@@ -21,12 +21,14 @@ export function OperationalTabsShell({
   kitchenData,
   waiterData,
   initialTab = "kasir",
+  initialCashierTab = "pending",
   initialOrderId = null,
 }: {
   cashierData: CashierWorkspaceData;
   kitchenData: KitchenWorkspaceData | null;
   waiterData: WaiterWorkspaceData | null;
   initialTab?: "kasir" | "kitchen" | "antar";
+  initialCashierTab?: "pending" | "history";
   initialOrderId?: string | null;
 }) {
   const router = useRouter();
@@ -166,6 +168,7 @@ export function OperationalTabsShell({
       <CashierWorkspace
         initialData={cashierData}
         initialOrderId={initialOrderId}
+        initialCashierTab={initialCashierTab}
         isActiveTab={activeTab === "kasir"}
         onSwitchToKasirTab={() => handleSelectTab("kasir")}
         onPendingCountChange={setLivePendingCount}
