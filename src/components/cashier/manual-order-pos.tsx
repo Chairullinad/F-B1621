@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -42,7 +42,13 @@ import {
   calculateOrderTotals,
   formatRupiah,
 } from "@/lib/money";
-import { formatOrderDestinationLabel } from "@/lib/order-display";
+import {
+  DEFAULT_CUSTOMER_NAME_PREFIX,
+  formatOrderDestinationLabel,
+  isCustomerNameUnfilled,
+  resolveDefaultCustomerNameInput,
+  validateManualCustomerName,
+} from "@/lib/order-display";
 import { generateQrSvgString } from "@/lib/qrcode";
 import { DEFAULT_FALLBACK_STATIC_QRIS } from "@/lib/qris";
 import type {
@@ -83,7 +89,7 @@ export function ManualOrderPos({
     activeOpenBill?.orderType ?? "dine_in"
   );
   const [customerName, setCustomerName] = useState<string>(
-    activeOpenBill?.customerName ?? ""
+    resolveDefaultCustomerNameInput(activeOpenBill?.customerName)
   );
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -92,7 +98,7 @@ export function ManualOrderPos({
   const [pickerProduct, setPickerProduct] = useState<ProductRow | null>(null);
   const [mobileSheetSnap, setMobileSheetSnap] = useState<
     "collapsed" | "half" | "full"
-  >(isAppendMode ? "half" : "collapsed");
+  >("collapsed");
   const [dragDeltaY, setDragDeltaY] = useState<number>(0);
   const sheetDragStartYRef = useRef<number | null>(null);
   const sheetDragActiveRef = useRef<boolean>(false);
@@ -129,11 +135,29 @@ export function ManualOrderPos({
     needsCustomerName?: boolean;
     pendingAction?: "submit_paid" | "create_open_bill";
   } | null>(null);
-  const [modalCustomerName, setModalCustomerName] = useState<string>("");
+  const [modalCustomerName, setModalCustomerName] = useState<string>(
+    DEFAULT_CUSTOMER_NAME_PREFIX
+  );
   const [modalNameError, setModalNameError] = useState<string | null>(null);
+  const modalCustomerInputRef = useRef<HTMLInputElement | null>(null);
   const printController = useCashierPrintController(
     initialData.printerStations
   );
+  const needsCustomerNameModal = Boolean(
+    paymentResultModal?.needsCustomerName
+  );
+
+  useEffect(() => {
+    if (!needsCustomerNameModal) return;
+    const frame = window.requestAnimationFrame(() => {
+      const el = modalCustomerInputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [needsCustomerNameModal]);
   const [printDialogTarget, setPrintDialogTarget] = useState<{
     orderId: string;
     orderNo: string;
@@ -239,22 +263,18 @@ export function ManualOrderPos({
     if (delta <= -45) {
       // Geser ke atas -> perbesar pop-up rincian order
       setMobileSheetSnap((prev) => {
-        if (prev === "collapsed") return delta <= -160 ? "full" : "half";
+        if (prev === "collapsed") return "full";
         return "full";
       });
       return;
     }
     if (delta >= 45) {
-      // Geser ke bawah -> perkecil pop-up rincian order
+      // Geser ke bawah -> tutup kembali ke bar keranjang
       setMobileSheetSnap((prev) => {
-        if (prev === "full") return delta >= 160 ? "collapsed" : "half";
+        if (prev === "full") return delta >= 120 ? "collapsed" : "half";
         return "collapsed";
       });
       return;
-    }
-    // Tap ringan pada handle/header saat collapsed langsung buka half sheet
-    if (Math.abs(delta) < 8 && mobileSheetSnap === "collapsed") {
-      setMobileSheetSnap("half");
     }
   }
 
@@ -263,7 +283,9 @@ export function ManualOrderPos({
       activeOpenBill?.destinationLabel ??
       formatOrderDestinationLabel({
         orderType,
-        customerName: customerName.trim() || null,
+        customerName: isCustomerNameUnfilled(customerName)
+          ? null
+          : customerName.trim(),
         fallbackNoTable: "Atas Nama belum diisi",
       }),
     [activeOpenBill, orderType, customerName]
@@ -337,8 +359,6 @@ export function ManualOrderPos({
         },
       ];
     });
-    // Auto pop-up panel Rincian Order pada tablet kecil / HP saat menu dipilih
-    setMobileSheetSnap((prev) => (prev === "collapsed" ? "half" : prev));
   }
 
   function handleAddToCart(product: ManualOrderWorkspaceData["products"][number]) {
@@ -376,7 +396,7 @@ export function ManualOrderPos({
   function resetOrderComposer() {
     setShowQrisModal(false);
     setCart([]);
-    setCustomerName("");
+    setCustomerName(DEFAULT_CUSTOMER_NAME_PREFIX);
     setDiscountType("none");
     setDiscountValueInput("");
     setDiscountReason("");
@@ -397,23 +417,21 @@ export function ManualOrderPos({
       typeof overrideCustomerName === "string"
         ? overrideCustomerName
         : customerName;
-    const trimmed = rawName.trim();
-    if (trimmed.length < 2) {
-      const msg =
-        "Masukkan Atas Nama pelanggan langsung di sini (minimal 2 karakter).";
-      setErrorMsg(msg);
-      setModalCustomerName(trimmed);
+    const check = validateManualCustomerName(rawName);
+    if (!check.ok) {
+      setErrorMsg(check.message);
+      setModalCustomerName(check.prefill);
       setModalNameError(null);
       setPaymentResultModal({
         status: "error",
         title: "Atas Nama Wajib Diisi",
-        message: msg,
+        message: check.message,
         needsCustomerName: true,
         pendingAction,
       });
       return null;
     }
-    return trimmed;
+    return check.value;
   }
 
   function buildOrderPayloadItems() {
@@ -427,21 +445,21 @@ export function ManualOrderPos({
 
   function handleSubmitModalCustomerName(e: React.FormEvent) {
     e.preventDefault();
-    const trimmed = modalCustomerName.trim();
-    if (trimmed.length < 2) {
-      setModalNameError("Minimal 2 karakter agar bisa disimpan ke pesanan.");
+    const check = validateManualCustomerName(modalCustomerName);
+    if (!check.ok) {
+      setModalNameError(check.message);
       return;
     }
     const action = paymentResultModal?.pendingAction;
-    setCustomerName(trimmed);
+    setCustomerName(check.value);
     setErrorMsg(null);
     setModalNameError(null);
     setPaymentResultModal(null);
 
     if (action === "create_open_bill") {
-      void executeCreateOpenBill(trimmed);
+      void executeCreateOpenBill(check.value);
     } else {
-      void executeSubmitOrder(trimmed);
+      void executeSubmitOrder(check.value);
     }
   }
 
@@ -509,6 +527,7 @@ export function ManualOrderPos({
         const autoRes = await printController.dispatchAutoPrint({
           orderId: res.orderId,
           trigger: "paid",
+          receipt: res.receiptDetail,
         });
         if (autoRes.attempted && !autoRes.ok) {
           autoPrintFailed = true;
@@ -538,7 +557,6 @@ export function ManualOrderPos({
       }
 
       router.push("/kasir?tab=history");
-      router.refresh();
     } catch (err) {
       const fallbackMessage =
         err instanceof Error && err.message
@@ -593,35 +611,50 @@ export function ManualOrderPos({
         return;
       }
 
-      let autoPrintSummary = "";
-      if (res.orderId) {
-        const autoRes = await printController.dispatchAutoPrint({
-          orderId: res.orderId,
-          trigger: "open_bill",
-          onlyLatestKitchenBatch: true,
-        });
-        if (autoRes.summaryText) {
-          autoPrintSummary = ` • ${autoRes.summaryText}`;
-        }
-      }
-
-      const fullMessage = `${res.message}${autoPrintSummary}`;
+      const createdOrderId = res.orderId ?? "";
+      const createdOrderNo = res.orderNo ?? "";
       setCompletedOrder({
-        orderId: res.orderId ?? "",
-        orderNo: res.orderNo ?? "",
-        message: fullMessage,
+        orderId: createdOrderId,
+        orderNo: createdOrderNo,
+        message: res.message,
         isOpenBill: true,
       });
       setPaymentResultModal({
         status: "success",
         title: "Open Bill Berhasil Dibuat",
-        message: fullMessage,
-        orderId: res.orderId ?? "",
-        orderNo: res.orderNo ?? "",
+        message: res.message,
+        orderId: createdOrderId,
+        orderNo: createdOrderNo,
         isOpenBill: true,
       });
       resetOrderComposer();
       router.refresh();
+
+      if (createdOrderId) {
+        void printController
+          .dispatchAutoPrint({
+            orderId: createdOrderId,
+            trigger: "open_bill",
+            onlyLatestKitchenBatch: true,
+            receipt: res.receiptDetail,
+          })
+          .then((autoRes) => {
+            if (!autoRes.summaryText) return;
+            const updatedMsg = `${res.message} • ${autoRes.summaryText}`;
+            setCompletedOrder((prev) =>
+              prev && prev.orderId === createdOrderId
+                ? { ...prev, message: updatedMsg }
+                : prev
+            );
+            setPaymentResultModal((prev) =>
+              prev &&
+              prev.status === "success" &&
+              prev.orderId === createdOrderId
+                ? { ...prev, message: updatedMsg }
+                : prev
+            );
+          });
+      }
     } catch (err) {
       const fallbackMessage =
         err instanceof Error && err.message
@@ -664,6 +697,7 @@ export function ManualOrderPos({
         orderId: activeOpenBill.orderId,
         trigger: "open_bill",
         onlyLatestKitchenBatch: true,
+        receipt: res.receiptDetail,
       });
 
       setCart([]);
@@ -681,7 +715,6 @@ export function ManualOrderPos({
       }
 
       router.push(`/kasir?orderId=${encodeURIComponent(activeOpenBill.orderId)}`);
-      router.refresh();
     } catch (err) {
       const fallbackMessage =
         err instanceof Error && err.message
@@ -699,7 +732,7 @@ export function ManualOrderPos({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-24 lg:pb-0">
       {/* Banner Sukses Pembuatan Order Manual / Open Bill */}
       {completedOrder && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-500 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-emerald-950 dark:text-emerald-200 shadow-sm">
@@ -974,15 +1007,15 @@ export function ManualOrderPos({
           </Card>
         </div>
 
-        {/* Backdrop ringan saat sheet Rincian Order diperbesar penuh di tablet kecil/HP */}
-        {mobileSheetSnap === "full" && (
+        {/* Backdrop saat pop-up Keranjang & Rincian Order terbuka di tablet/HP */}
+        {mobileSheetSnap !== "collapsed" && (
           <div
-            className="fixed inset-0 z-20 bg-slate-950/35 backdrop-blur-[1px] lg:hidden"
-            onClick={() => setMobileSheetSnap("half")}
+            className="fixed inset-0 z-20 bg-slate-950/45 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobileSheetSnap("collapsed")}
           />
         )}
 
-        {/* Kolom Kanan (Desktop) / Auto Pop-Up & Swipeable Bottom Sheet (Tablet Kecil & HP) */}
+        {/* Kolom Kanan (Desktop) / Bar Keranjang Stay di Bawah & Pop-up Rincian (Tablet Potrait & HP) */}
         <div
           style={
             dragDeltaY !== 0
@@ -993,13 +1026,13 @@ export function ManualOrderPos({
             dragDeltaY === 0 ? "transition-all duration-200" : ""
           } ${
             mobileSheetSnap === "full"
-              ? "h-[86vh]"
+              ? "h-[84vh]"
               : mobileSheetSnap === "half"
-                ? "h-[56vh]"
-                : "h-[74px]"
+                ? "h-[58vh]"
+                : "h-[80px]"
           }`}
         >
-          {/* Handle Geser (Drag / Swipe) khusus Tablet Kecil & HP */}
+          {/* Bar Keranjang (Stay di Bawah) & Handle Swipe khusus Tablet/HP */}
           <div
             onPointerDown={handleSheetPointerDown}
             onPointerMove={handleSheetPointerMove}
@@ -1017,13 +1050,15 @@ export function ManualOrderPos({
                   <p className="truncate text-xs font-extrabold text-slate-900 dark:text-slate-100">
                     {isAppendMode && activeOpenBill
                       ? `Open Bill #${activeOpenBill.orderNo}`
-                      : "Rincian Order"}{" "}
+                      : "Keranjang Pesanan"}{" "}
                     ({totalCartQty} item)
                   </p>
                   <p className="text-xs font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
                     {formatRupiah(totalsPreview.total)}
                     <span className="ml-1.5 text-[10px] font-medium text-slate-400">
-                      • Geser atas/bawah
+                      {mobileSheetSnap === "collapsed"
+                        ? "• Stay di bawah, tekan tombol saat selesai"
+                        : "• Rincian terbuka"}
                     </span>
                   </p>
                 </div>
@@ -1037,11 +1072,13 @@ export function ManualOrderPos({
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => setMobileSheetSnap("half")}
-                    className="min-h-10 bg-[#1E88E5] text-white hover:bg-[#1976D2] font-bold"
+                    onClick={() => setMobileSheetSnap("full")}
+                    className="min-h-11 bg-[#1E88E5] text-white hover:bg-[#1976D2] font-bold px-3.5 shadow-xs"
                   >
                     <ChevronUp className="mr-1 h-4 w-4" />
-                    Buka
+                    {totalCartQty > 0
+                      ? `Lihat Keranjang (${totalCartQty})`
+                      : "Buka Keranjang"}
                   </Button>
                 ) : (
                   <>
@@ -1832,10 +1869,11 @@ export function ManualOrderPos({
                 >
                   <div>
                     <Input
+                      ref={modalCustomerInputRef}
                       type="text"
                       autoFocus
                       aria-label="Atas Nama Pelanggan (Pop-up)"
-                      placeholder="Masukkan Atas Nama pelanggan (cth: Kak Budi)..."
+                      placeholder="Lengkapi nama pelanggan (cth: Kak Budi)..."
                       value={modalCustomerName}
                       maxLength={80}
                       onChange={(e) => {

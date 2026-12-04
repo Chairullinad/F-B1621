@@ -79,6 +79,40 @@ export function stripUnwantedBrandSlogan(
 }
 
 /**
+ * Menormalkan footer struk outlet (mendukung string langsung atau metadata JSON legacy)
+ * sekaligus membersihkan slogan lama.
+ */
+export function resolveOutletReceiptFooter(
+  outletName: string,
+  rawFooter: string | null | undefined
+): string {
+  const defaultFooter = `Terima kasih atas kunjungan Anda di ${outletName} (1621 Group)!`;
+  let cleanReceiptFooter = defaultFooter;
+
+  if (rawFooter && rawFooter.trim().length > 0) {
+    if (rawFooter.trim().startsWith("{")) {
+      try {
+        const parsedMeta = JSON.parse(rawFooter) as {
+          description?: string;
+          phone?: string;
+        };
+        const parts: string[] = [];
+        if (parsedMeta.description) parts.push(parsedMeta.description);
+        if (parsedMeta.phone) parts.push(`Telp: ${parsedMeta.phone}`);
+        parts.push(`Terima kasih atas kunjungan Anda di ${outletName}!`);
+        cleanReceiptFooter = parts.join(" • ");
+      } catch {
+        // Gunakan default footer
+      }
+    } else {
+      cleanReceiptFooter = rawFooter;
+    }
+  }
+
+  return stripUnwantedBrandSlogan(cleanReceiptFooter) ?? defaultFooter;
+}
+
+/**
  * Memeriksa apakah tautan tombol aksi eksternal (Kerjasama, Reservasi, Kritik & Saran)
  * menggunakan protokol yang aman (http/https/mailto/tel).
  */

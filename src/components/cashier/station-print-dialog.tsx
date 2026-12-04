@@ -225,6 +225,7 @@ export function useCashierPrintController(
       orderId: string;
       trigger: "paid" | "open_bill";
       onlyLatestKitchenBatch?: boolean;
+      receipt?: OrderReceiptDetail | null;
     }): Promise<AutoPrintDispatchResult> => {
       const currentPrefs = loadCashierPrintPreferences();
       const enabled =
@@ -242,7 +243,8 @@ export function useCashierPrintController(
 
       setIsAutoPrinting(true);
       try {
-        const receipt = await getOrderReceiptDetail(params.orderId);
+        const receipt =
+          params.receipt ?? (await getOrderReceiptDetail(params.orderId));
         if (!receipt) {
           return {
             attempted: true,

@@ -11,6 +11,7 @@ import {
   mapOutletRowToView,
   parseLandingBanners,
   planOutletTableCountSync,
+  resolveOutletReceiptFooter,
   resolveScopedReportOutletScope,
   resolveScopedSingleOutletId,
   resolveWritableOutletId,
@@ -324,6 +325,25 @@ describe("src/lib/outlets.ts", () => {
         validOutletIds: ["outlet-a", "outlet-b"],
       }),
       "outlet-b"
+    );
+
+    assert.equal(
+      resolveOutletReceiptFooter("LATTESPACE", null),
+      "Terima kasih atas kunjungan Anda di LATTESPACE (1621 Group)!"
+    );
+    assert.equal(
+      resolveOutletReceiptFooter(
+        "LATTESPACE",
+        "Selamat menikmati! Take a Break, Enjoy the Brew."
+      ),
+      "Selamat menikmati!"
+    );
+    assert.equal(
+      resolveOutletReceiptFooter(
+        "SAIKO",
+        JSON.stringify({ description: "Ramen Bar", phone: "081234" })
+      ),
+      "Ramen Bar • Telp: 081234 • Terima kasih atas kunjungan Anda di SAIKO!"
     );
   });
 });

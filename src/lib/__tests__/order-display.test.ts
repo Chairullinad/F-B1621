@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  DEFAULT_CUSTOMER_NAME_PREFIX,
   formatOrderDestinationLabel,
   getOpenBillKitchenStatusLabel,
+  isCustomerNameUnfilled,
+  resolveDefaultCustomerNameInput,
   resolveOrderPaymentNextStatus,
   splitKitchenBatchItems,
+  validateManualCustomerName,
 } from "../order-display.ts";
 
 describe("src/lib/order-display.ts", () => {
@@ -115,5 +119,39 @@ describe("src/lib/order-display.ts", () => {
       batch2.previousItems.map((i) => i.productName),
       ["Shoyu Beef", "Es Teh"]
     );
+  });
+
+  it("memberikan default Kak pada isian Atas Nama dan menolak Kak saja tanpa nama", () => {
+    assert.equal(DEFAULT_CUSTOMER_NAME_PREFIX, "Kak ");
+    assert.equal(resolveDefaultCustomerNameInput(null), "Kak ");
+    assert.equal(resolveDefaultCustomerNameInput(""), "Kak ");
+    assert.equal(resolveDefaultCustomerNameInput("Kak "), "Kak ");
+    assert.equal(resolveDefaultCustomerNameInput("Kak"), "Kak ");
+    assert.equal(resolveDefaultCustomerNameInput("Kak Budi"), "Kak Budi");
+
+    assert.equal(isCustomerNameUnfilled(""), true);
+    assert.equal(isCustomerNameUnfilled("Kak "), true);
+    assert.equal(isCustomerNameUnfilled("kak"), true);
+    assert.equal(isCustomerNameUnfilled("A"), true);
+    assert.equal(isCustomerNameUnfilled("Kak Budi"), false);
+    assert.equal(isCustomerNameUnfilled("Pak Budi"), false);
+
+    const emptyCheck = validateManualCustomerName("");
+    assert.equal(emptyCheck.ok, false);
+    if (!emptyCheck.ok) {
+      assert.equal(emptyCheck.prefill, "Kak ");
+    }
+
+    const kakOnlyCheck = validateManualCustomerName("Kak ");
+    assert.equal(kakOnlyCheck.ok, false);
+    if (!kakOnlyCheck.ok) {
+      assert.equal(kakOnlyCheck.prefill, "Kak ");
+    }
+
+    const validCheck = validateManualCustomerName("  Kak Budi  ");
+    assert.deepEqual(validCheck, { ok: true, value: "Kak Budi" });
+
+    const nonKakCheck = validateManualCustomerName("Ibu Sari");
+    assert.deepEqual(nonKakCheck, { ok: true, value: "Ibu Sari" });
   });
 });

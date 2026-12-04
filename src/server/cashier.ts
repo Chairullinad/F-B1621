@@ -21,7 +21,7 @@ import {
   resolveOrderPaymentNextStatus,
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
-import { stripUnwantedBrandSlogan } from "@/lib/outlets";
+import { resolveOutletReceiptFooter } from "@/lib/outlets";
 import type { PrinterStationView } from "@/lib/printers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
@@ -2843,32 +2843,10 @@ export async function getOrderReceiptDetail(
 
   const total = Number(orderRow.total ?? 0);
   const resolvedOutletName = String(outletRow?.name ?? "LATTESPACE");
-  const rawFooter = (outletRow?.receipt_footer as string | null) ?? null;
-  let cleanReceiptFooter = `Terima kasih atas kunjungan Anda di ${resolvedOutletName} (1621 Group)!`;
-
-  if (rawFooter && rawFooter.trim().length > 0) {
-    if (rawFooter.trim().startsWith("{")) {
-      try {
-        const parsedMeta = JSON.parse(rawFooter) as {
-          description?: string;
-          phone?: string;
-        };
-        const parts: string[] = [];
-        if (parsedMeta.description) parts.push(parsedMeta.description);
-        if (parsedMeta.phone) parts.push(`Telp: ${parsedMeta.phone}`);
-        parts.push(`Terima kasih atas kunjungan Anda di ${resolvedOutletName}!`);
-        cleanReceiptFooter = parts.join(" • ");
-      } catch {
-        // Gunakan default footer
-      }
-    } else {
-      cleanReceiptFooter = rawFooter;
-    }
-  }
-
-  cleanReceiptFooter =
-    stripUnwantedBrandSlogan(cleanReceiptFooter) ??
-    `Terima kasih atas kunjungan Anda di ${resolvedOutletName} (1621 Group)!`;
+  const cleanReceiptFooter = resolveOutletReceiptFooter(
+    resolvedOutletName,
+    (outletRow?.receipt_footer as string | null) ?? null
+  );
 
   return {
     orderId,

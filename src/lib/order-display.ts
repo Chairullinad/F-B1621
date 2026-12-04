@@ -5,6 +5,62 @@
 
 export type OpenBillKitchenStatus = "new" | "cooking" | "ready" | "served";
 
+export const DEFAULT_CUSTOMER_NAME_PREFIX = "Kak ";
+
+/**
+ * Mengembalikan true bila nilai Atas Nama belum lengkap (kosong, < 2 karakter,
+ * atau hanya berisi sapaan default "Kak" tanpa nama pelanggan).
+ */
+export function isCustomerNameUnfilled(
+  rawName: string | null | undefined
+): boolean {
+  const trimmed = rawName?.trim() ?? "";
+  if (trimmed.length < 2) {
+    return true;
+  }
+  return /^kak$/i.test(trimmed);
+}
+
+/**
+ * Menentukan nilai awal/reset kolom Atas Nama (default "Kak ").
+ */
+export function resolveDefaultCustomerNameInput(
+  existingName?: string | null
+): string {
+  const clean = existingName?.trim() ?? "";
+  if (clean.length === 0 || /^kak$/i.test(clean)) {
+    return DEFAULT_CUSTOMER_NAME_PREFIX;
+  }
+  return existingName ?? DEFAULT_CUSTOMER_NAME_PREFIX;
+}
+
+/**
+ * Memvalidasi & merapikan input Atas Nama pelanggan sebelum dikirim ke server.
+ */
+export function validateManualCustomerName(
+  rawName: string | null | undefined
+):
+  | { ok: true; value: string }
+  | { ok: false; message: string; prefill: string } {
+  const trimmed = rawName?.trim() ?? "";
+  if (/^kak$/i.test(trimmed)) {
+    return {
+      ok: false,
+      message: "Tambahkan nama pelanggan setelah 'Kak ' (cth: Kak Budi).",
+      prefill: DEFAULT_CUSTOMER_NAME_PREFIX,
+    };
+  }
+  if (trimmed.length < 2) {
+    return {
+      ok: false,
+      message:
+        "Masukkan Atas Nama pelanggan langsung di sini (minimal 2 karakter).",
+      prefill: trimmed.length === 0 ? DEFAULT_CUSTOMER_NAME_PREFIX : trimmed,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
 /**
  * Menghasilkan label tujuan order yang aman dan jelas di semua layar & struk:
  * - Self-order QR memiliki nama meja dari tabel `tables` (mis. "Meja 6").

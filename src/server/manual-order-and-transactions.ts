@@ -20,6 +20,7 @@ import {
   formatOrderDestinationLabel,
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
+import { resolveOutletReceiptFooter } from "@/lib/outlets";
 import type { PrinterStationView } from "@/lib/printers";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
@@ -47,7 +48,10 @@ import {
   type ServerNormalizedOrderItem,
 } from "@/server/addon-helpers";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
-import type { CashierOrderItemView } from "@/server/cashier";
+import type {
+  CashierOrderItemView,
+  OrderReceiptDetail,
+} from "@/server/cashier";
 import { recordOrderPaidInventoryAndAccounting } from "@/server/inventory";
 import { getCachedOutletMenuCatalog } from "@/server/outlet-catalog-cache";
 import { getActivePrinterStationsForOutlet } from "@/server/printers";
@@ -393,8 +397,110 @@ export async function getManualOrderWorkspaceData(
   };
 }
 
+interface ManualOrderOutletReceiptMeta {
+  id: string;
+  name: string;
+  address: string | null;
+  receiptFooter: string;
+  wifiName: string | null;
+  wifiPassword: string | null;
+}
+
+function mapOutletRowToReceiptMeta(
+  rawOutlet: Record<string, unknown>,
+  fallbackOutletId: string
+): ManualOrderOutletReceiptMeta {
+  const outletName = String(rawOutlet.name ?? "LATTESPACE");
+  return {
+    id: String(rawOutlet.id ?? fallbackOutletId),
+    name: outletName,
+    address: (rawOutlet.address as string | null) ?? null,
+    receiptFooter: resolveOutletReceiptFooter(
+      outletName,
+      (rawOutlet.receipt_footer as string | null) ?? null
+    ),
+    wifiName:
+      typeof rawOutlet.wifi_name === "string" &&
+      rawOutlet.wifi_name.trim().length > 0
+        ? rawOutlet.wifi_name.trim()
+        : null,
+    wifiPassword:
+      typeof rawOutlet.wifi_password === "string" &&
+      rawOutlet.wifi_password.trim().length > 0
+        ? rawOutlet.wifi_password.trim()
+        : null,
+  };
+}
+
+function buildManualOrderReceiptDetail(params: {
+  orderId: string;
+  orderNo: string;
+  outlet: ManualOrderOutletReceiptMeta;
+  orderType: OrderType;
+  tableName: string | null;
+  customerName: string;
+  status: OrderStatus;
+  isOpenBill: boolean;
+  currentKitchenBatch: number;
+  isEntertain: boolean;
+  entertainReason: string | null;
+  cashierName: string;
+  paymentMethod: PaymentMethod;
+  totals: ReturnType<typeof calculateOrderTotals>;
+  discountReason: string | null;
+  amountReceived: number;
+  changeAmount: number;
+  createdAt: string;
+  paidAt: string | null;
+  items: CashierOrderItemView[];
+}): OrderReceiptDetail {
+  return {
+    orderId: params.orderId,
+    outletId: params.outlet.id,
+    orderNo: params.orderNo,
+    outletName: params.outlet.name,
+    outletAddress: params.outlet.address,
+    receiptFooter: params.outlet.receiptFooter,
+    wifiName: params.outlet.wifiName,
+    wifiPassword: params.outlet.wifiPassword,
+    orderType: params.orderType,
+    tableName: formatOrderDestinationLabel({
+      orderType: params.orderType,
+      tableName: params.tableName,
+      customerName: params.customerName,
+      fallbackNoTable: "-",
+    }),
+    status: params.status,
+    isOpenBill: params.isOpenBill,
+    currentKitchenBatch: params.currentKitchenBatch,
+    isEntertain: params.isEntertain,
+    entertainReason: params.entertainReason,
+    cashierName: params.cashierName,
+    paymentMethod: params.paymentMethod,
+    subtotal: params.totals.subtotal,
+    discount: params.totals.discount,
+    discountReason: params.discountReason,
+    serviceRate: params.totals.serviceRate,
+    serviceAmount: params.totals.serviceAmount,
+    taxRate: params.totals.taxRate,
+    taxAmount: params.totals.taxAmount,
+    priceIncludesTax: params.totals.priceIncludesTax,
+    total: params.totals.total,
+    amountReceived: params.amountReceived,
+    changeAmount: params.changeAmount,
+    createdAt: params.createdAt,
+    paidAt: params.paidAt,
+    cancelledAt: null,
+    cancelReason: null,
+    refund: null,
+    items: params.items,
+  };
+}
+
 interface PreparedManualOrderDraft {
   resolvedTableId: string | null;
+  resolvedTableName: string | null;
+  outletReceiptMeta: ManualOrderOutletReceiptMeta;
   verifiedItems: ServerNormalizedOrderItem[];
   totals: ReturnType<typeof calculateOrderTotals>;
   discountReasonClean: string | null;
@@ -424,10 +530,11 @@ async function prepareManualOrderDraft(params: {
   } = params;
 
   let resolvedTableId: string | null = null;
+  let resolvedTableName: string | null = null;
   if (tableId) {
     const { data: tbl } = await admin
       .from("tables")
-      .select("id, is_active, deleted_at")
+      .select("id, name, is_active, deleted_at")
       .eq("id", tableId)
       .eq("outlet_id", outletId)
       .maybeSingle();
@@ -439,6 +546,7 @@ async function prepareManualOrderDraft(params: {
       };
     }
     resolvedTableId = String(tbl.id);
+    resolvedTableName = typeof tbl.name === "string" ? tbl.name : null;
   }
 
   const productIds = Array.from(new Set(items.map((i) => i.productId)));
@@ -452,7 +560,7 @@ async function prepareManualOrderDraft(params: {
       admin
         .from("outlets")
         .select(
-          "id, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount"
+          "id, name, address, receipt_footer, wifi_name, wifi_password, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount"
         )
         .eq("id", outletId)
         .single(),
@@ -572,6 +680,8 @@ async function prepareManualOrderDraft(params: {
     ok: true,
     draft: {
       resolvedTableId,
+      resolvedTableName,
+      outletReceiptMeta: mapOutletRowToReceiptMeta(rawOutlet, outletId),
       verifiedItems,
       totals,
       discountReasonClean: totals.discount > 0 ? discountReason.trim() : null,
@@ -605,7 +715,7 @@ async function createBaseManualOrderRecord(params: {
   idempotencyKey: string;
   isOpenBill: boolean;
 }): Promise<
-  | { ok: true; orderId: string; orderNo: string }
+  | { ok: true; orderId: string; orderNo: string; createdAt: string }
   | { ok: false; message: string }
 > {
   const {
@@ -620,8 +730,12 @@ async function createBaseManualOrderRecord(params: {
   } = params;
   const { totals, discountReasonClean, verifiedItems } = draft;
 
-  let createdOrder: { id: string; order_no: string; version: number } | null =
-    null;
+  let createdOrder: {
+    id: string;
+    order_no: string;
+    version: number;
+    created_at: string;
+  } | null = null;
   let createErr: { message: string; code?: string } | null = null;
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -652,7 +766,7 @@ async function createBaseManualOrderRecord(params: {
         total: totals.total,
         idempotency_key: idempotencyKey,
       })
-      .select("id, order_no, version")
+      .select("id, order_no, version, created_at")
       .single();
 
     if (!insertRes.error && insertRes.data) {
@@ -676,6 +790,7 @@ async function createBaseManualOrderRecord(params: {
 
   const orderId = String(createdOrder.id);
   const orderNo = String(createdOrder.order_no);
+  const createdAt = String(createdOrder.created_at ?? new Date().toISOString());
 
   const { error: itemsErr } = await insertOrderItemsWithAddonFallback(
     orderId,
@@ -690,7 +805,7 @@ async function createBaseManualOrderRecord(params: {
     };
   }
 
-  return { ok: true, orderId, orderNo };
+  return { ok: true, orderId, orderNo, createdAt };
 }
 
 /**
@@ -717,7 +832,12 @@ export async function createManualCashierOrderAction(rawInput: {
   isEntertain?: boolean;
   entertainReason?: string;
 }): Promise<
-  ActionResult & { orderId?: string; orderNo?: string; changeAmount?: number }
+  ActionResult & {
+    orderId?: string;
+    orderNo?: string;
+    changeAmount?: number;
+    receiptDetail?: OrderReceiptDetail;
+  }
 > {
   const parsed = createManualOrderSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -840,7 +960,7 @@ export async function createManualCashierOrderAction(rawInput: {
     return { ok: false, message: createdRes.message };
   }
 
-  const { orderId, orderNo } = createdRes;
+  const { orderId, orderNo, createdAt } = createdRes;
 
   // 4. Ubah status menjadi PAID; catat Entertain (tanpa cash/QRIS) atau catat pembayaran sah
   const paidAtIso = new Date().toISOString();
@@ -877,28 +997,33 @@ export async function createManualCashierOrderAction(rawInput: {
     };
   }
 
-  if (isEntertain) {
-    await admin.from("audit_logs").insert({
-      outlet_id: staff.outletId,
-      user_id: staff.userId,
-      role: staff.role,
-      device,
-      ip,
-      action: "order.marked_entertain",
-      entity: "orders",
-      entity_id: orderId,
-      before: { status: "pending", is_entertain: false },
-      after: {
-        status: "paid",
-        is_entertain: true,
-        entertain_reason: entertainReasonClean,
-        bill_total: totals.total,
-      },
-      reason: `Order manual Entertain #${orderNo} (a.n. ${customerName}): ${entertainReasonClean}`,
-      prev_hash: "",
-      hash: "",
-    });
-  } else {
+  const persistPaymentAndAudit = async (): Promise<
+    { ok: true } | { ok: false; message: string }
+  > => {
+    if (isEntertain) {
+      await admin.from("audit_logs").insert({
+        outlet_id: staff.outletId,
+        user_id: staff.userId,
+        role: staff.role,
+        device,
+        ip,
+        action: "order.marked_entertain",
+        entity: "orders",
+        entity_id: orderId,
+        before: { status: "pending", is_entertain: false },
+        after: {
+          status: "paid",
+          is_entertain: true,
+          entertain_reason: entertainReasonClean,
+          bill_total: totals.total,
+        },
+        reason: `Order manual Entertain #${orderNo} (a.n. ${customerName}): ${entertainReasonClean}`,
+        prev_hash: "",
+        hash: "",
+      });
+      return { ok: true };
+    }
+
     const { error: payInsErr } = await admin.from("payments").insert({
       order_id: orderId,
       method: paymentMethod,
@@ -949,10 +1074,12 @@ export async function createManualCashierOrderAction(rawInput: {
         hash: "",
       });
     }
-  }
+    return { ok: true };
+  };
 
-  try {
-    await recordOrderPaidInventoryAndAccounting({
+  const [payResult] = await Promise.all([
+    persistPaymentAndAudit(),
+    recordOrderPaidInventoryAndAccounting({
       outletId: staff.outletId,
       orderId,
       orderNo,
@@ -961,20 +1088,20 @@ export async function createManualCashierOrderAction(rawInput: {
       actorUserId: staff.userId,
       isEntertain,
       entertainReason: isEntertain ? entertainReasonClean : null,
-    });
-  } catch {
-    // Jangan gagalkan transaksi POS kasir bila pencatatan jurnal sekunder gagal
+    }).catch(() => undefined),
+    broadcastOutletOrderChange({
+      outletId: staff.outletId,
+      orderId,
+      eventType: "order.paid",
+      source: "cashier",
+      status: "paid",
+    }),
+  ]);
+
+  if (!payResult.ok) {
+    return { ok: false, message: payResult.message };
   }
 
-  await broadcastOutletOrderChange({
-    outletId: staff.outletId,
-    orderId,
-    eventType: "order.paid",
-    source: "cashier",
-    status: "paid",
-  });
-
-  revalidatePath("/order-manual");
   revalidatePath("/kasir");
   revalidatePath("/dapur");
   revalidatePath("/closing-shift", "layout");
@@ -982,11 +1109,44 @@ export async function createManualCashierOrderAction(rawInput: {
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
 
+  const receiptDetail = buildManualOrderReceiptDetail({
+    orderId,
+    orderNo,
+    outlet: draftRes.draft.outletReceiptMeta,
+    orderType,
+    tableName: draftRes.draft.resolvedTableName,
+    customerName,
+    status: "paid",
+    isOpenBill: false,
+    currentKitchenBatch: 1,
+    isEntertain,
+    entertainReason: isEntertain ? entertainReasonClean : null,
+    cashierName: staff.fullName,
+    paymentMethod,
+    totals,
+    discountReason: draftRes.draft.discountReasonClean,
+    amountReceived: isEntertain ? totals.total : effectiveReceived,
+    changeAmount,
+    createdAt,
+    paidAt: paidAtIso,
+    items: draftRes.draft.verifiedItems.map((item, idx) => ({
+      id: `${orderId}-${idx + 1}`,
+      productId: item.productId,
+      productName: item.productName,
+      unitPrice: item.unitPrice,
+      qty: item.qty,
+      note: item.note,
+      lineTotal: item.lineTotal,
+      kitchenBatch: 1,
+    })),
+  });
+
   return {
     ok: true,
     orderId,
     orderNo,
     changeAmount,
+    receiptDetail,
     message: isEntertain
       ? `Order Entertain #${orderNo} (a.n. ${customerName} • Nilai Menu ${formatRupiah(totals.total)} — "${entertainReasonClean}") berhasil dicatat, stok dipotong, & masuk ke Layar Dapur!`
       : paymentMethod === "qris"
@@ -1014,7 +1174,13 @@ export async function createOpenBillOrderAction(rawInput: {
   discountValue?: number;
   discountReason?: string;
   idempotencyKey: string;
-}): Promise<ActionResult & { orderId?: string; orderNo?: string }> {
+}): Promise<
+  ActionResult & {
+    orderId?: string;
+    orderNo?: string;
+    receiptDetail?: OrderReceiptDetail;
+  }
+> {
   const parsed = createOpenBillSchema.safeParse(rawInput);
   if (!parsed.success) {
     return {
@@ -1098,49 +1264,82 @@ export async function createOpenBillOrderAction(rawInput: {
     return { ok: false, message: createdRes.message };
   }
 
-  const { orderId, orderNo } = createdRes;
+  const { orderId, orderNo, createdAt } = createdRes;
 
-  await admin.from("audit_logs").insert({
-    outlet_id: staff.outletId,
-    user_id: staff.userId,
-    role: staff.role,
-    device,
-    ip,
-    action: "order.open_bill_created",
-    entity: "orders",
-    entity_id: orderId,
-    before: null,
-    after: {
-      order_no: orderNo,
-      customer_name: customerName,
-      is_open_bill: true,
+  await Promise.all([
+    admin.from("audit_logs").insert({
+      outlet_id: staff.outletId,
+      user_id: staff.userId,
+      role: staff.role,
+      device,
+      ip,
+      action: "order.open_bill_created",
+      entity: "orders",
+      entity_id: orderId,
+      before: null,
+      after: {
+        order_no: orderNo,
+        customer_name: customerName,
+        is_open_bill: true,
+        status: "pending",
+        open_bill_kitchen_status: "new",
+        total: draftRes.draft.totals.total,
+        items_count: draftRes.draft.verifiedItems.length,
+      },
+      reason: `Open Bill #${orderNo} (a.n. ${customerName}) sebesar ${formatRupiah(draftRes.draft.totals.total)} dibuka oleh ${staff.fullName} dan langsung dikirim ke Dapur.`,
+      prev_hash: "",
+      hash: "",
+    }),
+    broadcastOutletOrderChange({
+      outletId: staff.outletId,
+      orderId,
+      eventType: "order.open_bill_created",
+      source: "cashier",
       status: "pending",
-      open_bill_kitchen_status: "new",
-      total: draftRes.draft.totals.total,
-      items_count: draftRes.draft.verifiedItems.length,
-    },
-    reason: `Open Bill #${orderNo} (a.n. ${customerName}) sebesar ${formatRupiah(draftRes.draft.totals.total)} dibuka oleh ${staff.fullName} dan langsung dikirim ke Dapur.`,
-    prev_hash: "",
-    hash: "",
-  });
+    }),
+  ]);
 
-  await broadcastOutletOrderChange({
-    outletId: staff.outletId,
-    orderId,
-    eventType: "order.open_bill_created",
-    source: "cashier",
-    status: "pending",
-  });
-
-  revalidatePath("/order-manual");
   revalidatePath("/kasir");
   revalidatePath("/dapur");
   revalidatePath("/dashboard/transaksi");
+
+  const receiptDetail = buildManualOrderReceiptDetail({
+    orderId,
+    orderNo,
+    outlet: draftRes.draft.outletReceiptMeta,
+    orderType,
+    tableName: draftRes.draft.resolvedTableName,
+    customerName,
+    status: "pending",
+    isOpenBill: true,
+    currentKitchenBatch: 1,
+    isEntertain: false,
+    entertainReason: null,
+    cashierName: staff.fullName,
+    paymentMethod: "cash",
+    totals: draftRes.draft.totals,
+    discountReason: draftRes.draft.discountReasonClean,
+    amountReceived: draftRes.draft.totals.total,
+    changeAmount: 0,
+    createdAt,
+    paidAt: null,
+    items: draftRes.draft.verifiedItems.map((item, idx) => ({
+      id: `${orderId}-${idx + 1}`,
+      productId: item.productId,
+      productName: item.productName,
+      unitPrice: item.unitPrice,
+      qty: item.qty,
+      note: item.note,
+      lineTotal: item.lineTotal,
+      kitchenBatch: 1,
+    })),
+  });
 
   return {
     ok: true,
     orderId,
     orderNo,
+    receiptDetail,
     message: `Open Bill #${orderNo} (a.n. ${customerName} • ${formatRupiah(draftRes.draft.totals.total)}) berhasil dibuat, masuk antrean Menunggu Pembayaran & langsung dikirim ke Layar Dapur!`,
   };
 }
@@ -1160,7 +1359,12 @@ export async function appendItemsToOpenBillAction(rawInput: {
     addonOptionIds?: string[];
   }>;
 }): Promise<
-  ActionResult & { orderId?: string; orderNo?: string; newTotal?: number }
+  ActionResult & {
+    orderId?: string;
+    orderNo?: string;
+    newTotal?: number;
+    receiptDetail?: OrderReceiptDetail;
+  }
 > {
   const parsed = appendOpenBillSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1226,19 +1430,38 @@ export async function appendItemsToOpenBillAction(rawInput: {
   });
 
   const productIds = Array.from(new Set(items.map((i) => i.productId)));
-  const [{ data: dbProducts }, addonCatalog, { data: existingItemRows }] =
-    await Promise.all([
-      admin
-        .from("products")
-        .select("id, name, price, is_available, is_active, deleted_at")
-        .eq("outlet_id", staff.outletId)
-        .in("id", productIds),
-      loadOutletAddonCatalog(staff.outletId),
-      admin
-        .from("order_items")
-        .select("unit_price, qty, product_name, line_total")
-        .eq("order_id", orderId),
-    ]);
+  const [
+    { data: dbProducts },
+    addonCatalog,
+    { data: existingItemRows },
+    { data: outletRow },
+    { data: tableRow },
+  ] = await Promise.all([
+    admin
+      .from("products")
+      .select("id, name, price, is_available, is_active, deleted_at")
+      .eq("outlet_id", staff.outletId)
+      .in("id", productIds),
+    loadOutletAddonCatalog(staff.outletId),
+    admin
+      .from("order_items")
+      .select("id, product_id, unit_price, qty, product_name, note, line_total, kitchen_batch")
+      .eq("order_id", orderId)
+      .order("created_at", { ascending: true }),
+    admin
+      .from("outlets")
+      .select("id, name, address, receipt_footer, wifi_name, wifi_password")
+      .eq("id", staff.outletId)
+      .single(),
+    orderRow.table_id
+      ? admin
+          .from("tables")
+          .select("name")
+          .eq("id", orderRow.table_id)
+          .eq("outlet_id", staff.outletId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
 
   const prodMap = new Map<
     string,
@@ -1355,52 +1578,117 @@ export async function appendItemsToOpenBillAction(rawInput: {
     };
   }
 
-  await admin.from("audit_logs").insert({
-    outlet_id: staff.outletId,
-    user_id: staff.userId,
-    role: staff.role,
-    device,
-    ip,
-    action: "order.open_bill_items_appended",
-    entity: "orders",
-    entity_id: orderId,
-    before: {
-      total: Number(orderRow.total ?? 0),
-      kitchen_batch: Number(orderRow.current_kitchen_batch ?? 1),
-    },
-    after: {
-      added_items: resolvedNewItems.items.map((i) => ({
-        name: i.productName,
-        qty: i.qty,
-        line_total: i.lineTotal,
-      })),
-      kitchen_batch: nextBatch,
-      total: totals.total,
-    },
-    reason: `Menambahkan ${resolvedNewItems.items.length} jenis menu (Batch #${nextBatch}) ke Open Bill #${orderRow.order_no} (a.n. ${customerLabel}). Total baru: ${formatRupiah(totals.total)}.`,
-    prev_hash: "",
-    hash: "",
-  });
+  await Promise.all([
+    admin.from("audit_logs").insert({
+      outlet_id: staff.outletId,
+      user_id: staff.userId,
+      role: staff.role,
+      device,
+      ip,
+      action: "order.open_bill_items_appended",
+      entity: "orders",
+      entity_id: orderId,
+      before: {
+        total: Number(orderRow.total ?? 0),
+        kitchen_batch: Number(orderRow.current_kitchen_batch ?? 1),
+      },
+      after: {
+        added_items: resolvedNewItems.items.map((i) => ({
+          name: i.productName,
+          qty: i.qty,
+          line_total: i.lineTotal,
+        })),
+        kitchen_batch: nextBatch,
+        total: totals.total,
+      },
+      reason: `Menambahkan ${resolvedNewItems.items.length} jenis menu (Batch #${nextBatch}) ke Open Bill #${orderRow.order_no} (a.n. ${customerLabel}). Total baru: ${formatRupiah(totals.total)}.`,
+      prev_hash: "",
+      hash: "",
+    }),
+    broadcastOutletOrderChange({
+      outletId: staff.outletId,
+      orderId,
+      eventType: "order.open_bill_appended",
+      source: "cashier",
+      status: "pending",
+    }),
+  ]);
 
-  await broadcastOutletOrderChange({
-    outletId: staff.outletId,
-    orderId,
-    eventType: "order.open_bill_appended",
-    source: "cashier",
-    status: "pending",
-  });
-
-  revalidatePath("/order-manual");
   revalidatePath("/kasir");
   revalidatePath("/dapur");
   revalidatePath("/antar");
   revalidatePath("/dashboard/transaksi");
+
+  const combinedReceiptItems: CashierOrderItemView[] = [
+    ...(
+      (existingItemRows ?? []) as Array<{
+        id: string;
+        product_id: string;
+        product_name: string;
+        unit_price: number;
+        qty: number;
+        note: string | null;
+        line_total: number;
+        kitchen_batch?: number | null;
+      }>
+    ).map((row) => ({
+      id: String(row.id),
+      productId: String(row.product_id),
+      productName: String(row.product_name),
+      unitPrice: Number(row.unit_price),
+      qty: Number(row.qty),
+      note: row.note ?? null,
+      lineTotal: Number(row.line_total),
+      kitchenBatch: Number(row.kitchen_batch ?? 1),
+    })),
+    ...resolvedNewItems.items.map((item, idx) => ({
+      id: `${orderId}-b${nextBatch}-${idx + 1}`,
+      productId: item.productId,
+      productName: item.productName,
+      unitPrice: item.unitPrice,
+      qty: item.qty,
+      note: item.note,
+      lineTotal: item.lineTotal,
+      kitchenBatch: nextBatch,
+    })),
+  ];
+
+  const receiptDetail = buildManualOrderReceiptDetail({
+    orderId,
+    orderNo: String(updatedOrder.order_no),
+    outlet: mapOutletRowToReceiptMeta(
+      (outletRow ?? {}) as Record<string, unknown>,
+      staff.outletId
+    ),
+    orderType: (orderRow.order_type as OrderType) ?? "dine_in",
+    tableName:
+      tableRow && typeof tableRow.name === "string" ? tableRow.name : null,
+    customerName: customerLabel,
+    status: "pending",
+    isOpenBill: true,
+    currentKitchenBatch: nextBatch,
+    isEntertain: false,
+    entertainReason: null,
+    cashierName: staff.fullName,
+    paymentMethod: "cash",
+    totals,
+    discountReason:
+      totals.discount > 0
+        ? ((orderRow.discount_reason as string | null) ?? null)
+        : null,
+    amountReceived: totals.total,
+    changeAmount: 0,
+    createdAt: String(orderRow.created_at ?? new Date().toISOString()),
+    paidAt: null,
+    items: combinedReceiptItems,
+  });
 
   return {
     ok: true,
     orderId,
     orderNo: String(updatedOrder.order_no),
     newTotal: totals.total,
+    receiptDetail,
     message: `Pesanan tambahan berhasil masuk ke Open Bill #${updatedOrder.order_no} (a.n. ${customerLabel}) dan langsung dikirim ke Layar Dapur! Total tagihan sekarang: ${formatRupiah(totals.total)}.`,
   };
 }
