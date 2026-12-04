@@ -129,6 +129,7 @@ export interface CustomerOrderTrackingView {
   qrisMerchantName: string;
   paymentChoice: PaymentMethod;
   status: OrderStatus;
+  isOpenBill: boolean;
   subtotal: number;
   discount: number;
   serviceRate: number | null;
@@ -400,6 +401,7 @@ async function buildCustomerOrderTrackingView(params: {
     ),
     paymentChoice: rawPaymentChoice,
     status,
+    isOpenBill: Boolean(params.orderRecord.is_open_bill),
     subtotal: Number(params.orderRecord.subtotal ?? 0),
     discount: Number(params.orderRecord.discount ?? 0),
     serviceRate:
@@ -941,9 +943,10 @@ export async function getCustomerOrderStatusAction(rawInput: {
 
   let currentOrder = orderRow as Record<string, unknown>;
 
-  // Cek kedaluwarsa otomatis 15 menit di sisi server
+  // Cek kedaluwarsa otomatis 15 menit di sisi server (dikecualikan untuk Open Bill)
   if (
     currentOrder.status === "pending" &&
+    !Boolean(currentOrder.is_open_bill) &&
     currentOrder.expires_at &&
     new Date(String(currentOrder.expires_at)).getTime() <= Date.now()
   ) {

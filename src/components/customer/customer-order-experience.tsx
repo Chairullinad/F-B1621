@@ -60,7 +60,7 @@ function formatRemainingCountdown(expiresAtIso: string | null, nowMs: number): {
   formatted: string;
 } {
   if (!expiresAtIso) {
-    return { expired: false, formatted: "15:00" };
+    return { expired: false, formatted: "--:--" };
   }
   const diffSec = Math.max(
     0,
@@ -95,6 +95,7 @@ function areTrackingOrdersEqual(
   if (
     a.orderId !== b.orderId ||
     a.status !== b.status ||
+    a.isOpenBill !== b.isOpenBill ||
     a.sessionExpired !== b.sessionExpired ||
     a.paymentChoice !== b.paymentChoice ||
     a.customerClaimedPaidAt !== b.customerClaimedPaidAt ||
@@ -239,14 +240,9 @@ export function CustomerOrderExperience({
         toast.success(
           "Pembayaran Anda telah diverifikasi Kasir! Pesanan sedang dimasak di Kitchen."
         );
-      } else if (curr === "ready") {
-        playCustomerStatusChime(false);
-        toast.success(
-          `Pesanan Anda sudah selesai dimasak dan sedang diantar ke ${activeOrderTableName}!`
-        );
       } else if (curr === "served") {
         playCustomerStatusChime(false);
-        toast.success("Pesanan sudah diantar ke meja. Selamat menikmati!");
+        toast.success("Pesanan Anda telah selesai disajikan. Selamat menikmati!");
       } else if (curr === "cancelled" || curr === "expired") {
         playCustomerStatusChime(true);
         toast.error(
@@ -685,16 +681,21 @@ export function CustomerOrderExperience({
   // TAMPILAN 2: LAYAR STATUS & INSTRUKSI PEMBAYARAN REAL-TIME
   // ==========================================================================
   if (activeOrder) {
+    const isPendingOpenBill =
+      activeOrder.isOpenBill && activeOrder.status === "pending";
     const steps: Array<{
-      key: CustomerOrderTrackingView["status"];
+      key: "pending" | "paid";
       label: string;
       desc: string;
     }> = [
       {
         key: "pending",
-        label: "1. Menunggu Pembayaran di Kasir",
-        desc:
-          activeOrder.paymentChoice === "qris"
+        label: activeOrder.isOpenBill
+          ? "1. Open Bill Aktif — Bayar Nanti di Kasir"
+          : "1. Menunggu Pembayaran di Kasir",
+        desc: activeOrder.isOpenBill
+          ? `Kasir mengaktifkan Open Bill untuk ${activeOrder.tableName}. Pembayaran dilakukan nanti di Kasir.`
+          : activeOrder.paymentChoice === "qris"
             ? activeOrder.customerClaimedPaidAt
               ? `Kasir sedang mencocokkan pembayaran QRIS ${activeOrder.tableName} sebesar ${formatRupiah(activeOrder.total)}.`
               : "Scan/simpan QRIS di bawah lalu tekan 'Saya Sudah Bayar'."
@@ -702,28 +703,22 @@ export function CustomerOrderExperience({
       },
       {
         key: "paid",
-        label: "2. Pembayaran Sesuai — Sedang Dimasak",
-        desc: "Pembayaran Anda telah diverifikasi Kasir dan pesanan sedang disiapkan Kitchen.",
-      },
-      {
-        key: "ready",
-        label: "3. Pesanan Siap Diantar",
-        desc: `Pesanan sudah selesai dimasak dan sedang diantar pelayan ke ${activeOrder.tableName}.`,
-      },
-      {
-        key: "served",
-        label: "4. Sudah Diantar ke Meja",
-        desc: "Selamat menikmati hidangan Anda!",
+        label: isPendingOpenBill
+          ? "2. Sedang Diproses Kitchen"
+          : "2. Pembayaran Sesuai — Sedang Dimasak",
+        desc: isPendingOpenBill
+          ? "Pesanan Open Bill Anda sedang disiapkan Kitchen."
+          : "Pembayaran Anda telah diverifikasi Kasir dan pesanan sedang disiapkan Kitchen.",
       },
     ];
 
-    const statusOrderIndex: Record<string, number> = {
-      pending: 0,
-      paid: 1,
-      ready: 2,
-      served: 3,
-    };
-    const currentStepIdx = statusOrderIndex[activeOrder.status] ?? -1;
+    const currentStepIdx =
+      activeOrder.status === "paid" ||
+      activeOrder.status === "ready" ||
+      activeOrder.status === "served" ||
+      isPendingOpenBill
+        ? 1
+        : 0;
 
     return (
       <div className="min-h-screen bg-[#F4F7FA] px-4 py-6 text-slate-900">
@@ -739,14 +734,17 @@ export function CustomerOrderExperience({
                   variant={
                     activeOrder.status === "paid" ||
                     activeOrder.status === "ready" ||
-                    activeOrder.status === "served"
+                    activeOrder.status === "served" ||
+                    isPendingOpenBill
                       ? "success"
                       : activeOrder.status === "pending"
                         ? "warning"
                         : "destructive"
                   }
                 >
-                  {activeOrder.status.toUpperCase()}
+                  {isPendingOpenBill
+                    ? "OPEN BILL"
+                    : activeOrder.status.toUpperCase()}
                 </Badge>
               </div>
               <CardTitle className="pt-2 text-lg font-extrabold text-slate-900">
@@ -822,13 +820,22 @@ export function CustomerOrderExperience({
           {activeOrder.status === "pending" ? (
             <Card className="rounded-2xl border-2 border-[#1E88E5] bg-white shadow-sm">
               <CardHeader className="text-center pb-3">
-                <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-amber-100 px-3.5 py-1 text-xs font-bold text-amber-900">
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>Batas Waktu Bayar:</span>
-                  <span className="font-mono text-sm">
-                    <OrderCountdownText expiresAtIso={activeOrder.expiresAt} />
-                  </span>
-                </div>
+                {activeOrder.isOpenBill ? (
+                  <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-emerald-100 px-4 py-1.5 text-xs font-extrabold text-emerald-900">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                    <span>OPEN BILL AKTIF — BAYAR NANTI DI KASIR</span>
+                  </div>
+                ) : activeOrder.expiresAt ? (
+                  <div className="mx-auto flex w-full max-w-xs flex-col items-center gap-1 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3.5 text-amber-950 shadow-xs">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                      <Clock className="h-4 w-4 text-amber-700" />
+                      <span>Batas Waktu Bayar</span>
+                    </div>
+                    <div className="font-mono text-4xl sm:text-5xl font-black tracking-tight tabular-nums text-amber-950 leading-none">
+                      <OrderCountdownText expiresAtIso={activeOrder.expiresAt} />
+                    </div>
+                  </div>
+                ) : null}
 
                 <CardTitle className="pt-2 text-2xl font-extrabold text-slate-900">
                   {formatRupiah(activeOrder.total)}
@@ -900,16 +907,30 @@ export function CustomerOrderExperience({
                       <span>Instruksi Pembayaran di Kasir</span>
                     </div>
                     <p className="text-xs leading-relaxed text-amber-900">
-                      Silakan menuju ke meja Kasir dalam waktu{" "}
-                      <strong>
-                        <OrderCountdownText
-                          expiresAtIso={activeOrder.expiresAt}
-                        />
-                      </strong>{" "}
-                      dan tunjukkan nomor
-                      pesanan <strong>#{activeOrder.orderNo}</strong> untuk{" "}
-                      <strong>{activeOrder.tableName}</strong> dengan total{" "}
-                      <strong>{formatRupiah(activeOrder.total)}</strong>.
+                      {activeOrder.isOpenBill ? (
+                        <>
+                          Pesanan Anda sudah masuk sebagai{" "}
+                          <strong>Open Bill</strong> (tanpa batas waktu 15
+                          menit). Pembayaran dilakukan di Kasir dengan
+                          menyebutkan{" "}
+                          <strong>{activeOrder.tableName}</strong> (Order{" "}
+                          <strong>#{activeOrder.orderNo}</strong>) sebesar{" "}
+                          <strong>{formatRupiah(activeOrder.total)}</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Silakan menuju ke meja Kasir dalam waktu{" "}
+                          <strong>
+                            <OrderCountdownText
+                              expiresAtIso={activeOrder.expiresAt}
+                            />
+                          </strong>{" "}
+                          dan tunjukkan nomor pesanan{" "}
+                          <strong>#{activeOrder.orderNo}</strong> untuk{" "}
+                          <strong>{activeOrder.tableName}</strong> dengan total{" "}
+                          <strong>{formatRupiah(activeOrder.total)}</strong>.
+                        </>
+                      )}
                     </p>
                   </div>
                 )}
