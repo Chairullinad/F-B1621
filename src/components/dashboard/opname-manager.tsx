@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
+import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRupiah, roundRupiah } from "@/lib/money";
@@ -52,6 +53,19 @@ export function OpnameManager({
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [selectedCategory, setSelectedCategory] = React.useState("all");
+  const [opnameDateFilter, setOpnameDateFilter] = React.useState<{
+    startDate: string;
+    endDate: string;
+  } | null>(null);
+
+  const filteredOpnames = React.useMemo(() => {
+    if (!opnameDateFilter) return initialData.opnames;
+    return initialData.opnames.filter(
+      (opn) =>
+        opn.opname_date >= opnameDateFilter.startDate &&
+        opn.opname_date <= opnameDateFilter.endDate
+    );
+  }, [initialData.opnames, opnameDateFilter]);
 
   React.useEffect(() => {
     try {
@@ -666,17 +680,26 @@ export function OpnameManager({
       </div>
 
       {/* Daftar Riwayat & Approval Opname (Owner) */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
-        <h3 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">
-          Riwayat &amp; Approval Stock Opname
-        </h3>
-        {initialData.opnames.length === 0 ? (
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            Riwayat &amp; Approval Stock Opname ({filteredOpnames.length})
+          </h3>
+          <DateRangeFilter
+            startDate={opnameDateFilter?.startDate ?? ""}
+            endDate={opnameDateFilter?.endDate ?? ""}
+            hasActiveCustomRange={Boolean(opnameDateFilter)}
+            onApply={(range) => setOpnameDateFilter(range)}
+            onReset={() => setOpnameDateFilter(null)}
+          />
+        </div>
+        {filteredOpnames.length === 0 ? (
           <p className="py-6 text-center text-xs text-slate-400">
-            Belum ada dokumen Stock Opname yang disubmit.
+            Belum ada dokumen Stock Opname pada periode tersebut.
           </p>
         ) : (
           <div className="space-y-3">
-            {initialData.opnames.map((opn) => (
+            {filteredOpnames.map((opn) => (
               <div
                 key={opn.id}
                 className={`rounded-xl border p-4 ${

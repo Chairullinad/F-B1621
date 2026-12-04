@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRupiah } from "@/lib/money";
@@ -20,8 +21,21 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
     "Busuk" | "Expired" | "Tumpah" | "Rusak Produksi" | "Lainnya"
   >("Busuk");
   const [notes, setNotes] = React.useState("");
+  const [dateFilter, setDateFilter] = React.useState<{
+    startDate: string;
+    endDate: string;
+  } | null>(null);
 
-  const totalWaste = initialData.wasteLogs.reduce(
+  const filteredWasteLogs = React.useMemo(() => {
+    if (!dateFilter) return initialData.wasteLogs;
+    return initialData.wasteLogs.filter(
+      (w) =>
+        w.waste_date >= dateFilter.startDate &&
+        w.waste_date <= dateFilter.endDate
+    );
+  }, [initialData.wasteLogs, dateFilter]);
+
+  const totalWaste = filteredWasteLogs.reduce(
     (s, x) => s + x.cost_amount,
     0
   );
@@ -174,10 +188,19 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
       </form>
 
       {/* Tabel Riwayat Waste */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
-        <h3 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">
-          Riwayat Waste &amp; Spoilage
-        </h3>
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            Riwayat Waste &amp; Spoilage ({filteredWasteLogs.length})
+          </h3>
+          <DateRangeFilter
+            startDate={dateFilter?.startDate ?? ""}
+            endDate={dateFilter?.endDate ?? ""}
+            hasActiveCustomRange={Boolean(dateFilter)}
+            onApply={(range) => setDateFilter(range)}
+            onReset={() => setDateFilter(null)}
+          />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
@@ -192,7 +215,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.wasteLogs.map((w) => (
+              {filteredWasteLogs.map((w) => (
                 <tr key={w.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
                   <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{w.waste_date}</td>
                   <td className="px-3 py-2.5 font-bold text-slate-900 dark:text-slate-100">

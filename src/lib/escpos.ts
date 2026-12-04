@@ -1016,6 +1016,72 @@ export function buildShiftClosingEscPosBytes(
   return builder.toUint8Array();
 }
 
+export interface MenuSalesReportEscPosInput {
+  paperSize: ReceiptPaperSize;
+  outletName: string;
+  periodLabel: string;
+  items: ReadonlyArray<{
+    productName: string;
+    avgUnitPrice: number;
+    totalQty: number;
+    totalBillAmount: number;
+  }>;
+  totalQty: number;
+  totalPayment: number;
+  paidBillsCount: number;
+}
+
+/**
+ * Membentuk struk thermal ESC/POS untuk laporan Penjualan Berdasarkan Menu (Ganti Shift / Periode).
+ */
+export function buildMenuSalesReportEscPosBytes(
+  input: MenuSalesReportEscPosInput
+): Uint8Array {
+  const width = getEscPosColumnWidth(input.paperSize);
+  const builder = new EscPosBufferBuilder();
+
+  builder
+    .appendBytes(CMD_INIT)
+    .appendBytes(CMD_SIZE_NORMAL)
+    .appendWrappedLines(input.outletName.toUpperCase(), width, {
+      align: "center",
+      bold: true,
+    })
+    .appendWrappedLines("PENJUALAN BERDASARKAN MENU", width, {
+      align: "center",
+      bold: true,
+    })
+    .appendWrappedLines(input.periodLabel, width, { align: "center" })
+    .appendDivider("=", width);
+
+  for (const item of input.items) {
+    builder.appendWrappedLines(item.productName, width, { bold: true });
+    builder.appendColumns(
+      `${item.totalQty}x @ ${formatRupiah(item.avgUnitPrice)}`,
+      formatRupiah(item.totalBillAmount),
+      width
+    );
+  }
+
+  builder
+    .appendDivider("=", width)
+    .appendColumns("Total Porsi", `${input.totalQty} item`, width)
+    .appendColumns("Jumlah Bill", `${input.paidBillsCount} order`, width)
+    .appendColumns(
+      "TOTAL PEMBAYARAN",
+      formatRupiah(input.totalPayment),
+      width,
+      { bold: true }
+    )
+    .appendDivider("-", width)
+    .appendWrappedLines(`Dicetak: ${formatDateTimeWIB(new Date())}`, width, {
+      align: "center",
+    })
+    .appendBytes(CMD_FEED_AND_CUT);
+
+  return builder.toUint8Array();
+}
+
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

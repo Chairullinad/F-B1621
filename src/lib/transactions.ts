@@ -191,3 +191,151 @@ export function buildOutletAccountOptions<TRole extends string>(params: {
     return a.fullName.localeCompare(b.fullName, "id");
   });
 }
+
+export interface MenuSalesBreakdownOrderInput {
+  status: string;
+  isEntertain?: boolean;
+  total: number;
+  items: ReadonlyArray<{
+    productName: string;
+    qty: number;
+    lineTotal: number;
+  }>;
+}
+
+export interface MenuSalesBreakdownItem {
+  productName: string;
+  totalQty: number;
+  avgUnitPrice: number;
+  totalBillAmount: number;
+  rawLineTotal: number;
+}
+
+export interface MenuSalesBreakdownSummary {
+  items: MenuSalesBreakdownItem[];
+  totalQty: number;
+  totalPayment: number;
+  paidBillsCount: number;
+  entertainQty: number;
+  entertainAmount: number;
+}
+
+/**
+ * Mengkalkulasi Penjualan Berdasarkan Menu yang nilainya diambil dari Total Bill (`order.total`)
+ * dengan alokasi proporsional integer Rupiah bebas selisih pembulatan, mengecualikan Entertain (Non-Kas).
+ */
+export function summarizeMenuSalesFromOrders(
+  orders: ReadonlyArray<MenuSalesBreakdownOrderInput>
+): MenuSalesBreakdownSummary {
+  const menuMap = new Map<
+    string,
+    { productName: string; totalQty: number; totalBillAmount: number; rawLineTotal: number }
+  >();
+
+  let totalQty = 0;
+  let totalPayment = 0;
+  let paidBillsCount = 0;
+  let entertainQty = 0;
+  let entertainAmount = 0;
+
+  for (const ord of orders) {
+    if (
+      ord.status !== "paid" &&
+      ord.status !== "ready" &&
+      ord.status !== "served"
+    ) {
+      continue;
+    }
+
+    if (ord.isEntertain) {
+      entertainAmount += Math.max(0, Math.round(ord.total));
+      for (const item of ord.items) {
+        entertainQty += Math.max(0, Math.round(item.qty));
+      }
+      continue;
+    }
+
+    const billTotal = Math.max(0, Math.round(ord.total));
+    paidBillsCount += 1;
+    totalPayment += billTotal;
+
+    const validItems = ord.items.filter((i) => i.qty > 0);
+    if (validItems.length === 0) continue;
+
+    const weights = validItems.map((i) => Math.max(0, Math.round(i.lineTotal)));
+    const weightSum = weights.reduce((acc, w) => acc + w, 0);
+    const effectiveWeights =
+      weightSum > 0 ? weights : validItems.map((i) => Math.max(1, i.qty));
+    const effectiveTotalWeight = effectiveWeights.reduce((acc, w) => acc + w, 0);
+
+    const allocations = effectiveWeights.map((w, idx) => {
+      const exact =
+        effectiveTotalWeight > 0
+          ? (billTotal * w) / effectiveTotalWeight
+          : 0;
+      const base = Math.floor(exact);
+      return {
+        idx,
+        base,
+        frac: exact - base,
+      };
+    });
+
+    let remainder =
+      billTotal - allocations.reduce((sum, a) => sum + a.base, 0);
+    if (remainder > 0) {
+      const byFrac = [...allocations].sort((a, b) => b.frac - a.frac);
+      for (let i = 0; i < byFrac.length && remainder > 0; i += 1) {
+        const target = byFrac[i];
+        if (target) {
+          target.base += 1;
+          remainder -= 1;
+        }
+      }
+    }
+
+    for (let i = 0; i < validItems.length; i += 1) {
+      const item = validItems[i]!;
+      const allocatedAmount = allocations[i]?.base ?? 0;
+      const name = item.productName.trim() || "Menu";
+      const existing = menuMap.get(name) ?? {
+        productName: name,
+        totalQty: 0,
+        totalBillAmount: 0,
+        rawLineTotal: 0,
+      };
+      existing.totalQty += item.qty;
+      existing.totalBillAmount += allocatedAmount;
+      existing.rawLineTotal += Math.max(0, Math.round(item.lineTotal));
+      menuMap.set(name, existing);
+      totalQty += item.qty;
+    }
+  }
+
+  const items: MenuSalesBreakdownItem[] = Array.from(menuMap.values())
+    .map((row) => ({
+      productName: row.productName,
+      totalQty: row.totalQty,
+      avgUnitPrice:
+        row.totalQty > 0
+          ? Math.floor(row.totalBillAmount / row.totalQty)
+          : 0,
+      totalBillAmount: row.totalBillAmount,
+      rawLineTotal: row.rawLineTotal,
+    }))
+    .sort((a, b) =>
+      b.totalBillAmount !== a.totalBillAmount
+        ? b.totalBillAmount - a.totalBillAmount
+        : a.productName.localeCompare(b.productName, "id")
+    );
+
+  return {
+    items,
+    totalQty,
+    totalPayment,
+    paidBillsCount,
+    entertainQty,
+    entertainAmount,
+  };
+}
+

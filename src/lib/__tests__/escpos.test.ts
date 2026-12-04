@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildBluetoothTestPrintEscPosBytes,
+  buildMenuSalesReportEscPosBytes,
   buildOrderReceiptEscPosBytes,
   buildOrderReceiptTextLines,
   buildShiftClosingEscPosBytes,
@@ -294,5 +295,26 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(customerBillText.includes("OPEN BILL (BELUM DIBAYAR)"));
     assert.ok(customerBillText.includes("Matcha Signature"));
     assert.ok(customerBillText.includes("Latte Klasik"));
+
+    const menuReportBytes = buildMenuSalesReportEscPosBytes({
+      paperSize: "58mm",
+      outletName: "Latte Space",
+      periodLabel: "2026-12-01 s/d 2026-12-14",
+      items: [
+        {
+          productName: "Belanak Goreng",
+          avgUnitPrice: 20000,
+          totalQty: 3,
+          totalBillAmount: 60000,
+        },
+      ],
+      totalQty: 3,
+      totalPayment: 60000,
+      paidBillsCount: 1,
+    });
+    const menuReportAscii = Buffer.from(menuReportBytes).toString("ascii");
+    assert.ok(menuReportAscii.includes("PENJUALAN BERDASARKAN MENU"));
+    assert.ok(menuReportAscii.includes("TOTAL PEMBAYARAN"));
+    assert.ok(menuReportAscii.includes("Rp 60.000"));
   });
 });

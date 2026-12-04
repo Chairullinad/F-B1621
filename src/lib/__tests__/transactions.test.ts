@@ -4,6 +4,7 @@ import {
   buildOutletAccountOptions,
   filterTransactionsByAccount,
   filterVoidRecordsByAccount,
+  summarizeMenuSalesFromOrders,
   summarizeTransactionsSummary,
   type TransactionSummaryInput,
 } from "../transactions.ts";
@@ -239,5 +240,70 @@ describe("src/lib/transactions.ts", () => {
       outletAWithOwner.map((o) => o.id),
       ["k-a1", "k-a2", "owner-holding", "w-a1"]
     );
+  });
+
+  it("mengkalkulasi Penjualan Berdasarkan Menu dari Total Bill tanpa selisih dan mengecualikan Entertain", () => {
+    const breakdown = summarizeMenuSalesFromOrders([
+      {
+        status: "paid",
+        isEntertain: false,
+        total: 475000, // misal diskon bill 25.000 dari 500.000
+        items: [
+          {
+            productName: "Katsu Dabu Rice (Sambal Pisah)",
+            qty: 20,
+            lineTotal: 500000,
+          },
+        ],
+      },
+      {
+        status: "served",
+        isEntertain: false,
+        total: 275000, // 12 porsi Steak Barbeque total 275.000 -> avg 22.916
+        items: [
+          {
+            productName: "Steak Barbeque",
+            qty: 12,
+            lineTotal: 300000,
+          },
+        ],
+      },
+      {
+        status: "paid",
+        isEntertain: false,
+        total: 100000, // bill gabungan 2 item tidak habis dibagi 3
+        items: [
+          { productName: "Belanak Goreng", qty: 1, lineTotal: 33333 },
+          { productName: "Ayam Bakar", qty: 1, lineTotal: 66667 },
+        ],
+      },
+      {
+        status: "paid",
+        isEntertain: true,
+        total: 80000,
+        items: [{ productName: "Matcha Signature", qty: 2, lineTotal: 80000 }],
+      },
+    ]);
+
+    assert.equal(breakdown.paidBillsCount, 3);
+    assert.equal(breakdown.totalPayment, 850000);
+    assert.equal(breakdown.entertainQty, 2);
+    assert.equal(breakdown.entertainAmount, 80000);
+
+    const sumMenuTotals = breakdown.items.reduce(
+      (sum, row) => sum + row.totalBillAmount,
+      0
+    );
+    assert.equal(sumMenuTotals, breakdown.totalPayment);
+
+    const katsu = breakdown.items.find((i) =>
+      i.productName.includes("Katsu Dabu Rice")
+    );
+    assert.equal(katsu?.avgUnitPrice, 23750);
+    assert.equal(katsu?.totalBillAmount, 475000);
+
+    const steak = breakdown.items.find((i) => i.productName === "Steak Barbeque");
+    assert.equal(steak?.avgUnitPrice, 22916);
+    assert.equal(steak?.totalBillAmount, 275000);
   });
 });

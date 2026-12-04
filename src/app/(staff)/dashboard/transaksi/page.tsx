@@ -11,6 +11,7 @@ export default async function DashboardTransaksiPage({
     outletId?: string;
     startDate?: string;
     endDate?: string;
+    tab?: string;
   }>;
 }) {
   const sp = await searchParams;
@@ -18,6 +19,8 @@ export default async function DashboardTransaksiPage({
     sp.period === "7d" || sp.period === "30d" || sp.period === "all"
       ? sp.period
       : "today";
+  const initialTab =
+    sp.tab === "menu" ? "menu" : sp.tab === "voids" ? "voids" : "transactions";
 
   const data = await getTransactionsDashboardData({
     period,
@@ -26,5 +29,11 @@ export default async function DashboardTransaksiPage({
     outletId: sp.outletId,
   });
 
-  return <TransactionsHistoryView initialData={data} activePeriod={period} />;
+  return (
+    <TransactionsHistoryView
+      initialData={data}
+      activePeriod={period}
+      initialTab={initialTab}
+    />
+  );
 }

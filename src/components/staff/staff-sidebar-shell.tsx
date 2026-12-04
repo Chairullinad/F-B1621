@@ -272,6 +272,7 @@ export function StaffSidebarShell({
           { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
           { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
           { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
+          { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
         ],
       },
       {
@@ -280,6 +281,17 @@ export function StaffSidebarShell({
         icon: <Building2 className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
         roles: ["owner"],
         items: [{ href: "/dashboard/produk", label: "Daftar Menu & Kategori" }],
+      },
+      {
+        id: "laporan",
+        label: "Laporan",
+        icon: <Receipt className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: ["owner"],
+        items: [
+          { href: "/dashboard/transaksi", label: "Laporan Penjualan & Struk" },
+          { href: "/dashboard/transaksi?tab=menu", label: "Penjualan Berdasarkan Menu" },
+          { href: "/dashboard/keuangan?tab=aruskas", label: "Laporan Laba Rugi & Pajak" },
+        ],
       },
       {
         id: "inventori",
@@ -425,6 +437,7 @@ export function StaffSidebarShell({
           { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
           { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
           { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
+          { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
         ],
       },
       {
@@ -443,6 +456,7 @@ export function StaffSidebarShell({
         roles: [staff.role],
         items: [
           { href: "/dashboard/transaksi", label: "Laporan Penjualan & Struk" },
+          { href: "/dashboard/transaksi?tab=menu", label: "Penjualan Berdasarkan Menu" },
           { href: "/dashboard/keuangan?tab=aruskas", label: "Laporan Laba Rugi & Pajak" },
         ],
       },

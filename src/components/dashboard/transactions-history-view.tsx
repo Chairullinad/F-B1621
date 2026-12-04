@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { MenuSalesReportCard } from "@/components/shared/menu-sales-report-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +20,7 @@ import { formatRupiah } from "@/lib/money";
 import {
   filterTransactionsByAccount,
   filterVoidRecordsByAccount,
+  summarizeMenuSalesFromOrders,
   summarizeTransactionsSummary,
 } from "@/lib/transactions";
 import type { OrderStatus, RefundReasonCategory } from "@/lib/types/database";
@@ -92,14 +94,19 @@ const STATUS_VARIANTS: Record<
 export function TransactionsHistoryView({
   initialData,
   activePeriod,
+  initialTab = "transactions",
 }: {
   initialData: TransactionsDashboardData;
   activePeriod: "today" | "7d" | "30d" | "all";
+  initialTab?: "transactions" | "menu" | "voids";
 }) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"transactions" | "voids">(
-    "transactions"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "transactions" | "menu" | "voids"
+  >(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [cashierFilter, setCashierFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -143,6 +150,11 @@ export function TransactionsHistoryView({
       initialData.summary.periodLabel
     );
   }, [activeCashierId, accountTransactions, initialData.summary]);
+
+  const menuSalesSummary = useMemo(
+    () => summarizeMenuSalesFromOrders(accountTransactions),
+    [accountTransactions]
+  );
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -494,8 +506,8 @@ export function TransactionsHistoryView({
         </div>
       )}
 
-      {/* Tab Navigasi Utama: Riwayat Transaksi vs Tabel Pembatalan & Void Item */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2">
+      {/* Tab Navigasi Utama: Riwayat Transaksi vs Penjualan Berdasarkan Menu vs Pembatalan */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 print:hidden">
         <button
           type="button"
           onClick={() => setActiveTab("transactions")}
@@ -506,6 +518,26 @@ export function TransactionsHistoryView({
           }`}
         >
           Riwayat Transaksi ({filteredList.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("menu")}
+          className={`min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold transition-colors flex items-center gap-2 ${
+            activeTab === "menu"
+              ? "bg-[#1E88E5] text-white"
+              : "text-zinc-700 hover:bg-zinc-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          }`}
+        >
+          <span>Penjualan Berdasarkan Menu</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+              activeTab === "menu"
+                ? "bg-white/20 text-white"
+                : "bg-sky-100 text-[#1E88E5] dark:bg-sky-950 dark:text-sky-300"
+            }`}
+          >
+            {menuSalesSummary.items.length}
+          </span>
         </button>
         <button
           type="button"
@@ -529,7 +561,32 @@ export function TransactionsHistoryView({
         </button>
       </div>
 
-      {activeTab === "transactions" ? (
+      {activeTab === "menu" ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 print:hidden">
+            <span className="text-xs font-semibold text-zinc-600 dark:text-slate-300">
+              Filter Akun Kasir (Opsional):
+            </span>
+            <AccountFilterSelect
+              ariaLabel="Filter Kasir Penjualan Menu"
+              value={activeCashierId}
+              onChange={setCashierFilter}
+              accounts={initialData.cashiers}
+              currentUserId={initialData.staff.userId}
+              allLabel={
+                initialData.selectedOutletId === "ALL"
+                  ? "Semua Akun (Semua Outlet)"
+                  : "Semua Akun di Outlet Ini"
+              }
+            />
+          </div>
+          <MenuSalesReportCard
+            outletName={initialData.scopeLabel}
+            periodLabel={summary.periodLabel}
+            summary={menuSalesSummary}
+          />
+        </div>
+      ) : activeTab === "transactions" ? (
         <>
           {/* Baris Filter Status, Kasir, dan Pencarian */}
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">

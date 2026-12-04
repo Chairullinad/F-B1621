@@ -26,6 +26,11 @@ import {
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  summarizeMenuSalesFromOrders,
+  type MenuSalesBreakdownOrderInput,
+  type MenuSalesBreakdownSummary,
+} from "@/lib/transactions";
 import type {
   OrderSource,
   OrderStatus,
@@ -62,6 +67,7 @@ export interface ShiftSoldProductSummary {
   productName: string;
   totalQty: number;
   totalAmount: number;
+  avgUnitPrice?: number;
 }
 
 export interface ShiftCancelledOrderItem {
@@ -102,6 +108,7 @@ export interface ShiftTransactionMetrics {
   manualOrderCashTotal: number;
   paidOrders: ShiftOrderSummaryItem[];
   soldItemsSummary: ShiftSoldProductSummary[];
+  menuSalesSummary?: MenuSalesBreakdownSummary;
   cancelledOrders: ShiftCancelledOrderItem[];
 }
 
@@ -428,12 +435,9 @@ export async function computeShiftTransactionMetrics(params: {
   }
 
   const financialRows: ShiftOrderFinancialRow[] = [];
+  const menuOrderInputs: MenuSalesBreakdownOrderInput[] = [];
   const paidOrders: ShiftOrderSummaryItem[] = [];
   const cancelledOrders: ShiftCancelledOrderItem[] = [];
-  const soldProductMap = new Map<
-    string,
-    { productName: string; totalQty: number; totalAmount: number }
-  >();
 
   for (const raw of rawOrders) {
     const id = String(raw.id);
@@ -477,16 +481,12 @@ export async function computeShiftTransactionMetrics(params: {
     });
 
     if (status === "paid" || status === "ready" || status === "served") {
-      for (const item of orderItems) {
-        const existing = soldProductMap.get(item.productName) ?? {
-          productName: item.productName,
-          totalQty: 0,
-          totalAmount: 0,
-        };
-        existing.totalQty += item.qty;
-        existing.totalAmount += item.lineTotal;
-        soldProductMap.set(item.productName, existing);
-      }
+      menuOrderInputs.push({
+        status,
+        isEntertain: Boolean(raw.is_entertain),
+        total,
+        items: orderItems,
+      });
 
       paidOrders.push({
         id,
@@ -529,9 +529,15 @@ export async function computeShiftTransactionMetrics(params: {
   }
 
   const financials = summarizeShiftOrderFinancials(financialRows);
+  const menuSalesSummary = summarizeMenuSalesFromOrders(menuOrderInputs);
 
-  const soldItemsSummary = Array.from(soldProductMap.values()).sort(
-    (a, b) => b.totalQty - a.totalQty
+  const soldItemsSummary: ShiftSoldProductSummary[] = menuSalesSummary.items.map(
+    (item) => ({
+      productName: item.productName,
+      totalQty: item.totalQty,
+      totalAmount: item.totalBillAmount,
+      avgUnitPrice: item.avgUnitPrice,
+    })
   );
 
   return {
@@ -559,6 +565,7 @@ export async function computeShiftTransactionMetrics(params: {
     manualOrderCashTotal: financials.manualOrderCashTotal,
     paidOrders,
     soldItemsSummary,
+    menuSalesSummary,
     cancelledOrders,
   };
 }

@@ -26,6 +26,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
+import { MenuSalesReportCard } from "@/components/shared/menu-sales-report-card";
 import { ClosingShiftReceiptPreview } from "@/components/closing-shift/closing-shift-receipt-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -83,7 +85,8 @@ export type ClosingShiftView =
   | "kas"
   | "pemasukan"
   | "pengeluaran"
-  | "pembukuan";
+  | "pembukuan"
+  | "penjualan";
 
 const SHIFT_EXPENSE_PRESETS: ReadonlyArray<{
   name: string;
@@ -148,6 +151,11 @@ const SUBMENU_TABS: ReadonlyArray<{
     key: "pembukuan",
     href: "/closing-shift/pembukuan",
     label: "Input Pembukuan",
+  },
+  {
+    key: "penjualan",
+    href: "/closing-shift/penjualan",
+    label: "Penjualan Menu",
   },
 ];
 
@@ -781,6 +789,60 @@ export function ClosingShiftWorkspace({
       toast.success(res.message);
     } finally {
       setIsSavingTf(false);
+    }
+  }
+
+  const fallbackMenuSalesSummary = React.useMemo(() => {
+    if (metrics.menuSalesSummary) {
+      return metrics.menuSalesSummary;
+    }
+    const items = metrics.soldItemsSummary.map((s) => ({
+      productName: s.productName,
+      totalQty: s.totalQty,
+      avgUnitPrice:
+        s.avgUnitPrice ??
+        (s.totalQty > 0 ? Math.floor(s.totalAmount / s.totalQty) : 0),
+      totalBillAmount: s.totalAmount,
+      rawLineTotal: s.totalAmount,
+    }));
+    const totalQty = items.reduce((sum, i) => sum + i.totalQty, 0);
+    const totalPayment = items.reduce((sum, i) => sum + i.totalBillAmount, 0);
+    return {
+      items,
+      totalQty,
+      totalPayment,
+      paidBillsCount: metrics.paidOrders.length,
+      entertainQty: 0,
+      entertainAmount: metrics.entertainTotal ?? 0,
+    };
+  }, [metrics]);
+
+  async function handleApplySalesDateRange(range: {
+    startDate: string;
+    endDate: string;
+  }) {
+    const startIso = new Date(`${range.startDate}T00:00:00+07:00`).toISOString();
+    const endIso = new Date(`${range.endDate}T23:59:59.999+07:00`).toISOString();
+    setShiftStartLocal(toLocalDatetimeInputWIB(startIso));
+    setShiftEndLocal(toLocalDatetimeInputWIB(endIso));
+    setHasExplicitEndTime(true);
+
+    setIsLoadingMetrics(true);
+    try {
+      const res = await getShiftClosingPreviewAction({
+        shiftStartIso: startIso,
+        shiftEndIso: endIso,
+      });
+      if (!res.ok || !res.metrics) {
+        toast.error(res.message);
+        return;
+      }
+      setMetrics(res.metrics);
+      toast.success(
+        `Menampilkan penjualan ${range.startDate} s/d ${range.endDate}.`
+      );
+    } finally {
+      setIsLoadingMetrics(false);
     }
   }
 
@@ -2403,7 +2465,7 @@ export function ClosingShiftWorkspace({
               closingNotes={closingNotes}
               incomes={incomes}
               expenses={expenses}
-              transferEntries={transferEntries}
+              transferEntries={shiftTransferEntries}
               metrics={metrics}
             />
           </div>
@@ -2421,6 +2483,92 @@ export function ClosingShiftWorkspace({
       {activeView === "pembukuan" && (
         <div className="space-y-4 print:hidden">
           {renderTransferBookkeepingCard()}
+        </div>
+      )}
+
+      {activeView === "penjualan" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-2xs print:hidden">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Ganti Shift / Hari:
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingMetrics}
+                onClick={() => handleApplyShiftPreset("today")}
+                className="min-h-10 text-xs"
+              >
+                Hari Ini
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingMetrics}
+                onClick={() => handleApplyShiftPreset("morning")}
+                className="min-h-10 text-xs"
+              >
+                Shift Pagi
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingMetrics}
+                onClick={() => handleApplyShiftPreset("evening")}
+                className="min-h-10 text-xs"
+              >
+                Shift Sore
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingMetrics}
+                onClick={() =>
+                  void handleApplySalesDateRange({
+                    startDate: toWibYmd(
+                      new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
+                    ),
+                    endDate: toWibYmd(),
+                  })
+                }
+                className="min-h-10 text-xs"
+              >
+                7 Hari
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingMetrics}
+                onClick={() =>
+                  void handleApplySalesDateRange(getDefaultMonthToDateRangeWIB())
+                }
+                className="min-h-10 text-xs"
+              >
+                Bulan Ini
+              </Button>
+            </div>
+
+            <DateRangeFilter
+              startDate={toWibYmd(metrics.shiftStartIso)}
+              endDate={toWibYmd(metrics.shiftEndIso)}
+              disabled={isLoadingMetrics}
+              onApply={(range) => void handleApplySalesDateRange(range)}
+              onReset={() => handleApplyShiftPreset("today")}
+            />
+          </div>
+
+          <MenuSalesReportCard
+            outletName={initialData.outlet.name}
+            periodLabel={`${toWibYmd(metrics.shiftStartIso)} s/d ${toWibYmd(metrics.shiftEndIso)}`}
+            summary={fallbackMenuSalesSummary}
+            paperSize={btPaperSize}
+          />
         </div>
       )}
 
