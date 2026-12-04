@@ -859,6 +859,12 @@ export async function getKitchenTicketPrintDetail(
     paidAt: (orderRow.paid_at as string | null) ?? null,
     cancelledAt: (orderRow.cancelled_at as string | null) ?? null,
     cancelReason: (orderRow.cancel_reason as string | null) ?? null,
+    isEntertain: Boolean((orderRow as Record<string, unknown>).is_entertain),
+    entertainReason:
+      ((orderRow as Record<string, unknown>).entertain_reason as
+        | string
+        | null
+        | undefined) ?? null,
     refund: null,
     items: activeItems.map((i) => ({
       id: i.id,

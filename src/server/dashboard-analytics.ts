@@ -251,7 +251,7 @@ export async function getEsbDashboardAnalytics(params?: {
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
         .from("orders")
-        .select("id, order_no, order_type, status, subtotal, discount, total, created_at, paid_at, cancelled_at, outlet_id")
+        .select("*")
         .eq("outlet_id", activeOutletId)
         .is("deleted_at", null)
         .gte("created_at", bounds.current.startIso)
@@ -262,7 +262,7 @@ export async function getEsbDashboardAnalytics(params?: {
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
         .from("orders")
-        .select("id, status, total")
+        .select("*")
         .eq("outlet_id", activeOutletId)
         .is("deleted_at", null)
         .gte("created_at", bounds.previous.startIso)
@@ -358,15 +358,20 @@ export async function getEsbDashboardAnalytics(params?: {
     const orderType = (ord.order_type as string) ?? "dine_in";
     const payMethod = paymentByOrder.get(id) ?? "cash";
 
+    const isEntertain = Boolean(ord.is_entertain);
+
     if (status === "cancelled") {
       curVoidCount += 1;
       curVoidAmount += total;
       curTotalRefund += refundAmt;
     } else if (status === "pending") {
       curPendingSales += total;
-    } else if (status === "paid" || status === "ready" || status === "served") {
+    } else if (
+      (status === "paid" || status === "ready" || status === "served") &&
+      !isEntertain
+    ) {
       curTotalBill += 1;
-      curGrossSales += total;
+      curGrossSales += total + refundAmt;
       curTotalDiscount += discount;
       curTotalRefund += refundAmt;
 
@@ -410,6 +415,7 @@ export async function getEsbDashboardAnalytics(params?: {
   let prevNetSales = 0;
   let prevTotalBill = 0;
   for (const ord of prevOrders) {
+    if (Boolean(ord.is_entertain)) continue;
     const status = ord.status as OrderStatus;
     const total = Number(ord.total ?? 0);
     if (status === "paid" || status === "ready" || status === "served") {

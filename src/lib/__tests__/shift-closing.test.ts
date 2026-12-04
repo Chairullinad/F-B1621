@@ -269,4 +269,43 @@ describe("src/lib/shift-closing.ts", () => {
       { category: "Listrik & Air", count: 1, totalAmount: 250000 },
     ]);
   });
+
+  it("mengecualikan order Entertain dari kas laci dan menghitung refund per item dengan akurat", () => {
+    const metrics = summarizeShiftOrderFinancials([
+      {
+        status: "paid",
+        source: "cashier",
+        paidAt: "2026-12-04T02:00:00.000Z",
+        hasRecordedPayment: false,
+        paymentMethod: "cash",
+        isEntertain: true,
+        subtotal: 80000,
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 80000,
+        refundAmount: 0,
+      },
+      {
+        status: "paid",
+        source: "cashier",
+        paidAt: "2026-12-04T03:00:00.000Z",
+        hasRecordedPayment: true,
+        paymentMethod: "cash",
+        isEntertain: false,
+        subtotal: 75000,
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 75000,
+        refundAmount: 25000,
+      },
+    ]);
+
+    assert.equal(metrics.entertainCount, 1);
+    assert.equal(metrics.entertainTotal, 80000);
+    assert.equal(metrics.cashRevenue, 100000);
+    assert.equal(metrics.cashRefundTotal, 25000);
+    assert.equal(metrics.netSales, 75000);
+  });
 });

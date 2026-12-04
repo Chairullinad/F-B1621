@@ -366,6 +366,8 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   orderTotal: number;
   paymentMethod: "cash" | "qris";
   actorUserId: string;
+  isEntertain?: boolean;
+  entertainReason?: string | null;
 }): Promise<void> {
   const admin = createSupabaseAdminClient();
 
@@ -523,20 +525,35 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   const cashAccount =
     params.paymentMethod === "qris" ? "Bank / Kas QRIS" : "Kas Tunai";
 
-  const journalRows: Array<Record<string, unknown>> = [
-    {
-      outlet_id: params.outletId,
-      journal_no: makeRefCode("JV-POS"),
-      entry_date: entryDateWib,
-      description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
-      debit_account: cashAccount,
-      credit_account: "Pendapatan Penjualan",
-      amount: params.orderTotal,
-      source_type: "order_paid",
-      reference_id: params.orderNo,
-      created_by: params.actorUserId,
-    },
-  ];
+  const journalRows: Array<Record<string, unknown>> = params.isEntertain
+    ? [
+        {
+          outlet_id: params.outletId,
+          journal_no: makeRefCode("JV-ENT"),
+          entry_date: entryDateWib,
+          description: `Entertain Order #${params.orderNo}${params.entertainReason ? ` — ${params.entertainReason}` : ""}`,
+          debit_account: "Catatan Entertain (Menu Gratis)",
+          credit_account: "Nilai Jual Komplimen (Non-Kas)",
+          amount: params.orderTotal,
+          source_type: "manual",
+          reference_id: params.orderNo,
+          created_by: params.actorUserId,
+        },
+      ]
+    : [
+        {
+          outlet_id: params.outletId,
+          journal_no: makeRefCode("JV-POS"),
+          entry_date: entryDateWib,
+          description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
+          debit_account: cashAccount,
+          credit_account: "Pendapatan Penjualan",
+          amount: params.orderTotal,
+          source_type: "order_paid",
+          reference_id: params.orderNo,
+          created_by: params.actorUserId,
+        },
+      ];
 
   if (totalOrderCogs > 0) {
     journalRows.push({
@@ -600,6 +617,7 @@ export async function recordOrderRefundInventoryAndAccounting(params: {
   reason: string;
   actorUserId: string;
 }): Promise<void> {
+  if (params.refundAmount <= 0) return;
   const admin = createSupabaseAdminClient();
 
   await admin.from("accounting_journals").insert({
@@ -614,6 +632,166 @@ export async function recordOrderRefundInventoryAndAccounting(params: {
     reference_id: params.orderNo,
     created_by: params.actorUserId,
   });
+}
+
+/**
+ * Mengembalikan stok bahan baku (BOM) dan mencatat jurnal retur saat
+ * kasir/owner membatalkan sebagian item (per item) pada order berstatus PAID/READY/SERVED.
+ */
+export async function recordPartialVoidInventoryAndAccounting(params: {
+  outletId: string;
+  orderId: string;
+  orderNo: string;
+  voidedItems: ReadonlyArray<{
+    productId: string;
+    productName: string;
+    qtyCancelled: number;
+  }>;
+  refundAmount: number;
+  reason: string;
+  actorUserId: string;
+  isEntertain?: boolean;
+}): Promise<void> {
+  const admin = createSupabaseAdminClient();
+  const productIds = [
+    ...new Set(params.voidedItems.map((i) => i.productId).filter(Boolean)),
+  ];
+
+  if (productIds.length > 0) {
+    const { data: recipes } = await admin
+      .from("product_recipes")
+      .select("product_id, ingredient_id, qty_per_portion")
+      .eq("outlet_id", params.outletId)
+      .in("product_id", productIds);
+
+    const typedRecipes = (recipes ?? []) as Array<{
+      product_id: string;
+      ingredient_id: string;
+      qty_per_portion: number;
+    }>;
+    const ingredientIds = [
+      ...new Set(typedRecipes.map((r) => String(r.ingredient_id))),
+    ];
+
+    if (ingredientIds.length > 0) {
+      const { data: ingredients } = await admin
+        .from("ingredients")
+        .select("id, current_stock, unit_cost, storage_stock")
+        .eq("outlet_id", params.outletId)
+        .in("id", ingredientIds)
+        .is("deleted_at", null);
+
+      const ingMap = new Map(
+        (ingredients ?? []).map((ing) => [
+          String(ing.id),
+          {
+            id: String(ing.id),
+            current_stock: Number(ing.current_stock ?? 0),
+            unit_cost: Number(ing.unit_cost ?? 0),
+            storage_stock: ing.storage_stock as IngredientStorageStock | null,
+          },
+        ])
+      );
+
+      const recipesByProduct = new Map<
+        string,
+        Array<{ ingredient_id: string; qty_per_portion: number }>
+      >();
+      for (const r of typedRecipes) {
+        const list = recipesByProduct.get(String(r.product_id)) ?? [];
+        list.push({
+          ingredient_id: String(r.ingredient_id),
+          qty_per_portion: Number(r.qty_per_portion),
+        });
+        recipesByProduct.set(String(r.product_id), list);
+      }
+
+      const dirtyIngredientIds = new Set<string>();
+      const stockMovementRows: Array<Record<string, unknown>> = [];
+
+      for (const item of params.voidedItems) {
+        if (item.qtyCancelled <= 0) continue;
+        const prodRecipes = recipesByProduct.get(item.productId) ?? [];
+        for (const r of prodRecipes) {
+          const ing = ingMap.get(r.ingredient_id);
+          if (!ing) continue;
+
+          const qtyRestored = Number(
+            (Number(r.qty_per_portion) * item.qtyCancelled).toFixed(3)
+          );
+          if (qtyRestored <= 0) continue;
+
+          const stockBefore = Number(ing.current_stock);
+          const stockAfter = Number((stockBefore + qtyRestored).toFixed(3));
+          const unitCost = Number(ing.unit_cost);
+          const lineCost = roundRupiah(qtyRestored * unitCost);
+
+          const currentStorage = ing.storage_stock ?? {
+            gudang: stockBefore,
+            dapur: 0,
+            bar: 0,
+          };
+          ing.current_stock = stockAfter;
+          ing.storage_stock = {
+            ...currentStorage,
+            dapur: Number(((currentStorage.dapur ?? 0) + qtyRestored).toFixed(3)),
+          };
+          dirtyIngredientIds.add(ing.id);
+
+          stockMovementRows.push({
+            outlet_id: params.outletId,
+            ingredient_id: ing.id,
+            movement_type: "refund_restore",
+            qty_delta: qtyRestored,
+            stock_before: stockBefore,
+            stock_after: stockAfter,
+            unit_cost: unitCost,
+            total_cost: lineCost,
+            reference_type: "order",
+            reference_id: params.orderNo,
+            notes: `Retur stok batal per item ${item.qtyCancelled}x ${item.productName} (${params.orderNo})`,
+            created_by: params.actorUserId,
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const tasks: PromiseLike<unknown>[] = Array.from(dirtyIngredientIds).map(
+        (ingId) => {
+          const ing = ingMap.get(ingId)!;
+          return admin
+            .from("ingredients")
+            .update({
+              current_stock: ing.current_stock,
+              storage_stock: ing.storage_stock,
+              updated_at: nowIso,
+            })
+            .eq("id", ingId);
+        }
+      );
+      if (stockMovementRows.length > 0) {
+        tasks.push(admin.from("stock_movements").insert(stockMovementRows));
+      }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+    }
+  }
+
+  if (!params.isEntertain && params.refundAmount > 0) {
+    await admin.from("accounting_journals").insert({
+      outlet_id: params.outletId,
+      journal_no: makeRefCode("JV-RFD"),
+      entry_date: new Date().toISOString().slice(0, 10),
+      description: `Refund Batal Per Item Order #${params.orderNo} — ${params.reason}`,
+      debit_account: "Retur & Refund Penjualan",
+      credit_account: "Kas & Bank",
+      amount: params.refundAmount,
+      source_type: "order_refund",
+      reference_id: params.orderNo,
+      created_by: params.actorUserId,
+    });
+  }
 }
 
 // ============================================================================

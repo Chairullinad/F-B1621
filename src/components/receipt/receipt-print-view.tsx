@@ -1063,17 +1063,33 @@ export function ReceiptPrintView({
                 <span>{formatRupiah(receipt.total)}</span>
               </div>
 
-              <div className="flex justify-between pt-0.5">
-                <span>
-                  Bayar ({receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})
-                </span>
-                <span>{formatRupiah(receipt.amountReceived)}</span>
-              </div>
+              {receipt.isEntertain ? (
+                <div className="mt-1.5 border border-zinc-900 p-1.5 text-center text-[10px]">
+                  <p className="font-bold uppercase">
+                    *** ENTERTAIN (MENU GRATIS) ***
+                  </p>
+                  {receipt.entertainReason && (
+                    <p>Catatan: {receipt.entertainReason}</p>
+                  )}
+                  <p className="mt-0.5 text-[9px]">
+                    Non-Kas (Tidak Ditagih ke Kasir)
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between pt-0.5">
+                    <span>
+                      Bayar ({receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})
+                    </span>
+                    <span>{formatRupiah(receipt.amountReceived)}</span>
+                  </div>
 
-              <div className="flex justify-between font-semibold">
-                <span>Kembali</span>
-                <span>{formatRupiah(receipt.changeAmount)}</span>
-              </div>
+                  <div className="flex justify-between font-semibold">
+                    <span>Kembali</span>
+                    <span>{formatRupiah(receipt.changeAmount)}</span>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Informasi Pembatalan / Refund jika ada */}

@@ -178,7 +178,7 @@ export async function getFinancialReportData(params?: {
 
   let ordersQuery = admin
     .from("orders")
-    .select("id, source, order_type, status, total, cogs_amount, tax_amount")
+    .select("*")
     .in("status", ["paid", "ready", "served"])
     .is("deleted_at", null);
   if (selectedOutletId !== "ALL") {
@@ -274,13 +274,15 @@ export async function getFinancialReportData(params?: {
     total: number;
     cogs_amount: number | null;
     tax_amount: number | null;
+    is_entertain?: boolean;
   }>;
 
-  // Rincian order aktual + baseline jurnal historis
+  // Rincian order aktual + baseline jurnal historis (kecualikan order Entertain non-kas)
   let orderQrTotal = 0;
   let orderDineInManualTotal = 0;
   let orderTakeawayTotal = 0;
   for (const o of paidOrders) {
+    if (Boolean(o.is_entertain)) continue;
     const t = Number(o.total ?? 0);
     if (o.source === "customer_qr") {
       orderQrTotal += t;

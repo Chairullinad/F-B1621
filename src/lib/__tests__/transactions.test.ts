@@ -72,6 +72,8 @@ describe("src/lib/transactions.ts", () => {
       totalOrdersCount: 5,
       paidOrdersCount: 4,
       cancelledOrdersCount: 1,
+      entertainOrdersCount: 0,
+      entertainTotal: 0,
       grossSales: 493000,
       totalDiscount: 15000,
       totalRefund: 50000,
@@ -91,6 +93,8 @@ describe("src/lib/transactions.ts", () => {
       totalOrdersCount: 3,
       paidOrdersCount: 3,
       cancelledOrdersCount: 1,
+      entertainOrdersCount: 0,
+      entertainTotal: 0,
       grossSales: 403000,
       totalDiscount: 10000,
       totalRefund: 50000,
@@ -98,6 +102,43 @@ describe("src/lib/transactions.ts", () => {
       cashGrossSales: 283000,
       qrisGrossSales: 120000,
     });
+  });
+
+  it("memisahkan order Entertain (Non-Kas) dan menghitung refund per item tanpa double deduction", () => {
+    const summary = summarizeTransactionsSummary(
+      [
+        {
+          id: "ent-1",
+          status: "paid",
+          total: 85000,
+          discount: 0,
+          cashierId: "kasir-1",
+          paymentMethod: null,
+          paidAt: "2026-12-04T02:00:00.000Z",
+          isEntertain: true,
+          refund: null,
+        },
+        {
+          id: "partial-void-1",
+          status: "paid",
+          total: 75000, // awal 100rb, 1 item 25rb dibatalkan
+          discount: 0,
+          cashierId: "kasir-1",
+          paymentMethod: "cash",
+          paidAt: "2026-12-04T03:00:00.000Z",
+          isEntertain: false,
+          refund: { amount: 25000 },
+        },
+      ],
+      "Hari Ini"
+    );
+
+    assert.equal(summary.entertainOrdersCount, 1);
+    assert.equal(summary.entertainTotal, 85000);
+    assert.equal(summary.paidOrdersCount, 1);
+    assert.equal(summary.grossSales, 100000);
+    assert.equal(summary.totalRefund, 25000);
+    assert.equal(summary.netSales, 75000);
   });
 
   it("menyaring catatan pembatalan/void sesuai pelaku atau pemroses pembayaran order", () => {

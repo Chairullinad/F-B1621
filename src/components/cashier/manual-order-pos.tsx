@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Gift,
   Maximize2,
   Package,
   PlusCircle,
@@ -96,6 +97,8 @@ export function ManualOrderPos({
   const [discountReason, setDiscountReason] = useState<string>("");
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [isEntertainMode, setIsEntertainMode] = useState<boolean>(false);
+  const [entertainReason, setEntertainReason] = useState<string>("");
   const [cashReceivedInput, setCashReceivedInput] = useState<string>("");
   const [showQrisModal, setShowQrisModal] = useState<boolean>(false);
 
@@ -359,6 +362,8 @@ export function ManualOrderPos({
     setDiscountType("none");
     setDiscountValueInput("");
     setDiscountReason("");
+    setIsEntertainMode(false);
+    setEntertainReason("");
     setCashReceivedInput("");
     setMobileSheetSnap("collapsed");
     setIdempotencyKey(
@@ -396,6 +401,18 @@ export function ManualOrderPos({
     const cleanCustomerName = validateCustomerNameOrNotify();
     if (!cleanCustomerName) return;
 
+    if (isEntertainMode && entertainReason.trim().length < 3) {
+      const msg =
+        "Alasan / penerima Entertain wajib diisi (minimal 3 karakter).";
+      setErrorMsg(msg);
+      setPaymentResultModal({
+        status: "error",
+        title: "Alasan Entertain Wajib Diisi",
+        message: msg,
+      });
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMsg(null);
     try {
@@ -410,9 +427,14 @@ export function ManualOrderPos({
         discountValue: rawDiscountVal,
         discountReason,
         paymentMethod,
-        amountReceived:
-          paymentMethod === "qris" ? totalsPreview.total : parsedCashReceived,
+        amountReceived: isEntertainMode
+          ? 0
+          : paymentMethod === "qris"
+            ? totalsPreview.total
+            : parsedCashReceived,
         idempotencyKey,
+        isEntertain: isEntertainMode,
+        entertainReason: isEntertainMode ? entertainReason.trim() : "",
       });
 
       if (!res.ok) {
@@ -1193,30 +1215,73 @@ export function ManualOrderPos({
                 </div>
               </div>
 
-              {/* Metode Pembayaran */}
+              {/* Metode Pembayaran / Entertain */}
               <div className="space-y-3 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
-                <div className="flex gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <Button
                     type="button"
-                    className="min-h-[44px] flex-1"
-                    variant={paymentMethod === "cash" ? "default" : "outline"}
-                    onClick={() => setPaymentMethod("cash")}
+                    className="min-h-[44px]"
+                    variant={!isEntertainMode && paymentMethod === "cash" ? "default" : "outline"}
+                    onClick={() => {
+                      setIsEntertainMode(false);
+                      setPaymentMethod("cash");
+                    }}
                   >
                     <Banknote className="mr-1.5 h-4 w-4" />
                     Tunai
                   </Button>
                   <Button
                     type="button"
-                    className="min-h-[44px] flex-1"
-                    variant={paymentMethod === "qris" ? "default" : "outline"}
-                    onClick={() => setPaymentMethod("qris")}
+                    className="min-h-[44px]"
+                    variant={!isEntertainMode && paymentMethod === "qris" ? "default" : "outline"}
+                    onClick={() => {
+                      setIsEntertainMode(false);
+                      setPaymentMethod("qris");
+                    }}
                   >
                     <QrCode className="mr-1.5 h-4 w-4" />
-                    QRIS Manual
+                    QRIS
+                  </Button>
+                  <Button
+                    type="button"
+                    className={`min-h-[44px] ${
+                      isEntertainMode
+                        ? "bg-purple-700 text-white hover:bg-purple-800"
+                        : "border-purple-300 text-purple-800 hover:bg-purple-50 dark:border-purple-700 dark:text-purple-300 dark:hover:bg-purple-950/50"
+                    }`}
+                    variant={isEntertainMode ? "default" : "outline"}
+                    onClick={() => setIsEntertainMode(true)}
+                  >
+                    <Gift className="mr-1.5 h-4 w-4" />
+                    Entertain
                   </Button>
                 </div>
 
-                {paymentMethod === "cash" && (
+                {isEntertainMode && (
+                  <div className="space-y-2.5 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 p-3 text-xs">
+                    <p className="font-bold text-purple-950 dark:text-purple-200">
+                      Mode Entertain (Menu Gratis / Komplimen)
+                    </p>
+                    <p className="text-[11px] text-purple-900/90 dark:text-purple-300">
+                      Nominal bill tetap tercatat ({formatRupiah(totalsPreview.total)}), stok bahan baku (BOM) tetap terpotong, dan order langsung masuk Dapur tanpa menambah kas laci atau QRIS.
+                    </p>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-purple-950 dark:text-purple-200">
+                        Alasan / Penerima Entertain (Wajib)
+                      </label>
+                      <Input
+                        type="text"
+                        placeholder="Cth: Tamu Owner, Komplimen Influencer, Tester QC..."
+                        value={entertainReason}
+                        maxLength={240}
+                        onChange={(e) => setEntertainReason(e.target.value)}
+                        className="min-h-11 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {!isEntertainMode && paymentMethod === "cash" && (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap gap-1.5">
                       <Button
@@ -1275,7 +1340,7 @@ export function ManualOrderPos({
                   </div>
                 )}
 
-                {paymentMethod === "qris" && (
+                {!isEntertainMode && paymentMethod === "qris" && (
                   <div className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3 text-center">
                     <div className="space-y-0.5">
                       <p className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-slate-100">
@@ -1324,7 +1389,23 @@ export function ManualOrderPos({
               </div>
 
               <div className="space-y-2.5">
-                {paymentMethod === "qris" ? (
+                {isEntertainMode ? (
+                  <Button
+                    type="button"
+                    disabled={
+                      isSubmitting ||
+                      cart.length === 0 ||
+                      entertainReason.trim().length < 3
+                    }
+                    onClick={handleSubmitOrder}
+                    className="min-h-12 w-full bg-purple-700 text-base font-bold text-white hover:bg-purple-800"
+                  >
+                    <Gift className="mr-2 h-5 w-5" />
+                    {isSubmitting
+                      ? "Memproses Entertain..."
+                      : `Catat Entertain & Kirim ke Dapur (Nilai ${formatRupiah(totalsPreview.total)})`}
+                  </Button>
+                ) : paymentMethod === "qris" ? (
                   <>
                     <Button
                       type="button"

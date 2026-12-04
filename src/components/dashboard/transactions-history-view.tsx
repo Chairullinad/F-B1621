@@ -425,6 +425,12 @@ export function TransactionsHistoryView({
             {summary.paidOrdersCount} transaksi dibayar (Tunai:{" "}
             {formatRupiah(summary.cashGrossSales)} • QRIS:{" "}
             {formatRupiah(summary.qrisGrossSales)})
+            {summary.entertainOrdersCount > 0 && (
+              <div className="mt-1 font-semibold text-purple-700 dark:text-purple-300">
+                Entertain: {summary.entertainOrdersCount} order (
+                {formatRupiah(summary.entertainTotal)} — Non-Kas)
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -619,9 +625,16 @@ export function TransactionsHistoryView({
                               </div>
                             </td>
                             <td className="px-4 py-3">
-                              <Badge variant={STATUS_VARIANTS[tx.status]}>
-                                {STATUS_LABELS[tx.status]}
-                              </Badge>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge variant={STATUS_VARIANTS[tx.status]}>
+                                  {STATUS_LABELS[tx.status]}
+                                </Badge>
+                                {tx.isEntertain && (
+                                  <Badge className="bg-purple-700 text-white hover:bg-purple-700">
+                                    ENTERTAIN
+                                  </Badge>
+                                )}
+                              </div>
                               {tx.refund && (
                                 <div className="mt-1 text-[11px] font-bold text-red-600">
                                   Refund: {formatRupiah(tx.refund.amount)}
@@ -632,12 +645,18 @@ export function TransactionsHistoryView({
                               <div className="font-extrabold text-zinc-900 dark:text-slate-100">
                                 {formatRupiah(tx.total)}
                               </div>
-                              {tx.paymentMethod && (
-                                <div className="text-xs uppercase text-zinc-500 dark:text-slate-400">
-                                  {tx.paymentMethod === "qris"
-                                    ? "QRIS"
-                                    : "Tunai"}
+                              {tx.isEntertain ? (
+                                <div className="text-xs font-semibold text-purple-700 dark:text-purple-300">
+                                  Entertain (Non-Kas)
                                 </div>
+                              ) : (
+                                tx.paymentMethod && (
+                                  <div className="text-xs uppercase text-zinc-500 dark:text-slate-400">
+                                    {tx.paymentMethod === "qris"
+                                      ? "QRIS"
+                                      : "Tunai"}
+                                  </div>
+                                )
                               )}
                             </td>
                           </tr>
@@ -740,6 +759,19 @@ export function TransactionsHistoryView({
                     <span>{formatRupiah(selectedTx.total)}</span>
                   </div>
                 </div>
+
+                {selectedTx.isEntertain && (
+                  <div className="rounded-xl border border-purple-300 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 p-3 text-xs text-purple-950 dark:text-purple-200">
+                    <p className="font-bold">
+                      Order Entertain (Menu Gratis — Non-Kas):{" "}
+                      {formatRupiah(selectedTx.total)}
+                    </p>
+                    <p className="mt-0.5">
+                      Catatan: &ldquo;{selectedTx.entertainReason || "-"}&rdquo;
+                      • Tidak dihitung ke omset kas/QRIS
+                    </p>
+                  </div>
+                )}
 
                 {selectedTx.refund && (
                   <div className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-950 dark:text-red-200">

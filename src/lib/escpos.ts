@@ -318,16 +318,27 @@ export function buildOrderReceiptTextLines(
     lines.push(
       ...formatEscPosColumns("TOTAL", formatRupiah(receipt.total), width)
     );
-    lines.push(
-      ...formatEscPosColumns(
-        `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
-        formatRupiah(receipt.amountReceived),
-        width
-      )
-    );
-    lines.push(
-      ...formatEscPosColumns("Kembali", formatRupiah(receipt.changeAmount), width)
-    );
+    if (receipt.isEntertain) {
+      lines.push(formatDivider("-", width));
+      lines.push(...centerText("*** ENTERTAIN (MENU GRATIS) ***", width));
+      if (receipt.entertainReason) {
+        lines.push(
+          ...wrapEscPosText(`Catatan: ${receipt.entertainReason}`, width)
+        );
+      }
+      lines.push(...centerText("Non-Kas (Tidak Ditagih ke Kasir)", width));
+    } else {
+      lines.push(
+        ...formatEscPosColumns(
+          `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
+          formatRupiah(receipt.amountReceived),
+          width
+        )
+      );
+      lines.push(
+        ...formatEscPosColumns("Kembali", formatRupiah(receipt.changeAmount), width)
+      );
+    }
 
     if (receipt.refund) {
       lines.push(formatDivider("-", width));

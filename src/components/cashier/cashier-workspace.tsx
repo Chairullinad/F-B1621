@@ -16,6 +16,7 @@ import {
   CalendarRange,
   CheckCircle2,
   Eye,
+  Gift,
   Loader2,
   Maximize2,
   PlusCircle,
@@ -70,10 +71,12 @@ import type { OrderStatus, RefundReasonCategory } from "@/lib/types/database";
 import {
   applyOrderDiscountAction,
   cancelOrderWithRefundAction,
+  markOrderAsEntertainAction,
   processOrderPaymentAction,
   rebillOrderAction,
   revisePendingOrderItemsAction,
   syncCashierWorkspaceAction,
+  voidPaidOrderItemsAction,
   type CashierOrderCardView,
   type CashierWorkspaceData,
 } from "@/server/cashier";
@@ -349,11 +352,14 @@ export function CashierWorkspace({
 
   // Mode panel aksi di kanan
   const [actionMode, setActionMode] = useState<
-    "payment" | "revision" | "rebill" | "discount" | "cancel"
+    "payment" | "revision" | "rebill" | "discount" | "entertain" | "cancel"
   >("payment");
 
   // State pembayaran tunai
   const [cashReceivedInput, setCashReceivedInput] = useState<string>("");
+
+  // State Entertain (Menu Gratis)
+  const [entertainReason, setEntertainReason] = useState<string>("");
 
   // State revisi item & Rebilling (Menu Habis)
   const [draftItems, setDraftItems] = useState<DraftRevisionItem[]>([]);
@@ -374,7 +380,9 @@ export function CashierWorkspace({
   const [discountValueInput, setDiscountValueInput] = useState<string>("");
   const [discountReason, setDiscountReason] = useState<string>("");
 
-  // State pembatalan & refund
+  // State pembatalan & refund (penuh maupun per item)
+  const [cancelScope, setCancelScope] = useState<"full" | "partial">("full");
+  const [voidItemQtys, setVoidItemQtys] = useState<Record<string, number>>({});
   const [cancelCategory, setCancelCategory] =
     useState<RefundReasonCategory>("outlet_fault");
   const [cancelReason, setCancelReason] = useState<string>("");
@@ -598,6 +606,9 @@ export function CashierWorkspace({
     setDiscountType(order.discount > 0 ? "amount" : "amount");
     setDiscountValueInput(order.discount > 0 ? String(order.discount) : "");
     setDiscountReason(order.discountReason ?? "");
+    setEntertainReason("");
+    setCancelScope("full");
+    setVoidItemQtys({});
     setCancelCategory("outlet_fault");
     setCancelReason("");
   }, []);
@@ -1218,24 +1229,74 @@ export function CashierWorkspace({
     }
   }
 
+  async function handleMarkEntertain() {
+    if (!selectedOrder) return;
+    acknowledgeIncomingOrder(selectedOrder.id);
+    setIsSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await markOrderAsEntertainAction({
+        orderId: selectedOrder.id,
+        expectedVersion: selectedOrder.version,
+        reason: entertainReason,
+      });
+      setFeedback({
+        type: res.ok ? "success" : "error",
+        text: res.message,
+        paidOrderId: res.orderId,
+      });
+      if (res.ok) {
+        setActionMode("payment");
+        setEntertainReason("");
+        router.refresh();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   async function handleCancelOrder() {
     if (!selectedOrder) return;
     setIsSubmitting(true);
     setFeedback(null);
     try {
-      const res = await cancelOrderWithRefundAction({
-        orderId: selectedOrder.id,
-        expectedVersion: selectedOrder.version,
-        reasonCategory: cancelCategory,
-        reason: cancelReason,
-        outOfStockProductIds,
-      });
+      const isPaidLike =
+        selectedOrder.status === "paid" ||
+        selectedOrder.status === "ready" ||
+        selectedOrder.status === "served";
+
+      const itemsToVoid = selectedOrder.items
+        .map((item) => ({
+          orderItemId: item.id,
+          cancelQty: Math.min(item.qty, Math.max(0, voidItemQtys[item.id] ?? 0)),
+        }))
+        .filter((entry) => entry.cancelQty > 0);
+
+      const res =
+        isPaidLike && cancelScope === "partial"
+          ? await voidPaidOrderItemsAction({
+              orderId: selectedOrder.id,
+              expectedVersion: selectedOrder.version,
+              reasonCategory: cancelCategory,
+              reason: cancelReason,
+              itemsToVoid,
+              outOfStockProductIds,
+            })
+          : await cancelOrderWithRefundAction({
+              orderId: selectedOrder.id,
+              expectedVersion: selectedOrder.version,
+              reasonCategory: cancelCategory,
+              reason: cancelReason,
+              outOfStockProductIds,
+            });
       setFeedback({
         type: res.ok ? "success" : "error",
         text: res.message,
       });
       if (res.ok) {
         setActionMode("payment");
+        setVoidItemQtys({});
+        setCancelScope("full");
         router.refresh();
       }
     } finally {
@@ -1683,6 +1744,11 @@ export function CashierWorkspace({
                             OPEN BILL
                           </Badge>
                         )}
+                        {ord.isEntertain && (
+                          <Badge className="bg-purple-700 text-white hover:bg-purple-700">
+                            ENTERTAIN
+                          </Badge>
+                        )}
                         <Badge variant="outline" className="font-mono">
                           #{ord.orderNo}
                         </Badge>
@@ -1713,15 +1779,17 @@ export function CashierWorkspace({
                         {formatRupiah(ord.total)}
                       </p>
                       <span className="text-xs font-medium text-zinc-600 dark:text-slate-400">
-                        {ord.status === "pending"
-                          ? isOpenBill
-                            ? "Bayar Nanti (Open Bill)"
-                            : ord.paymentChoice === "qris"
-                              ? "Metode: QRIS Meja"
-                              : "Metode: Tunai"
-                          : ord.payment?.method === "qris"
-                            ? "Dibayar: QRIS"
-                            : "Dibayar: Tunai"}
+                        {ord.isEntertain
+                          ? "Entertain (Non-Kas)"
+                          : ord.status === "pending"
+                            ? isOpenBill
+                              ? "Bayar Nanti (Open Bill)"
+                              : ord.paymentChoice === "qris"
+                                ? "Metode: QRIS Meja"
+                                : "Metode: Tunai"
+                            : ord.payment?.method === "qris"
+                              ? "Dibayar: QRIS"
+                              : "Dibayar: Tunai"}
                       </span>
                     </div>
                   </div>
@@ -1800,6 +1868,11 @@ export function CashierWorkspace({
                         {selectedOrder.isOpenBill && (
                           <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
                             OPEN BILL
+                          </Badge>
+                        )}
+                        {selectedOrder.isEntertain && (
+                          <Badge className="bg-purple-700 text-white hover:bg-purple-700">
+                            ENTERTAIN
                           </Badge>
                         )}
                         <Badge variant={STATUS_VARIANTS[selectedOrder.status]}>
@@ -1897,6 +1970,22 @@ export function CashierWorkspace({
                         >
                           Diskon
                         </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            actionMode === "entertain" ? "default" : "outline"
+                          }
+                          onClick={() => setActionMode("entertain")}
+                          className={
+                            actionMode === "entertain"
+                              ? "bg-purple-700 text-white hover:bg-purple-800"
+                              : "border-purple-300 text-purple-800 hover:bg-purple-50 dark:border-purple-700 dark:text-purple-300 dark:hover:bg-purple-950/50"
+                          }
+                        >
+                          <Gift className="mr-1.5 h-3.5 w-3.5" />
+                          Entertain
+                        </Button>
                       </>
                     )}
 
@@ -1944,9 +2033,15 @@ export function CashierWorkspace({
                               ? "destructive"
                               : "outline"
                           }
-                          onClick={() => setActionMode("cancel")}
+                          onClick={() => {
+                            setCancelScope("full");
+                            setVoidItemQtys({});
+                            setActionMode("cancel");
+                          }}
                         >
-                          Batalkan / Refund
+                          {selectedOrder.status === "pending"
+                            ? "Batalkan Order"
+                            : "Batalkan / Void Item"}
                         </Button>
                       )}
 
@@ -2784,21 +2879,212 @@ export function CashierWorkspace({
                     </div>
                   )}
 
-                {/* PANEL 4: PEMBATALAN ORDER & REFUND */}
-                {actionMode === "cancel" && (
+                {/* PANEL 3B: TANDAI SEBAGAI ENTERTAIN (MENU GRATIS) */}
+                {selectedOrder.status === "pending" &&
+                  actionMode === "entertain" && (
+                    <div className="space-y-4 rounded-xl border-2 border-purple-300 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 p-4">
+                      <div>
+                        <h4 className="flex items-center gap-1.5 text-sm font-bold text-purple-950 dark:text-purple-200">
+                          <Gift className="h-4 w-4 text-purple-700 dark:text-purple-300" />
+                          Tandai Order sebagai Entertain (Menu Gratis)
+                        </h4>
+                        <p className="mt-0.5 text-xs text-purple-900 dark:text-purple-300">
+                          Nominal tagihan tetap tercatat (
+                          <strong>{formatRupiah(selectedOrder.total)}</strong>),
+                          stok bahan baku (BOM) tetap terpotong dan masuk ke
+                          Layar Dapur, namun tidak dihitung sebagai uang tunai
+                          laci atau QRIS.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-purple-950 dark:text-purple-200">
+                          Alasan / Penerima Entertain (Wajib, min. 3 karakter)
+                        </label>
+                        <Input
+                          type="text"
+                          placeholder="Cth: Tamu Owner, Komplimen Influencer, Tester QC..."
+                          value={entertainReason}
+                          maxLength={240}
+                          onChange={(e) => setEntertainReason(e.target.value)}
+                          className="min-h-11 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setActionMode("payment")}
+                          className="min-h-11"
+                        >
+                          Kembali
+                        </Button>
+                        <Button
+                          type="button"
+                          disabled={
+                            isSubmitting || entertainReason.trim().length < 3
+                          }
+                          onClick={handleMarkEntertain}
+                          className="min-h-11 bg-purple-700 font-bold text-white hover:bg-purple-800"
+                        >
+                          <Gift className="mr-1.5 h-4 w-4" />
+                          Konfirmasi Entertain
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                {/* PANEL 4: PEMBATALAN ORDER & VOID PER ITEM */}
+                {actionMode === "cancel" && (() => {
+                  const isPaidLikeOrder =
+                    selectedOrder.status === "paid" ||
+                    selectedOrder.status === "ready" ||
+                    selectedOrder.status === "served";
+                  const selectedVoidQtyTotal = selectedOrder.items.reduce(
+                    (sum, it) =>
+                      sum + Math.min(it.qty, Math.max(0, voidItemQtys[it.id] ?? 0)),
+                    0
+                  );
+                  const totalOrderItemQty = selectedOrder.items.reduce(
+                    (sum, it) => sum + it.qty,
+                    0
+                  );
+                  const isVoidingAllItems =
+                    selectedVoidQtyTotal > 0 &&
+                    selectedVoidQtyTotal >= totalOrderItemQty;
+                  const estimatedPartialRefund = selectedOrder.items.reduce(
+                    (sum, it) => {
+                      const q = Math.min(
+                        it.qty,
+                        Math.max(0, voidItemQtys[it.id] ?? 0)
+                      );
+                      return sum + it.unitPrice * q;
+                    },
+                    0
+                  );
+
+                  return (
                   <div className="space-y-4 rounded-xl border-2 border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/30 p-4">
                     <div>
                       <h4 className="text-sm font-bold text-red-950 dark:text-red-200">
-                        Pembatalan Order &amp; Pencatatan Refund
+                        {isPaidLikeOrder
+                          ? "Pembatalan Order / Batal Menu Per Item"
+                          : "Pembatalan Order (Belum Dibayar)"}
                       </h4>
                       <p className="mt-0.5 text-xs text-red-800 dark:text-red-300">
                         {selectedOrder.status === "pending"
                           ? "Order masih PENDING (belum dibayar). Pembatalan akan menghentikan pesanan tanpa catatan refund uang."
                           : selectedOrder.status === "served"
-                            ? "PERHATIAN: Order berstatus SERVED (sudah disajikan). Sesuai aturan bisnis, hanya OWNER yang dapat membatalkan order ini, dan hanya untuk Kesalahan Outlet."
-                            : `Order sudah dibayar (${formatRupiah(selectedOrder.total)}). Pembatalan akan otomatis membuat catatan Refund Tunai.`}
+                            ? "PERHATIAN: Order berstatus SERVED (sudah disajikan). Hanya OWNER yang dapat membatalkan order atau itemnya, dan hanya untuk Kesalahan Outlet."
+                            : selectedOrder.isEntertain
+                              ? `Order ini adalah ENTERTAIN (${formatRupiah(selectedOrder.total)}). Pembatalan akan mengembalikan stok bahan baku tanpa refund uang tunai.`
+                              : `Order sudah dibayar (${formatRupiah(selectedOrder.total)}). Pilih batalkan semua atau pilih item tertentu untuk refund sebagian & pengembalian stok.`}
                       </p>
                     </div>
+
+                    {isPaidLikeOrder && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCancelScope("full")}
+                          className={`min-h-11 rounded-lg border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                            cancelScope === "full"
+                              ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/70 dark:text-red-100"
+                              : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200"
+                          }`}
+                        >
+                          Batalkan Semua Order
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCancelScope("partial")}
+                          className={`min-h-11 rounded-lg border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                            cancelScope === "partial"
+                              ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/70 dark:text-red-100"
+                              : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200"
+                          }`}
+                        >
+                          Batalkan Menu Per Item
+                        </button>
+                      </div>
+                    )}
+
+                    {isPaidLikeOrder && cancelScope === "partial" && (
+                      <div className="space-y-2 rounded-xl border border-red-200 dark:border-red-800 bg-white dark:bg-slate-900 p-3">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
+                          <span>Pilih Qty Item yang Dibatalkan:</span>
+                          <span className="text-red-700 dark:text-red-400 tabular-nums">
+                            Estimasi Void: {formatRupiah(estimatedPartialRefund)}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {selectedOrder.items.map((it) => {
+                            const cancelQty = Math.min(
+                              it.qty,
+                              Math.max(0, voidItemQtys[it.id] ?? 0)
+                            );
+                            return (
+                              <div
+                                key={it.id}
+                                className="flex items-center justify-between gap-2 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                                    {it.productName}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    Dipesan: {it.qty}x @{" "}
+                                    {formatRupiah(it.unitPrice)}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={cancelQty <= 0}
+                                    onClick={() =>
+                                      setVoidItemQtys((prev) => ({
+                                        ...prev,
+                                        [it.id]: Math.max(0, cancelQty - 1),
+                                      }))
+                                    }
+                                    className="h-9 w-9 p-0"
+                                  >
+                                    -
+                                  </Button>
+                                  <span className="w-8 text-center text-xs font-extrabold tabular-nums text-red-700 dark:text-red-300">
+                                    {cancelQty}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={cancelQty >= it.qty}
+                                    onClick={() =>
+                                      setVoidItemQtys((prev) => ({
+                                        ...prev,
+                                        [it.id]: Math.min(it.qty, cancelQty + 1),
+                                      }))
+                                    }
+                                    className="h-9 w-9 p-0"
+                                  >
+                                    +
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {isVoidingAllItems && (
+                          <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                            Semua item dipilih — sistem otomatis membatalkan
+                            seluruh order.
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     <div>
                       <label className="mb-1.5 block text-xs font-semibold text-zinc-800 dark:text-slate-200">
@@ -2839,6 +3125,7 @@ export function CashierWorkspace({
                         placeholder="Jelaskan alasan pembatalan secara spesifik..."
                         value={cancelReason}
                         onChange={(e) => setCancelReason(e.target.value)}
+                        className="min-h-11 bg-white dark:bg-slate-900"
                       />
                     </div>
 
@@ -2847,6 +3134,7 @@ export function CashierWorkspace({
                         type="button"
                         variant="outline"
                         onClick={() => setActionMode("payment")}
+                        className="min-h-11"
                       >
                         Kembali
                       </Button>
@@ -2854,15 +3142,39 @@ export function CashierWorkspace({
                         type="button"
                         variant="destructive"
                         disabled={
-                          isSubmitting || cancelReason.trim().length < 3
+                          isSubmitting ||
+                          cancelReason.trim().length < 3 ||
+                          (isPaidLikeOrder &&
+                            cancelScope === "partial" &&
+                            selectedVoidQtyTotal === 0)
                         }
                         onClick={handleCancelOrder}
+                        className="min-h-11"
                       >
                         {selectedOrder.status === "pending"
                           ? "Konfirmasi Batalkan Order"
-                          : `Batalkan & Catat Refund ${formatRupiah(selectedOrder.total)}`}
+                          : isPaidLikeOrder && cancelScope === "partial"
+                            ? `Batalkan ${selectedVoidQtyTotal} Item Terpilih`
+                            : selectedOrder.isEntertain
+                              ? "Batalkan Order Entertain"
+                              : `Batalkan & Catat Refund ${formatRupiah(selectedOrder.total)}`}
                       </Button>
                     </div>
+                  </div>
+                  );
+                })()}
+
+                {/* RINGKASAN ENTERTAIN / PEMBAYARAN & REFUND */}
+                {selectedOrder.isEntertain && (
+                  <div className="rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/30 p-3.5 text-xs text-purple-950 dark:text-purple-200">
+                    <p className="font-bold">
+                      Order Entertain (Menu Gratis — Non-Kas)
+                    </p>
+                    <p className="mt-1">
+                      Alasan / Penerima:{" "}
+                      <strong>{selectedOrder.entertainReason || "-"}</strong> •
+                      Nilai Menu: {formatRupiah(selectedOrder.total)}
+                    </p>
                   </div>
                 )}
 

@@ -93,6 +93,8 @@ const createManualOrderSchema = baseManualOrderSchema.extend({
     .number()
     .int("Nominal uang diterima harus bilangan bulat Rupiah.")
     .min(0),
+  isEntertain: z.boolean().optional().default(false),
+  entertainReason: z.string().trim().max(240).optional().default(""),
 });
 
 const createOpenBillSchema = baseManualOrderSchema;
@@ -159,6 +161,8 @@ export interface TransactionRowView {
   orderType: OrderType;
   tableName: string;
   status: OrderStatus;
+  isEntertain: boolean;
+  entertainReason: string | null;
   version: number;
   subtotal: number;
   discount: number;
@@ -742,6 +746,8 @@ export async function createManualCashierOrderAction(rawInput: {
   paymentMethod: PaymentMethod;
   amountReceived: number;
   idempotencyKey: string;
+  isEntertain?: boolean;
+  entertainReason?: string;
 }): Promise<
   ActionResult & { orderId?: string; orderNo?: string; changeAmount?: number }
 > {
@@ -765,7 +771,18 @@ export async function createManualCashierOrderAction(rawInput: {
     paymentMethod,
     amountReceived,
     idempotencyKey,
+    isEntertain,
+    entertainReason,
   } = parsed.data;
+
+  const entertainReasonClean = entertainReason.trim();
+  if (isEntertain && entertainReasonClean.length < 3) {
+    return {
+      ok: false,
+      message:
+        "Alasan / penerima Entertain wajib diisi (minimal 3 karakter).",
+    };
+  }
 
   const staff = await requireStaffRole(["owner", "cashier"], "order_manual");
   const hdrs = await headers();
@@ -819,19 +836,24 @@ export async function createManualCashierOrderAction(rawInput: {
   }
 
   const { totals } = draftRes.draft;
-  const effectiveReceived =
-    paymentMethod === "qris" ? totals.total : amountReceived;
+  const effectiveReceived = isEntertain
+    ? 0
+    : paymentMethod === "qris"
+      ? totals.total
+      : amountReceived;
   let changeAmount = 0;
-  try {
-    changeAmount = calculateCashChange(totals.total, effectiveReceived);
-  } catch (err) {
-    return {
-      ok: false,
-      message:
-        err instanceof Error
-          ? err.message
-          : "Nominal uang diterima kurang dari total tagihan.",
-    };
+  if (!isEntertain) {
+    try {
+      changeAmount = calculateCashChange(totals.total, effectiveReceived);
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Nominal uang diterima kurang dari total tagihan.",
+      };
+    }
   }
 
   // 3. Buat order & simpan items
@@ -852,71 +874,113 @@ export async function createManualCashierOrderAction(rawInput: {
 
   const { orderId, orderNo } = createdRes;
 
-  // 4. Ubah status menjadi PAID dan catat pembayaran sah
+  // 4. Ubah status menjadi PAID; catat Entertain (tanpa cash/QRIS) atau catat pembayaran sah
   const paidAtIso = new Date().toISOString();
+  const paidUpdatePayload: Record<string, unknown> = {
+    status: "paid",
+    paid_at: paidAtIso,
+    paid_by: staff.userId,
+  };
+  if (isEntertain) {
+    paidUpdatePayload.is_entertain = true;
+    paidUpdatePayload.entertain_reason = entertainReasonClean;
+    paidUpdatePayload.entertain_by = staff.userId;
+    paidUpdatePayload.entertain_at = paidAtIso;
+  }
+
   const { error: paidErr } = await admin
     .from("orders")
-    .update({
-      status: "paid",
-      paid_at: paidAtIso,
-      paid_by: staff.userId,
-    })
+    .update(paidUpdatePayload)
     .eq("id", orderId)
     .eq("status", "pending");
 
   if (paidErr) {
+    const lower = paidErr.message.toLowerCase();
+    if (lower.includes("is_entertain") || lower.includes("entertain_reason")) {
+      return {
+        ok: false,
+        message:
+          "Kolom Entertain belum tersedia di database. Jalankan migrasi 20261204000021_entertain_and_ice_hot_addons.sql di Supabase terlebih dahulu.",
+      };
+    }
     return {
       ok: false,
       message: `Gagal mengonfirmasi status pembayaran order manual: ${paidErr.message}`,
     };
   }
 
-  const { error: payInsErr } = await admin.from("payments").insert({
-    order_id: orderId,
-    method: paymentMethod,
-    amount_received: effectiveReceived,
-    change_amount: changeAmount,
-    created_by: staff.userId,
-  });
-
-  if (payInsErr) {
-    if (paymentMethod === "qris" && payInsErr.message.includes("payment_method")) {
-      await admin.from("payments").insert({
-        order_id: orderId,
-        method: "cash",
-        amount_received: effectiveReceived,
-        change_amount: changeAmount,
-        created_by: staff.userId,
-      });
-    } else {
-      return {
-        ok: false,
-        message: `Gagal mencatat pembayaran: ${payInsErr.message}`,
-      };
-    }
-  }
-
-  if (paymentMethod === "qris") {
+  if (isEntertain) {
     await admin.from("audit_logs").insert({
       outlet_id: staff.outletId,
       user_id: staff.userId,
       role: staff.role,
       device,
       ip,
-      action: "payment.qris_verified",
+      action: "order.marked_entertain",
       entity: "orders",
       entity_id: orderId,
-      before: { status: "pending" },
+      before: { status: "pending", is_entertain: false },
       after: {
         status: "paid",
-        payment_method: "qris",
-        amount_received: effectiveReceived,
-        verified_by: staff.fullName,
+        is_entertain: true,
+        entertain_reason: entertainReasonClean,
+        bill_total: totals.total,
       },
-      reason: `Order manual kasir #${orderNo} (a.n. ${customerName}) dibayar via QRIS (${formatRupiah(totals.total)})`,
+      reason: `Order manual Entertain #${orderNo} (a.n. ${customerName}): ${entertainReasonClean}`,
       prev_hash: "",
       hash: "",
     });
+  } else {
+    const { error: payInsErr } = await admin.from("payments").insert({
+      order_id: orderId,
+      method: paymentMethod,
+      amount_received: effectiveReceived,
+      change_amount: changeAmount,
+      created_by: staff.userId,
+    });
+
+    if (payInsErr) {
+      if (
+        paymentMethod === "qris" &&
+        payInsErr.message.includes("payment_method")
+      ) {
+        await admin.from("payments").insert({
+          order_id: orderId,
+          method: "cash",
+          amount_received: effectiveReceived,
+          change_amount: changeAmount,
+          created_by: staff.userId,
+        });
+      } else {
+        return {
+          ok: false,
+          message: `Gagal mencatat pembayaran: ${payInsErr.message}`,
+        };
+      }
+    }
+
+    if (paymentMethod === "qris") {
+      await admin.from("audit_logs").insert({
+        outlet_id: staff.outletId,
+        user_id: staff.userId,
+        role: staff.role,
+        device,
+        ip,
+        action: "payment.qris_verified",
+        entity: "orders",
+        entity_id: orderId,
+        before: { status: "pending" },
+        after: {
+          status: "paid",
+          payment_method: "qris",
+          amount_received: effectiveReceived,
+          verified_by: staff.fullName,
+        },
+        reason: `Order manual kasir #${orderNo} (a.n. ${customerName}) dibayar via QRIS (${formatRupiah(totals.total)})`,
+        prev_hash: "",
+        hash: "",
+      });
+    }
   }
 
   try {
@@ -927,6 +991,8 @@ export async function createManualCashierOrderAction(rawInput: {
       orderTotal: totals.total,
       paymentMethod,
       actorUserId: staff.userId,
+      isEntertain,
+      entertainReason: isEntertain ? entertainReasonClean : null,
     });
   } catch {
     // Jangan gagalkan transaksi POS kasir bila pencatatan jurnal sekunder gagal
@@ -943,6 +1009,7 @@ export async function createManualCashierOrderAction(rawInput: {
   revalidatePath("/order-manual");
   revalidatePath("/kasir");
   revalidatePath("/dapur");
+  revalidatePath("/closing-shift", "layout");
   revalidatePath("/dashboard/transaksi");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
@@ -952,8 +1019,9 @@ export async function createManualCashierOrderAction(rawInput: {
     orderId,
     orderNo,
     changeAmount,
-    message:
-      paymentMethod === "qris"
+    message: isEntertain
+      ? `Order Entertain #${orderNo} (a.n. ${customerName} • Nilai Menu ${formatRupiah(totals.total)} — "${entertainReasonClean}") berhasil dicatat, stok dipotong, & masuk ke Layar Dapur!`
+      : paymentMethod === "qris"
         ? `Order Manual #${orderNo} (a.n. ${customerName} • ${formatRupiah(totals.total)} via QRIS) berhasil dibuat dan langsung masuk ke Layar Dapur!`
         : `Order Manual #${orderNo} (a.n. ${customerName} • ${formatRupiah(totals.total)} Tunai, Kembalian: ${formatRupiah(changeAmount)}) berhasil dibuat dan masuk ke Layar Dapur!`,
   };
@@ -1721,6 +1789,12 @@ export async function getTransactionsDashboardData(rawFilters?: {
         fallbackNoTable: "-",
       }),
       status: raw.status as OrderStatus,
+      isEntertain: Boolean(raw.is_entertain),
+      entertainReason:
+        typeof raw.entertain_reason === "string" &&
+        raw.entertain_reason.trim().length > 0
+          ? raw.entertain_reason.trim()
+          : null,
       version: Number(raw.version ?? 1),
       subtotal: Number(raw.subtotal ?? 0),
       discount: Number(raw.discount ?? 0),

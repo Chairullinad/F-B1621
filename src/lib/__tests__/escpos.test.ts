@@ -38,6 +38,8 @@ const SAMPLE_RECEIPT: OrderReceiptDetail = {
   paidAt: "2026-11-26T02:16:00.000Z",
   cancelledAt: null,
   cancelReason: null,
+  isEntertain: false,
+  entertainReason: null,
   refund: null,
   items: [
     {
@@ -223,5 +225,22 @@ describe("src/lib/escpos.ts", () => {
     const checkerAscii = Buffer.from(checkerBytes).toString("ascii");
     assert.ok(checkerAscii.includes("CHECKER: CHECKER UTAMA"));
     assert.ok(checkerAscii.includes("VERIFIKASI ITEM MEJA SEBELUM ANTAR"));
+  });
+
+  it("mencantumkan label ENTERTAIN dan alasannya pada struk pelanggan tanpa menghapus nominal tagihan", () => {
+    const entertainReceipt: OrderReceiptDetail = {
+      ...SAMPLE_RECEIPT,
+      isEntertain: true,
+      entertainReason: "Tamu VIP Owner",
+    };
+
+    const lines = buildOrderReceiptTextLines(entertainReceipt, {
+      paperSize: "58mm",
+      mode: "customer",
+    });
+    const text = lines.join("\n");
+    assert.ok(text.includes("ENTERTAIN"));
+    assert.ok(text.includes("Tamu VIP Owner"));
+    assert.ok(text.includes("Rp 69.300"));
   });
 });

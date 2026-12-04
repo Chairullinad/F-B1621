@@ -162,6 +162,10 @@ export interface OrderRow {
   is_open_bill?: boolean;
   open_bill_kitchen_status?: OpenBillKitchenStatus | null;
   current_kitchen_batch?: number;
+  is_entertain?: boolean;
+  entertain_reason?: string | null;
+  entertain_by?: string | null;
+  entertain_at?: string | null;
   payment_choice: PaymentMethod;
   status: OrderStatus;
   subtotal: number;

@@ -89,6 +89,8 @@ export interface ShiftTransactionMetrics {
   cashOrderCount: number;
   qrisOrderCount: number;
   cashRefundTotal: number;
+  entertainCount?: number;
+  entertainTotal?: number;
   selfOrderCount: number;
   selfOrderTotal: number;
   selfOrderQrisTotal: number;
@@ -443,6 +445,7 @@ export async function computeShiftTransactionMetrics(params: {
       paidAt: (raw.paid_at as string | null) ?? null,
       hasRecordedPayment,
       paymentMethod: method,
+      isEntertain: Boolean(raw.is_entertain),
       subtotal,
       discount,
       serviceAmount,
@@ -522,6 +525,8 @@ export async function computeShiftTransactionMetrics(params: {
     cashOrderCount: financials.cashOrderCount,
     qrisOrderCount: financials.qrisOrderCount,
     cashRefundTotal: financials.cashRefundTotal,
+    entertainCount: financials.entertainCount,
+    entertainTotal: financials.entertainTotal,
     selfOrderCount: financials.selfOrderCount,
     selfOrderTotal: financials.selfOrderTotal,
     selfOrderQrisTotal: financials.selfOrderQrisTotal,

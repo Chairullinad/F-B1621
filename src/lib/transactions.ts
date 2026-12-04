@@ -12,6 +12,7 @@ export interface TransactionSummaryInput {
   cashierId: string | null;
   paymentMethod: string | null;
   paidAt: string | null;
+  isEntertain?: boolean;
   refund: { amount: number } | null;
 }
 
@@ -20,6 +21,8 @@ export interface TransactionsSummary {
   totalOrdersCount: number;
   paidOrdersCount: number;
   cancelledOrdersCount: number;
+  entertainOrdersCount: number;
+  entertainTotal: number;
   grossSales: number;
   totalDiscount: number;
   totalRefund: number;
@@ -61,6 +64,8 @@ export function summarizeTransactionsSummary(
 ): TransactionsSummary {
   let paidOrdersCount = 0;
   let cancelledOrdersCount = 0;
+  let entertainOrdersCount = 0;
+  let entertainTotal = 0;
   let grossSales = 0;
   let totalDiscount = 0;
   let totalRefund = 0;
@@ -71,15 +76,27 @@ export function summarizeTransactionsSummary(
     if (tx.status === "cancelled") {
       cancelledOrdersCount += 1;
     }
+    if (tx.isEntertain) {
+      if (tx.status !== "cancelled" && tx.status !== "expired") {
+        entertainOrdersCount += 1;
+        entertainTotal += tx.total;
+      }
+      continue;
+    }
     // Order yang pernah dibayar (memiliki paidAt atau paymentMethod) masuk Penjualan Kotor
     if (tx.paidAt !== null || tx.paymentMethod !== null) {
       paidOrdersCount += 1;
-      grossSales += tx.total;
+      const refundAmt = tx.refund?.amount ?? 0;
+      const collectedGross =
+        tx.status === "cancelled" || tx.status === "expired"
+          ? Math.max(tx.total, refundAmt)
+          : tx.total + refundAmt;
+      grossSales += collectedGross;
       totalDiscount += tx.discount;
       if (tx.paymentMethod === "qris") {
-        qrisGrossSales += tx.total;
+        qrisGrossSales += collectedGross;
       } else {
-        cashGrossSales += tx.total;
+        cashGrossSales += collectedGross;
       }
     }
     if (tx.refund) {
@@ -92,6 +109,8 @@ export function summarizeTransactionsSummary(
     totalOrdersCount: transactions.length,
     paidOrdersCount,
     cancelledOrdersCount,
+    entertainOrdersCount,
+    entertainTotal,
     grossSales,
     totalDiscount,
     totalRefund,

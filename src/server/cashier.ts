@@ -42,6 +42,7 @@ import { broadcastOutletOrderChange } from "@/server/realtime-broadcast";
 import {
   recordOrderPaidInventoryAndAccounting,
   recordOrderRefundInventoryAndAccounting,
+  recordPartialVoidInventoryAndAccounting,
 } from "@/server/inventory";
 
 // ============================================================================
@@ -136,6 +137,36 @@ const rebillOrderSchema = z.object({
     .max(40),
 });
 
+const markOrderAsEntertainSchema = z.object({
+  orderId: z.string().uuid("ID order tidak valid."),
+  expectedVersion: z.number().int().min(1),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Alasan / penerima Entertain wajib diisi (minimal 3 karakter).")
+    .max(240, "Alasan Entertain maksimal 240 karakter."),
+});
+
+const voidPaidOrderItemsSchema = z.object({
+  orderId: z.string().uuid("ID order tidak valid."),
+  expectedVersion: z.number().int().min(1),
+  reasonCategory: z.enum(["outlet_fault", "other"]),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Alasan pembatalan per item wajib diisi (minimal 3 karakter).")
+    .max(240, "Alasan pembatalan maksimal 240 karakter."),
+  itemsToVoid: z
+    .array(
+      z.object({
+        orderItemId: z.string().uuid("ID item order tidak valid."),
+        cancelQty: z.number().int().min(1).max(100),
+      })
+    )
+    .min(1, "Pilih minimal 1 item menu yang ingin dibatalkan."),
+  outOfStockProductIds: z.array(z.string().uuid()).optional(),
+});
+
 // ============================================================================
 // TYPES UNTUK LAYAR KASIR & STRUK
 // ============================================================================
@@ -162,6 +193,8 @@ export interface CashierOrderCardView {
   isOpenBill: boolean;
   openBillKitchenStatus: OpenBillKitchenStatus | null;
   currentKitchenBatch: number;
+  isEntertain: boolean;
+  entertainReason: string | null;
   paymentChoice: PaymentMethod;
   customerClaimedPaidAt: string | null;
   status: OrderStatus;
@@ -241,6 +274,8 @@ export interface OrderReceiptDetail {
   orderType: OrderType;
   tableName: string;
   status: OrderStatus;
+  isEntertain: boolean;
+  entertainReason: string | null;
   cashierName: string;
   paymentMethod: PaymentMethod;
   subtotal: number;
@@ -295,16 +330,20 @@ async function applyCashierAuditContext(
 const LEGACY_CASHIER_ORDER_SELECT_COLUMNS =
   "id, outlet_id, order_no, source, order_type, table_id, payment_choice, status, subtotal, discount, discount_reason, service_rate, service_amount, tax_rate, tax_amount, price_includes_tax, total, version, expires_at, created_at, paid_at, ready_at, served_at, cancelled_at, cancel_reason";
 
-const CASHIER_ORDER_SELECT_COLUMNS = `${LEGACY_CASHIER_ORDER_SELECT_COLUMNS}, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch`;
+const OPEN_BILL_CASHIER_ORDER_SELECT_COLUMNS = `${LEGACY_CASHIER_ORDER_SELECT_COLUMNS}, customer_name, is_open_bill, open_bill_kitchen_status, current_kitchen_batch`;
 
-function isMissingOpenBillColumnError(message?: string | null): boolean {
+const CASHIER_ORDER_SELECT_COLUMNS = `${OPEN_BILL_CASHIER_ORDER_SELECT_COLUMNS}, is_entertain, entertain_reason`;
+
+function isMissingOptionalOrderColumnError(message?: string | null): boolean {
   if (!message) return false;
   const lower = message.toLowerCase();
   return (
     lower.includes("customer_name") ||
     lower.includes("is_open_bill") ||
     lower.includes("open_bill_kitchen_status") ||
-    lower.includes("current_kitchen_batch")
+    lower.includes("current_kitchen_batch") ||
+    lower.includes("is_entertain") ||
+    lower.includes("entertain_reason")
   );
 }
 
@@ -318,7 +357,11 @@ async function fetchCashierOrderRowsSafe(
   if (!res.error) {
     return (res.data ?? []) as Array<Record<string, unknown>>;
   }
-  if (isMissingOpenBillColumnError(res.error.message)) {
+  if (isMissingOptionalOrderColumnError(res.error.message)) {
+    const mid = await runQuery(OPEN_BILL_CASHIER_ORDER_SELECT_COLUMNS);
+    if (!mid.error) {
+      return (mid.data ?? []) as Array<Record<string, unknown>>;
+    }
     const legacy = await runQuery(LEGACY_CASHIER_ORDER_SELECT_COLUMNS);
     return (legacy.data ?? []) as Array<Record<string, unknown>>;
   }
@@ -588,6 +631,12 @@ export async function getCashierWorkspaceData(rawOptions?: {
         (raw.open_bill_kitchen_status as OpenBillKitchenStatus | null | undefined) ??
         null,
       currentKitchenBatch: Number(raw.current_kitchen_batch ?? 1),
+      isEntertain: Boolean(raw.is_entertain),
+      entertainReason:
+        typeof raw.entertain_reason === "string" &&
+        raw.entertain_reason.trim().length > 0
+          ? raw.entertain_reason.trim()
+          : null,
       paymentChoice,
       customerClaimedPaidAt,
       status: raw.status as OrderStatus,
@@ -1616,45 +1665,89 @@ export async function cancelOrderWithRefundAction(rawInput: {
     },
   ]);
 
-  // Jika order sebelumnya sudah dibayar (PAID, READY, atau SERVED), wajib buat catatan refund
+  // Jika order sebelumnya sudah dibayar (PAID, READY, atau SERVED), wajib buat catatan refund (kecuali Entertain / Rp 0)
+  const isEntertainOrder = Boolean(
+    (orderRow as Record<string, unknown>).is_entertain
+  );
   if (
     currentStatus === "paid" ||
     currentStatus === "ready" ||
     currentStatus === "served"
   ) {
-    const { data: paymentRow } = await admin
-      .from("payments")
-      .select("id")
-      .eq("order_id", orderId)
-      .maybeSingle();
+    const [{ data: paymentRow }, { data: existingRefund }] = await Promise.all([
+      admin
+        .from("payments")
+        .select("id")
+        .eq("order_id", orderId)
+        .maybeSingle(),
+      admin
+        .from("refunds")
+        .select("id, amount, reason")
+        .eq("order_id", orderId)
+        .maybeSingle(),
+    ]);
 
-    if (paymentRow) {
-      const { error: refundErr } = await admin.from("refunds").insert({
-        order_id: orderId,
-        payment_id: paymentRow.id,
-        amount: Number(orderRow.total),
-        reason_category: reasonCategory,
-        reason,
-        created_by: staff.userId,
-      });
+    const refundIncrement = Number(orderRow.total);
+    if (!isEntertainOrder && paymentRow && refundIncrement > 0) {
+      if (existingRefund) {
+        const { error: updRefundErr } = await admin
+          .from("refunds")
+          .update({
+            amount: Number(existingRefund.amount ?? 0) + refundIncrement,
+            reason: `${String(existingRefund.reason ?? "").trim()} | Batal sisa order: ${reason}`,
+            reason_category: reasonCategory,
+          })
+          .eq("id", existingRefund.id);
+        if (updRefundErr) {
+          return {
+            ok: false,
+            message: `Order dibatalkan, namun gagal memperbarui refund: ${updRefundErr.message}`,
+          };
+        }
+      } else {
+        const { error: refundErr } = await admin.from("refunds").insert({
+          order_id: orderId,
+          payment_id: paymentRow.id,
+          amount: refundIncrement,
+          reason_category: reasonCategory,
+          reason,
+          created_by: staff.userId,
+        });
 
-      if (refundErr) {
-        return {
-          ok: false,
-          message: `Order dibatalkan, namun gagal mencatat refund: ${refundErr.message}`,
-        };
+        if (refundErr) {
+          return {
+            ok: false,
+            message: `Order dibatalkan, namun gagal mencatat refund: ${refundErr.message}`,
+          };
+        }
       }
     }
 
     try {
-      await recordOrderRefundInventoryAndAccounting({
+      await recordPartialVoidInventoryAndAccounting({
         outletId: staff.outletId,
         orderId,
         orderNo: String(orderRow.order_no),
-        refundAmount: Number(orderRow.total),
+        voidedItems: (cancelledItems ?? []).map((it) => ({
+          productId: String(it.product_id),
+          productName: String(it.product_name),
+          qtyCancelled: Number(it.qty),
+        })),
+        refundAmount: 0,
         reason,
         actorUserId: staff.userId,
+        isEntertain: isEntertainOrder,
       });
+      if (!isEntertainOrder && refundIncrement > 0) {
+        await recordOrderRefundInventoryAndAccounting({
+          outletId: staff.outletId,
+          orderId,
+          orderNo: String(orderRow.order_no),
+          refundAmount: refundIncrement,
+          reason,
+          actorUserId: staff.userId,
+        });
+      }
     } catch {
       // Abaikan kegagalan jurnal sekunder
     }
@@ -1710,7 +1803,558 @@ export async function cancelOrderWithRefundAction(rawInput: {
     message:
       currentStatus === "pending"
         ? `Order #${orderRow.order_no} berhasil dibatalkan.`
-        : `Order #${orderRow.order_no} dibatalkan dan Refund sebesar ${formatRupiah(Number(orderRow.total))} telah dicatat.`,
+        : isEntertainOrder
+          ? `Order Entertain #${orderRow.order_no} dibatalkan dan stok bahan baku telah dikembalikan.`
+          : `Order #${orderRow.order_no} dibatalkan dan Refund sebesar ${formatRupiah(Number(orderRow.total))} telah dicatat.`,
+  };
+}
+
+/**
+ * Server Action: Menandai order PENDING (termasuk Open Bill) sebagai Entertain (Menu Gratis).
+ * - Diizinkan untuk Kasir + Owner dengan alasan wajib.
+ * - Nominal bill TIDAK dinolkan (tetap tercatat apa adanya untuk kontrol & audit).
+ * - Stok bahan baku (BOM) tetap dipotong dan order masuk ke KDS Dapur,
+ *   namun tidak dihitung sebagai uang masuk tunai/QRIS laci kasir.
+ */
+export async function markOrderAsEntertainAction(rawInput: {
+  orderId: string;
+  expectedVersion: number;
+  reason: string;
+}): Promise<ActionResult & { orderId?: string }> {
+  const parsed = markOrderAsEntertainSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data Entertain tidak valid.",
+    };
+  }
+
+  const { orderId, expectedVersion, reason } = parsed.data;
+  const { staff, admin, ip, device } = await applyCashierAuditContext(
+    ["owner", "cashier"],
+    `Tandai order sebagai Entertain: ${reason}`
+  );
+
+  const { data: orderRow } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!orderRow) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  if (orderRow.status !== "pending") {
+    return {
+      ok: false,
+      message: `Hanya order berstatus MENUNGGU BAYAR / OPEN BILL yang bisa ditandai Entertain (status saat ini: ${String(orderRow.status).toUpperCase()}).`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatePayload: Record<string, unknown> = {
+    status: "paid",
+    paid_at: nowIso,
+    paid_by: staff.userId,
+    is_entertain: true,
+    entertain_reason: reason,
+    entertain_by: staff.userId,
+    entertain_at: nowIso,
+  };
+  if (Boolean((orderRow as Record<string, unknown>).is_open_bill)) {
+    updatePayload.open_bill_kitchen_status = "ready";
+  }
+
+  const { data: updatedOrder, error: updErr } = await admin
+    .from("orders")
+    .update(updatePayload)
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("status", "pending")
+    .eq("version", expectedVersion)
+    .select("id, order_no, total")
+    .maybeSingle();
+
+  if (updErr) {
+    const lower = updErr.message.toLowerCase();
+    if (lower.includes("is_entertain") || lower.includes("entertain_reason")) {
+      return {
+        ok: false,
+        message:
+          "Kolom Entertain belum tersedia di database. Jalankan migrasi 20261204000021_entertain_and_ice_hot_addons.sql di Supabase terlebih dahulu.",
+      };
+    }
+    return { ok: false, message: `Gagal menyimpan Entertain: ${updErr.message}` };
+  }
+
+  if (!updatedOrder) {
+    return {
+      ok: false,
+      message:
+        "Order telah berubah di perangkat lain. Muat ulang data sebelum melanjutkan.",
+    };
+  }
+
+  try {
+    await recordOrderPaidInventoryAndAccounting({
+      outletId: staff.outletId,
+      orderId,
+      orderNo: String(updatedOrder.order_no),
+      orderTotal: Number(updatedOrder.total ?? 0),
+      paymentMethod: "cash",
+      actorUserId: staff.userId,
+      isEntertain: true,
+      entertainReason: reason,
+    });
+  } catch (invErr) {
+    console.error("[recordOrderPaidInventoryAndAccounting:entertain]", invErr);
+  }
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "order.marked_entertain",
+    entity: "orders",
+    entity_id: orderId,
+    before: { status: "pending", is_entertain: false },
+    after: {
+      status: "paid",
+      is_entertain: true,
+      entertain_reason: reason,
+      bill_total: Number(updatedOrder.total ?? 0),
+    },
+    reason,
+    prev_hash: "",
+    hash: "",
+  });
+
+  await broadcastOutletOrderChange({
+    outletId: staff.outletId,
+    orderId,
+    eventType: "order.paid",
+    status: "paid",
+  });
+
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/antar");
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard/transaksi");
+
+  return {
+    ok: true,
+    orderId,
+    message: `Order #${updatedOrder.order_no} (${formatRupiah(Number(updatedOrder.total ?? 0))}) ditandai sebagai ENTERTAIN ("${reason}"). Stok bahan baku dipotong & bill tidak menambah kas laci.`,
+  };
+}
+
+/**
+ * Server Action: Membatalkan menu PER ITEM pada order berstatus PAID / READY / SERVED.
+ * - Jika seluruh item pada order dibatalkan, otomatis dialihkan ke pembatalan 1 order penuh.
+ * - Jika sebagian item dibatalkan: memperbarui `order_items`, menghitung ulang total & refund selisih,
+ *   mencatat `order_void_records` (`partial_item`), mengembalikan stok BOM item yang batal,
+ *   serta mencatat refund & jurnal retur secara akurat.
+ */
+export async function voidPaidOrderItemsAction(rawInput: {
+  orderId: string;
+  expectedVersion: number;
+  reasonCategory: RefundReasonCategory;
+  reason: string;
+  itemsToVoid: Array<{ orderItemId: string; cancelQty: number }>;
+  outOfStockProductIds?: string[];
+}): Promise<ActionResult> {
+  const parsed = voidPaidOrderItemsSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Input pembatalan per item tidak valid.",
+    };
+  }
+
+  const {
+    orderId,
+    expectedVersion,
+    reasonCategory,
+    reason,
+    itemsToVoid,
+    outOfStockProductIds,
+  } = parsed.data;
+
+  const { staff, admin, ip, device } = await applyCashierAuditContext(
+    ["owner", "cashier"],
+    `Pembatalan per item (${reasonCategory}): ${reason}`
+  );
+
+  const { data: orderRow } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!orderRow) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  const currentStatus = orderRow.status as OrderStatus;
+  if (
+    currentStatus !== "paid" &&
+    currentStatus !== "ready" &&
+    currentStatus !== "served"
+  ) {
+    return {
+      ok: false,
+      message:
+        currentStatus === "pending"
+          ? "Order masih PENDING. Gunakan menu Revisi Item untuk mengubah item sebelum dibayar."
+          : `Order berstatus ${currentStatus.toUpperCase()} tidak dapat dibatalkan per item.`,
+    };
+  }
+
+  if (currentStatus === "served") {
+    if (staff.role !== "owner") {
+      return {
+        ok: false,
+        message:
+          "Order yang sudah disajikan (SERVED) hanya dapat dibatalkan itemnya oleh Owner.",
+      };
+    }
+    if (reasonCategory !== "outlet_fault") {
+      return {
+        ok: false,
+        message:
+          "Order berstatus SERVED hanya boleh dibatalkan jika terjadi Kesalahan Outlet.",
+      };
+    }
+  }
+
+  const { data: currentItemsData } = await admin
+    .from("order_items")
+    .select("id, product_id, product_name, unit_price, qty, line_total")
+    .eq("order_id", orderId)
+    .order("created_at", { ascending: true });
+
+  const currentItems = (currentItemsData ?? []) as Array<{
+    id: string;
+    product_id: string;
+    product_name: string;
+    unit_price: number;
+    qty: number;
+    line_total: number;
+  }>;
+
+  if (currentItems.length === 0) {
+    return { ok: false, message: "Order tidak memiliki rincian item." };
+  }
+
+  const voidQtyByItemId = new Map<string, number>();
+  for (const v of itemsToVoid) {
+    voidQtyByItemId.set(
+      v.orderItemId,
+      (voidQtyByItemId.get(v.orderItemId) ?? 0) + v.cancelQty
+    );
+  }
+
+  const voidedDrafts: Array<{
+    orderItemId: string;
+    productId: string;
+    productName: string;
+    qtyBefore: number;
+    qtyAfter: number;
+    qtyCancelled: number;
+    unitPrice: number;
+    voidAmount: number;
+  }> = [];
+  const remainingItems: Array<{
+    id: string;
+    productId: string;
+    productName: string;
+    unitPrice: number;
+    qty: number;
+    lineTotal: number;
+  }> = [];
+
+  for (const item of currentItems) {
+    const qtyBefore = Number(item.qty);
+    const unitPrice = Number(item.unit_price);
+    const requestedCancel = voidQtyByItemId.get(item.id) ?? 0;
+    const cancelQty = Math.min(qtyBefore, Math.max(0, requestedCancel));
+    const qtyAfter = qtyBefore - cancelQty;
+
+    if (cancelQty > 0) {
+      voidedDrafts.push({
+        orderItemId: item.id,
+        productId: String(item.product_id),
+        productName: String(item.product_name),
+        qtyBefore,
+        qtyAfter,
+        qtyCancelled: cancelQty,
+        unitPrice,
+        voidAmount: unitPrice * cancelQty,
+      });
+    }
+    if (qtyAfter > 0) {
+      remainingItems.push({
+        id: item.id,
+        productId: String(item.product_id),
+        productName: String(item.product_name),
+        unitPrice,
+        qty: qtyAfter,
+        lineTotal: unitPrice * qtyAfter,
+      });
+    }
+  }
+
+  if (voidedDrafts.length === 0) {
+    return { ok: false, message: "Pilih minimal 1 item menu untuk dibatalkan." };
+  }
+
+  // Jika seluruh item pada order dibatalkan, jalankan pembatalan penuh
+  if (remainingItems.length === 0) {
+    return cancelOrderWithRefundAction({
+      orderId,
+      expectedVersion,
+      reasonCategory,
+      reason,
+      outOfStockProductIds,
+    });
+  }
+
+  if (outOfStockProductIds && outOfStockProductIds.length > 0) {
+    await admin
+      .from("products")
+      .update({ is_available: false })
+      .eq("outlet_id", staff.outletId)
+      .in("id", outOfStockProductIds);
+  }
+
+  const oldTotal = Number(orderRow.total ?? 0);
+  const oldDiscount = Number(orderRow.discount ?? 0);
+  const nextTotals = calculateOrderTotals({
+    items: remainingItems.map((i) => ({ unitPrice: i.unitPrice, qty: i.qty })),
+    discount:
+      oldDiscount > 0
+        ? { type: "amount", value: oldDiscount }
+        : { type: "none" },
+    config: {
+      taxEnabled:
+        orderRow.tax_rate !== null && Number(orderRow.tax_rate) > 0,
+      taxPercent:
+        orderRow.tax_rate !== null ? Number(orderRow.tax_rate) : null,
+      serviceEnabled:
+        orderRow.service_rate !== null && Number(orderRow.service_rate) > 0,
+      servicePercent:
+        orderRow.service_rate !== null ? Number(orderRow.service_rate) : null,
+      priceIncludesTax: Boolean(orderRow.price_includes_tax),
+    },
+  });
+
+  const refundIncrement = Math.max(0, oldTotal - nextTotals.total);
+  const { data: updatedOrder, error: updOrderErr } = await admin
+    .from("orders")
+    .update({
+      subtotal: nextTotals.subtotal,
+      discount: nextTotals.discount,
+      discount_reason:
+        nextTotals.discount > 0
+          ? (orderRow.discount_reason as string | null) ?? reason
+          : null,
+      service_amount: nextTotals.serviceAmount,
+      tax_amount: nextTotals.taxAmount,
+      total: nextTotals.total,
+    })
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("version", expectedVersion)
+    .select("id, order_no, total")
+    .maybeSingle();
+
+  if (updOrderErr || !updatedOrder) {
+    return {
+      ok: false,
+      message:
+        updOrderErr?.message ??
+        "Gagal membatalkan item (order telah berubah di perangkat lain).",
+    };
+  }
+
+  // Update qty item yang berkurang, hapus row item yang batal 100%
+  for (const v of voidedDrafts) {
+    if (v.qtyAfter === 0) {
+      await admin.from("order_items").delete().eq("id", v.orderItemId);
+    } else {
+      await admin
+        .from("order_items")
+        .update({
+          qty: v.qtyAfter,
+          line_total: v.unitPrice * v.qtyAfter,
+        })
+        .eq("id", v.orderItemId);
+    }
+  }
+
+  const isEntertainOrder = Boolean(
+    (orderRow as Record<string, unknown>).is_entertain
+  );
+  if (!isEntertainOrder && refundIncrement > 0) {
+    const [{ data: paymentRow }, { data: existingRefund }] = await Promise.all([
+      admin
+        .from("payments")
+        .select("id")
+        .eq("order_id", orderId)
+        .maybeSingle(),
+      admin
+        .from("refunds")
+        .select("id, amount, reason")
+        .eq("order_id", orderId)
+        .maybeSingle(),
+    ]);
+
+    if (paymentRow) {
+      if (existingRefund) {
+        await admin
+          .from("refunds")
+          .update({
+            amount: Number(existingRefund.amount ?? 0) + refundIncrement,
+            reason: `${String(existingRefund.reason ?? "").trim()} | Batal item: ${reason}`,
+            reason_category: reasonCategory,
+          })
+          .eq("id", existingRefund.id);
+      } else {
+        await admin.from("refunds").insert({
+          order_id: orderId,
+          payment_id: paymentRow.id,
+          amount: refundIncrement,
+          reason_category: reasonCategory,
+          reason,
+          created_by: staff.userId,
+        });
+      }
+    }
+  }
+
+  const tableNameForVoid = await resolveTableNameForVoid(
+    admin,
+    staff.outletId,
+    orderRow.table_id ? String(orderRow.table_id) : null,
+    orderRow.order_type ? String(orderRow.order_type) : null,
+    (orderRow as Record<string, unknown>).customer_name as
+      | string
+      | null
+      | undefined
+  );
+
+  await insertOrderVoidRecordsSafe(
+    admin,
+    voidedDrafts.map((v) => ({
+      outlet_id: staff.outletId,
+      order_id: orderId,
+      order_no: String(orderRow.order_no),
+      table_name: tableNameForVoid,
+      void_scope: "partial_item",
+      order_status_at_void: currentStatus,
+      product_id: v.productId,
+      product_name: v.productName,
+      qty_before: v.qtyBefore,
+      qty_after: v.qtyAfter,
+      qty_cancelled: v.qtyCancelled,
+      unit_price: v.unitPrice,
+      void_amount: v.voidAmount,
+      reason_category: reasonCategory,
+      reason,
+      actor_user_id: staff.userId,
+      actor_name: staff.fullName,
+    }))
+  );
+
+  try {
+    await recordPartialVoidInventoryAndAccounting({
+      outletId: staff.outletId,
+      orderId,
+      orderNo: String(orderRow.order_no),
+      voidedItems: voidedDrafts.map((v) => ({
+        productId: v.productId,
+        productName: v.productName,
+        qtyCancelled: v.qtyCancelled,
+      })),
+      refundAmount: refundIncrement,
+      reason,
+      actorUserId: staff.userId,
+      isEntertain: isEntertainOrder,
+    });
+  } catch (invErr) {
+    console.error("[recordPartialVoidInventoryAndAccounting]", invErr);
+  }
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "order.partial_item_voided",
+    entity: "orders",
+    entity_id: orderId,
+    before: { total: oldTotal, status: currentStatus },
+    after: {
+      total: nextTotals.total,
+      refund_increment: isEntertainOrder ? 0 : refundIncrement,
+      voided_items: voidedDrafts.map(
+        (v) => `${v.qtyCancelled}x ${v.productName}`
+      ),
+    },
+    reason,
+    prev_hash: "",
+    hash: "",
+  });
+
+  await dispatchSensitiveEventAlert({
+    outletId: staff.outletId,
+    eventType: "paid_cancellation",
+    subject: `Batal Per Item Order #${orderRow.order_no} (${formatRupiah(refundIncrement)})`,
+    summaryText: `${staff.fullName} membatalkan sebagian item pada Order #${orderRow.order_no}: ${voidedDrafts.map((v) => `${v.qtyCancelled}x ${v.productName}`).join(", ")}. Total baru: ${formatRupiah(nextTotals.total)}. Alasan: "${reason}".`,
+    actorName: `${staff.fullName} (${staff.role})`,
+    entityId: orderId,
+    details: {
+      order_no: orderRow.order_no,
+      refund_amount: isEntertainOrder ? 0 : refundIncrement,
+      new_total: nextTotals.total,
+      reason,
+    },
+  });
+
+  await broadcastOutletOrderChange({
+    outletId: staff.outletId,
+    orderId,
+    eventType: "order.updated",
+    status: currentStatus,
+  });
+
+  revalidatePath("/kasir");
+  revalidatePath("/dapur");
+  revalidatePath("/antar");
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/dashboard/produk");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard/transaksi");
+
+  return {
+    ok: true,
+    message: isEntertainOrder
+      ? `Item berhasil dibatalkan dari Order Entertain #${orderRow.order_no}. Total tagihan diperbarui ke ${formatRupiah(nextTotals.total)}.`
+      : `Item berhasil dibatalkan dari Order #${orderRow.order_no}. Refund dicatat ${formatRupiah(refundIncrement)} & total bill menjadi ${formatRupiah(nextTotals.total)}.`,
   };
 }
 
@@ -2217,6 +2861,14 @@ export async function getOrderReceiptDetail(
       fallbackNoTable: "-",
     }),
     status: orderRow.status as OrderStatus,
+    isEntertain: Boolean((orderRow as Record<string, unknown>).is_entertain),
+    entertainReason:
+      typeof (orderRow as Record<string, unknown>).entertain_reason ===
+        "string" &&
+      String((orderRow as Record<string, unknown>).entertain_reason).trim()
+        .length > 0
+        ? String((orderRow as Record<string, unknown>).entertain_reason).trim()
+        : null,
     cashierName: String(cashierProfile?.full_name ?? staff.fullName),
     paymentMethod: resolvedPaymentMethod,
     subtotal: Number(orderRow.subtotal ?? 0),

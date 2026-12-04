@@ -158,6 +158,7 @@ export interface ShiftOrderFinancialRow {
   paidAt: string | null;
   hasRecordedPayment: boolean;
   paymentMethod: "cash" | "qris";
+  isEntertain?: boolean;
   subtotal: number;
   discount: number;
   serviceAmount: number;
@@ -177,6 +178,8 @@ export interface ShiftOrderFinancialSummary {
   cashOrderCount: number;
   qrisOrderCount: number;
   cashRefundTotal: number;
+  entertainCount: number;
+  entertainTotal: number;
   selfOrderCount: number;
   selfOrderTotal: number;
   selfOrderQrisTotal: number;
@@ -189,8 +192,8 @@ export interface ShiftOrderFinancialSummary {
 
 /**
  * Menghitung ringkasan penjualan kotor, kas masuk, refund tunai, dan omzet bersih shift.
- * Order yang dibatalkan/di-refund namun sempat dibayar tetap dihitung ke kas masuk kotor
- * sesuai metode pembayaran awalnya lalu dikurangi refund agar kas laci tidak terpotong ganda.
+ * Order Entertain tetap dicatat sebagai informasi tersendiri dan tidak menambah kas laci/QRIS.
+ * Order dengan refund penuh maupun refund per item dihitung dari kas kotor terkumpul lalu dikurangi refund agar kas laci akurat.
  */
 export function summarizeShiftOrderFinancials(
   orders: ReadonlyArray<ShiftOrderFinancialRow>
@@ -206,6 +209,8 @@ export function summarizeShiftOrderFinancials(
   let cashOrderCount = 0;
   let qrisOrderCount = 0;
   let cashRefundTotal = 0;
+  let entertainCount = 0;
+  let entertainTotal = 0;
 
   let selfOrderCount = 0;
   let selfOrderTotal = 0;
@@ -221,21 +226,35 @@ export function summarizeShiftOrderFinancials(
       ord.status === "paid" ||
       ord.status === "ready" ||
       ord.status === "served";
+
+    if (ord.isEntertain) {
+      if (isActivePaid) {
+        entertainCount += 1;
+        entertainTotal += ord.total;
+      }
+      continue;
+    }
+
     const wasPaid =
       isActivePaid || Boolean(ord.paidAt) || ord.hasRecordedPayment;
+    const isCancelledOrExpired =
+      ord.status === "cancelled" || ord.status === "expired";
+    const collectedAmount = isCancelledOrExpired
+      ? Math.max(ord.total, ord.refundAmount)
+      : ord.total + ord.refundAmount;
 
     if (wasPaid) {
       grossSales += ord.subtotal;
       totalDiscount += ord.discount;
       totalService += ord.serviceAmount;
       totalTax += ord.taxAmount;
-      netSales += ord.total;
+      netSales += collectedAmount;
 
       if (ord.paymentMethod === "cash") {
-        cashRevenue += ord.total;
+        cashRevenue += collectedAmount;
         cashOrderCount += 1;
       } else {
-        qrisRevenue += ord.total;
+        qrisRevenue += collectedAmount;
         qrisOrderCount += 1;
       }
     }
@@ -260,10 +279,7 @@ export function summarizeShiftOrderFinancials(
       }
     }
 
-    if (
-      (ord.status === "cancelled" || ord.status === "expired") &&
-      ord.refundAmount > 0
-    ) {
+    if (wasPaid && ord.refundAmount > 0) {
       cashRefundTotal += ord.refundAmount;
       netSales -= ord.refundAmount;
     }
@@ -280,6 +296,8 @@ export function summarizeShiftOrderFinancials(
     cashOrderCount,
     qrisOrderCount,
     cashRefundTotal,
+    entertainCount,
+    entertainTotal,
     selfOrderCount,
     selfOrderTotal,
     selfOrderQrisTotal,
