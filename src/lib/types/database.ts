@@ -406,6 +406,8 @@ export interface StockOpnameItemJson {
   variance_qty: number;
   unit_cost: number;
   variance_amount: number;
+  storage_breakdown?: IngredientStorageStock;
+  system_storage_stock?: IngredientStorageStock;
 }
 
 export interface StockOpnameRow {

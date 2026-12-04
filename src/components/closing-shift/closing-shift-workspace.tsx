@@ -7,9 +7,11 @@ import {
   ArrowUpCircle,
   Bluetooth,
   BookOpen,
+  CalendarRange,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Edit3,
   FileText,
   History,
   LayoutGrid,
@@ -51,6 +53,8 @@ import {
 import { formatRupiah } from "@/lib/money";
 import {
   calculateShiftCashSummary,
+  getDefaultMonthToDateRangeWIB,
+  groupTransferBookkeepingByDate,
   isValidExpenseCategoryName,
   summarizeShiftExpensesByCategory,
   type ShiftExpenseCategory,
@@ -61,9 +65,12 @@ import {
   createShiftExpenseCategoryAction,
   createTransferBookkeepingExpenseAction,
   deleteShiftExpenseCategoryAction,
+  deleteTransferBookkeepingExpenseAction,
   getShiftClosingPreviewAction,
+  getTransferBookkeepingByRangeAction,
   saveShiftClosingReportAction,
   saveShiftDraftAction,
+  updateTransferBookkeepingExpenseAction,
   type SavedShiftClosingReport,
   type ShiftCashIncomeItem,
   type ShiftClosingWorkspaceData,
@@ -143,6 +150,23 @@ const SUBMENU_TABS: ReadonlyArray<{
     label: "Input Pembukuan",
   },
 ];
+
+function toWibYmd(isoOrDate: Date | string = new Date()): string {
+  const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  return new Date(d.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function formatDateHeadingWIB(ymd: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  const parsed = new Date(`${ymd}T12:00:00+07:00`);
+  return parsed.toLocaleDateString("id-ID", {
+    timeZone: "Asia/Jakarta",
+    weekday: "long",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 function toLocalDatetimeInputWIB(isoString: string): string {
   const d = new Date(isoString);
@@ -224,13 +248,31 @@ export function ClosingShiftWorkspace({
   const [newExpQty, setNewExpQty] = React.useState<string>("");
   const [newExpAmount, setNewExpAmount] = React.useState<string>("");
 
-  // Input Pembukuan (Transfer / TF — masuk ke accounting_journals, tidak memotong laci)
+  // Input Pembukuan (Transfer / TF — masuk ke accounting_journals, persisten lintas hari & bisa diedit)
   const [transferEntries, setTransferEntries] = React.useState<
     TransferBookkeepingEntryView[]
   >(initialData.transferBookkeepingEntries);
+  const [tfRangeStart, setTfRangeStart] = React.useState<string>(
+    initialData.bookkeepingRange.startDate
+  );
+  const [tfRangeEnd, setTfRangeEnd] = React.useState<string>(
+    initialData.bookkeepingRange.endDate
+  );
+  const [isLoadingTfRange, setIsLoadingTfRange] = React.useState(false);
+  const [newTfDate, setNewTfDate] = React.useState<string>(() => toWibYmd());
   const [newTfCategory, setNewTfCategory] = React.useState<string>("");
   const [newTfDesc, setNewTfDesc] = React.useState<string>("");
   const [newTfAmount, setNewTfAmount] = React.useState<string>("");
+  const [editingTfId, setEditingTfId] = React.useState<string | null>(null);
+  const [editTfDate, setEditTfDate] = React.useState<string>("");
+  const [editTfCategory, setEditTfCategory] = React.useState<string>("");
+  const [editTfDesc, setEditTfDesc] = React.useState<string>("");
+  const [editTfAmount, setEditTfAmount] = React.useState<string>("");
+  const [confirmDeleteTfId, setConfirmDeleteTfId] = React.useState<string | null>(
+    null
+  );
+  const [loadedReportTransferEntries, setLoadedReportTransferEntries] =
+    React.useState<TransferBookkeepingEntryView[] | null>(null);
 
   const [isLoadingMetrics, setIsLoadingMetrics] = React.useState(false);
   const [isSavingDraft, setIsSavingDraft] = React.useState(false);
@@ -278,6 +320,9 @@ export function ClosingShiftWorkspace({
     setMetrics(initialData.currentMetrics);
     setRecentReports(initialData.recentReports);
     setTransferEntries(initialData.transferBookkeepingEntries);
+    setTfRangeStart(initialData.bookkeepingRange.startDate);
+    setTfRangeEnd(initialData.bookkeepingRange.endDate);
+    setLoadedReportTransferEntries(null);
     setExpenseCategories(initialData.expenseCategories);
   }, [initialData]);
 
@@ -296,9 +341,30 @@ export function ClosingShiftWorkspace({
     [expenses, expenseCategories]
   );
 
-  const totalTransferExpenses = React.useMemo(
-    () => transferEntries.reduce((sum, item) => sum + item.amount, 0),
+  const transferBookkeepingSummary = React.useMemo(
+    () => groupTransferBookkeepingByDate(transferEntries, "desc"),
     [transferEntries]
+  );
+
+  const shiftTransferEntries = React.useMemo(() => {
+    if (loadedReportTransferEntries !== null) {
+      return loadedReportTransferEntries;
+    }
+    const shiftStartYmd = toWibYmd(metrics.shiftStartIso);
+    const shiftEndYmd = toWibYmd(metrics.shiftEndIso);
+    return transferEntries.filter(
+      (item) => item.entryDate >= shiftStartYmd && item.entryDate <= shiftEndYmd
+    );
+  }, [
+    loadedReportTransferEntries,
+    transferEntries,
+    metrics.shiftStartIso,
+    metrics.shiftEndIso,
+  ]);
+
+  const totalTransferExpenses = React.useMemo(
+    () => shiftTransferEntries.reduce((sum, item) => sum + item.amount, 0),
+    [shiftTransferEntries]
   );
 
   const openingCash = React.useMemo(() => {
@@ -567,6 +633,104 @@ export function ClosingShiftWorkspace({
     }
   }
 
+  async function handleApplyTfDateRange(start: string, end: string) {
+    if (!start || !end) return;
+    const [resolvedStart, resolvedEnd] =
+      start <= end ? [start, end] : [end, start];
+    setTfRangeStart(resolvedStart);
+    setTfRangeEnd(resolvedEnd);
+    setIsLoadingTfRange(true);
+    try {
+      const res = await getTransferBookkeepingByRangeAction({
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+      });
+      if (!res.ok || !res.entries) {
+        toast.error(res.message);
+        return;
+      }
+      setTransferEntries(res.entries);
+    } finally {
+      setIsLoadingTfRange(false);
+    }
+  }
+
+  function handleStartEditTfEntry(entry: TransferBookkeepingEntryView) {
+    setEditingTfId(entry.id);
+    setEditTfDate(entry.entryDate);
+    setEditTfCategory(entry.category);
+    setEditTfDesc(entry.description);
+    setEditTfAmount(String(entry.amount));
+    setConfirmDeleteTfId(null);
+  }
+
+  async function handleSaveEditTfEntry(id: string) {
+    const desc = editTfDesc.trim();
+    const amt = Number.parseInt(editTfAmount.replace(/[^\d]/g, ""), 10) || 0;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editTfDate)) {
+      toast.error("Pilih tanggal yang valid.");
+      return;
+    }
+    if (!isValidExpenseCategoryName(editTfCategory)) {
+      toast.error("Pilih kategori pengeluaran pembukuan yang valid.");
+      return;
+    }
+    if (desc.length < 2) {
+      toast.error("Keterangan transfer minimal 2 karakter.");
+      return;
+    }
+    if (amt <= 0) {
+      toast.error("Nominal harus lebih dari Rp 0.");
+      return;
+    }
+
+    setIsSavingTf(true);
+    try {
+      const res = await updateTransferBookkeepingExpenseAction({
+        id,
+        entryDate: editTfDate,
+        category: editTfCategory,
+        description: desc,
+        amount: amt,
+      });
+      if (!res.ok || !res.entry) {
+        toast.error(res.message);
+        return;
+      }
+      setTransferEntries((prev) =>
+        prev
+          .map((item) => (item.id === id ? res.entry! : item))
+          .filter(
+            (item) =>
+              item.entryDate >= tfRangeStart && item.entryDate <= tfRangeEnd
+          )
+      );
+      setEditingTfId(null);
+      toast.success(res.message);
+    } finally {
+      setIsSavingTf(false);
+    }
+  }
+
+  async function handleDeleteTfEntry(id: string) {
+    setIsSavingTf(true);
+    try {
+      const res = await deleteTransferBookkeepingExpenseAction({ id });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      setTransferEntries((prev) => prev.filter((item) => item.id !== id));
+      setConfirmDeleteTfId(null);
+      if (editingTfId === id) {
+        setEditingTfId(null);
+      }
+      toast.success(res.message);
+    } finally {
+      setIsSavingTf(false);
+    }
+  }
+
   async function handleSaveTransferBookkeeping() {
     const desc = newTfDesc.trim();
     const amt = Number.parseInt(newTfAmount.replace(/[^\d]/g, ""), 10) || 0;
@@ -589,6 +753,7 @@ export function ClosingShiftWorkspace({
     setIsSavingTf(true);
     try {
       const res = await createTransferBookkeepingExpenseAction({
+        entryDate: newTfDate,
         category: newTfCategory,
         description: desc,
         amount: amt,
@@ -597,7 +762,19 @@ export function ClosingShiftWorkspace({
         toast.error(res.message);
         return;
       }
-      setTransferEntries((prev) => [res.entry!, ...prev]);
+      const created = res.entry;
+      if (created.entryDate >= tfRangeStart && created.entryDate <= tfRangeEnd) {
+        setTransferEntries((prev) => [created, ...prev]);
+      } else {
+        // Bila tanggal entri di luar filter, perluas filter otomatis agar entri langsung terlihat
+        const nextStart =
+          created.entryDate < tfRangeStart ? created.entryDate : tfRangeStart;
+        const nextEnd =
+          created.entryDate > tfRangeEnd ? created.entryDate : tfRangeEnd;
+        setTfRangeStart(nextStart);
+        setTfRangeEnd(nextEnd);
+        await handleApplyTfDateRange(nextStart, nextEnd);
+      }
       setNewTfCategory("");
       setNewTfDesc("");
       setNewTfAmount("");
@@ -698,9 +875,12 @@ export function ClosingShiftWorkspace({
 
       setActiveReportNo(res.report.reportNo);
       setMetrics(res.report.metrics);
-      if (Array.isArray(res.report.transferBookkeepingEntries)) {
-        setTransferEntries(res.report.transferBookkeepingEntries);
-      }
+      // Pertahankan seluruh entri pembukuan TF lintas hari agar tidak ikut hilang setelah tutup shift
+      setLoadedReportTransferEntries(
+        Array.isArray(res.report.transferBookkeepingEntries)
+          ? res.report.transferBookkeepingEntries
+          : []
+      );
       setRecentReports((prev) => [res.report!, ...prev.slice(0, 14)]);
       setDraftUpdatedAt(null);
       setDraftUpdatedBy(null);
@@ -727,7 +907,7 @@ export function ClosingShiftWorkspace({
     setClosingNotes(report.closingNotes);
     setIncomes(Array.isArray(report.incomes) ? report.incomes : []);
     setExpenses(Array.isArray(report.expenses) ? report.expenses : []);
-    setTransferEntries(
+    setLoadedReportTransferEntries(
       Array.isArray(report.transferBookkeepingEntries)
         ? report.transferBookkeepingEntries
         : []
@@ -738,8 +918,8 @@ export function ClosingShiftWorkspace({
   }
 
   function handleAppendTfSummaryToClosingNotes() {
-    if (transferEntries.length === 0) return;
-    const summaryLine = `[Info TF Non-Laci]: ${transferEntries
+    if (shiftTransferEntries.length === 0) return;
+    const summaryLine = `[Info TF Non-Laci]: ${shiftTransferEntries
       .map((e) => `${e.description} (${formatRupiah(e.amount)})`)
       .join(", ")} • Total TF: ${formatRupiah(totalTransferExpenses)}`;
     if (closingNotes.includes(summaryLine)) {
@@ -774,7 +954,7 @@ export function ClosingShiftWorkspace({
       netSales: metrics.netSales,
       incomes,
       expenses,
-      transferBookkeepingEntries: transferEntries,
+      transferBookkeepingEntries: shiftTransferEntries,
       closingNotes: closingNotes.trim(),
     });
   }
@@ -1402,7 +1582,7 @@ export function ClosingShiftWorkspace({
           </div>
           <div className="flex justify-between text-sky-700 dark:text-sky-400">
             <span>
-              (i) Input Pembukuan TF ({transferEntries.length} item — Non-Laci)
+              (i) Pembukuan TF Shift Ini ({shiftTransferEntries.length} item — Non-Laci)
             </span>
             <span className="font-semibold">
               {formatRupiah(totalTransferExpenses)}
@@ -1439,11 +1619,11 @@ export function ClosingShiftWorkspace({
           </div>
         </div>
 
-        {transferEntries.length > 0 && (
+        {shiftTransferEntries.length > 0 && (
           <div className="rounded-xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 p-3.5 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-sky-900 dark:text-sky-200">
-                Info Pengeluaran TF Masuk Pembukuan ({transferEntries.length}{" "}
+                Info Pengeluaran TF Shift Ini ({shiftTransferEntries.length}{" "}
                 item — Non-Laci): {formatRupiah(totalTransferExpenses)}
               </span>
               <Button
@@ -1457,7 +1637,7 @@ export function ClosingShiftWorkspace({
               </Button>
             </div>
             <ul className="space-y-1 text-slate-700 dark:text-slate-300 tabular-nums">
-              {transferEntries.map((entry) => (
+              {shiftTransferEntries.map((entry) => (
                 <li key={entry.id} className="flex justify-between gap-2">
                   <span>
                     • {entry.description}{" "}
@@ -1519,123 +1699,385 @@ export function ClosingShiftWorkspace({
     </Card>
   );
 
-  const renderTransferBookkeepingCard = () => (
-    <Card className="border-sky-200 dark:border-sky-900/70 shadow-2xs">
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base font-bold">
-              <BookOpen className="h-4 w-4 text-[#1B5E86]" />
-              Input Pembukuan (Pengeluaran Transfer / TF)
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Khusus pengeluaran via <strong>Transfer (TF)</strong>. Data
-              langsung tercatat ke Backend Admin (Jurnal, Laba Rugi, Arus Kas)
-              dan <strong>tidak memengaruhi</strong> perhitungan kas laci maupun
-              nominal penerimaan order.
-            </CardDescription>
-          </div>
-          <Badge
-            variant="outline"
-            className="border-sky-300 text-sky-800 dark:border-sky-700 dark:text-sky-300 tabular-nums"
-          >
-            Total TF: {formatRupiah(totalTransferExpenses)}
-          </Badge>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="space-y-2.5">
-          {renderExpenseCategorySelector({
-            ariaLabel: "Kategori Input Pembukuan Transfer",
-            placeholder: "-- Pilih Kategori Pengeluaran (TF) --",
-            value: newTfCategory,
-            disabled: isSavingTf,
-            onChange: setNewTfCategory,
-          })}
+  const renderTransferBookkeepingCard = () => {
+    const todayYmd = toWibYmd();
+    const monthRange = getDefaultMonthToDateRangeWIB();
+    const sevenDaysStart = toWibYmd(
+      new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
+    );
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-            <div className="sm:col-span-6">
-              <Input
-                placeholder="Keterangan transfer (cth: Supplier daging, Listrik)"
-                value={newTfDesc}
-                disabled={isSavingTf}
-                onChange={(e) => setNewTfDesc(e.target.value)}
-                className="min-h-11"
-              />
+    return (
+      <Card className="border-sky-200 dark:border-sky-900/70 shadow-2xs">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base font-bold">
+                <BookOpen className="h-4 w-4 text-[#1B5E86]" />
+                Input Pembukuan (Pengeluaran Transfer / TF)
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Tersimpan permanen di Backend Admin (tidak hilang saat tutup shift),
+                dapat diedit/dihapus, dengan{" "}
+                <strong>Sub Total per hari &amp; Grand Total akumulasi otomatis</strong>.
+              </CardDescription>
             </div>
-            <div className="sm:col-span-6 flex gap-2">
-              <Input
-                type="number"
-                min={0}
-                step={1000}
-                placeholder="Nominal TF (Rp)"
-                value={newTfAmount}
-                disabled={isSavingTf}
-                onChange={(e) => setNewTfAmount(e.target.value)}
-                className="min-h-11 tabular-nums"
+            <div className="rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 px-3.5 py-2 text-right">
+              <div className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
+                Grand Total ({tfRangeStart} s/d {tfRangeEnd})
+              </div>
+              <div className="text-lg font-extrabold text-[#1B5E86] dark:text-sky-200 tabular-nums">
+                {formatRupiah(transferBookkeepingSummary.grandTotal)}
+              </div>
+              <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                {transferBookkeepingSummary.totalCount} entri •{" "}
+                {transferBookkeepingSummary.daysCount} hari tercatat
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Filter Rentang Tanggal + Preset Cepat */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <CalendarRange className="h-3.5 w-3.5 text-[#1B5E86]" />
+                Periode:
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isLoadingTfRange}
+                variant={
+                  tfRangeStart === monthRange.startDate &&
+                  tfRangeEnd === monthRange.endDate
+                    ? "default"
+                    : "outline"
+                }
+                onClick={() =>
+                  void handleApplyTfDateRange(
+                    monthRange.startDate,
+                    monthRange.endDate
+                  )
+                }
+                className="min-h-9 text-xs"
+              >
+                Bulan Ini (Tgl 1 – Hari Ini)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isLoadingTfRange}
+                variant={
+                  tfRangeStart === sevenDaysStart && tfRangeEnd === todayYmd
+                    ? "default"
+                    : "outline"
+                }
+                onClick={() =>
+                  void handleApplyTfDateRange(sevenDaysStart, todayYmd)
+                }
+                className="min-h-9 text-xs"
+              >
+                7 Hari
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isLoadingTfRange}
+                variant={
+                  tfRangeStart === todayYmd && tfRangeEnd === todayYmd
+                    ? "default"
+                    : "outline"
+                }
+                onClick={() => void handleApplyTfDateRange(todayYmd, todayYmd)}
+                className="min-h-9 text-xs"
+              >
+                Hari Ini
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="Tanggal mulai pembukuan"
+                value={tfRangeStart}
+                onChange={(e) => setTfRangeStart(e.target.value)}
+                className="min-h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+              <span className="text-xs text-slate-400">s/d</span>
+              <input
+                type="date"
+                aria-label="Tanggal akhir pembukuan"
+                value={tfRangeEnd}
+                onChange={(e) => setTfRangeEnd(e.target.value)}
+                className="min-h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-900 dark:text-slate-100"
               />
               <Button
                 type="button"
-                disabled={isSavingTf}
-                onClick={() => void handleSaveTransferBookkeeping()}
-                className="min-h-11 shrink-0 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingTfRange}
+                onClick={() =>
+                  void handleApplyTfDateRange(tfRangeStart, tfRangeEnd)
+                }
+                className="min-h-9 text-xs"
               >
-                <Plus className="mr-1.5 h-4 w-4" />
-                {isSavingTf ? "Menyimpan..." : "Simpan ke Pembukuan"}
+                {isLoadingTfRange ? "Memuat..." : "Terapkan"}
               </Button>
             </div>
           </div>
-        </div>
 
-        {transferEntries.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            Belum ada Input Pembukuan (TF) hari ini untuk outlet ini.
+          {/* Form Tambah Input Pembukuan TF */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
+            {renderExpenseCategorySelector({
+              ariaLabel: "Kategori Input Pembukuan Transfer",
+              placeholder: "-- Pilih Kategori Pengeluaran (TF) --",
+              value: newTfCategory,
+              disabled: isSavingTf,
+              onChange: setNewTfCategory,
+            })}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+              <div className="sm:col-span-3">
+                <input
+                  type="date"
+                  aria-label="Tanggal Pembukuan TF"
+                  value={newTfDate}
+                  disabled={isSavingTf}
+                  onChange={(e) => setNewTfDate(e.target.value)}
+                  className="min-h-11 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <Input
+                  placeholder="Keterangan transfer (cth: Supplier daging, Listrik)"
+                  value={newTfDesc}
+                  disabled={isSavingTf}
+                  onChange={(e) => setNewTfDesc(e.target.value)}
+                  className="min-h-11"
+                />
+              </div>
+              <div className="sm:col-span-5 flex gap-2">
+                <Input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  placeholder="Nominal TF (Rp)"
+                  value={newTfAmount}
+                  disabled={isSavingTf}
+                  onChange={(e) => setNewTfAmount(e.target.value)}
+                  className="min-h-11 tabular-nums"
+                />
+                <Button
+                  type="button"
+                  disabled={isSavingTf}
+                  onClick={() => void handleSaveTransferBookkeeping()}
+                  className="min-h-11 shrink-0 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
+                >
+                  <Plus className="mr-1.5 h-4 w-4" />
+                  {isSavingTf ? "Menyimpan..." : "Simpan"}
+                </Button>
+              </div>
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-500 dark:text-slate-400">
-                <tr>
-                  <th className="px-4 py-2.5 font-semibold">No. Jurnal</th>
-                  <th className="px-4 py-2.5 font-semibold">
-                    Kategori &amp; Keterangan
-                  </th>
-                  <th className="px-4 py-2.5 font-semibold">Waktu &amp; Pelaku</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">
-                    Nominal TF
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {transferEntries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="px-4 py-2.5 font-mono text-xs font-semibold text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                      {entry.journalNo}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <Badge variant="secondary" className="mb-1 text-[11px]">
-                        {entry.category}
+
+          {/* Daftar Dikelompokkan Per Hari + Sub Total Harian */}
+          {transferBookkeepingSummary.dailyGroups.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              Belum ada Input Pembukuan (TF) pada rentang {tfRangeStart} s/d{" "}
+              {tfRangeEnd}.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {transferBookkeepingSummary.dailyGroups.map((group) => (
+                <div
+                  key={group.entryDate}
+                  className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/80 px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {formatDateHeadingWIB(group.entryDate)}
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">
+                        {group.entries.length} entri
                       </Badge>
-                      <p className="font-semibold text-slate-900 dark:text-slate-100">
-                        {entry.description}
-                      </p>
-                    </td>
-                    <td className="px-4 py-2.5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      <div>{formatDateTimeWIB(entry.createdAt)}</div>
-                      <div>Oleh: {entry.actorName}</div>
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-bold text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap">
-                      {formatRupiah(entry.amount)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
+                    </div>
+                    <div className="text-xs sm:text-sm font-extrabold text-[#1B5E86] dark:text-sky-300 tabular-nums">
+                      Sub Total Hari: {formatRupiah(group.dailySubtotal)}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                    {group.entries.map((entry) => {
+                      const isEditing = editingTfId === entry.id;
+                      const isConfirmDelete = confirmDeleteTfId === entry.id;
+
+                      if (isEditing) {
+                        return (
+                          <div
+                            key={entry.id}
+                            className="space-y-2.5 bg-sky-50/50 dark:bg-sky-950/20 p-3.5"
+                          >
+                            <div className="flex items-center justify-between text-xs font-bold text-sky-900 dark:text-sky-200">
+                              <span>Edit Entri {entry.journalNo}</span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingTfId(null)}
+                                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                              <input
+                                type="date"
+                                value={editTfDate}
+                                onChange={(e) => setEditTfDate(e.target.value)}
+                                className="sm:col-span-3 min-h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
+                              />
+                              <select
+                                value={editTfCategory}
+                                onChange={(e) =>
+                                  setEditTfCategory(e.target.value)
+                                }
+                                className="sm:col-span-3 min-h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
+                              >
+                                {expenseCategories.map((c) => (
+                                  <option key={c.id} value={c.name}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <Input
+                                value={editTfDesc}
+                                onChange={(e) => setEditTfDesc(e.target.value)}
+                                className="sm:col-span-3 min-h-10 text-xs"
+                              />
+                              <Input
+                                type="number"
+                                min={1}
+                                value={editTfAmount}
+                                onChange={(e) =>
+                                  setEditTfAmount(e.target.value)
+                                }
+                                className="sm:col-span-3 min-h-10 text-xs tabular-nums"
+                              />
+                            </div>
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isSavingTf}
+                                onClick={() => setEditingTfId(null)}
+                                className="min-h-9 text-xs"
+                              >
+                                Batal
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={isSavingTf}
+                                onClick={() =>
+                                  void handleSaveEditTfEntry(entry.id)
+                                }
+                                className="min-h-9 bg-emerald-700 text-white hover:bg-emerald-800 text-xs font-semibold"
+                              >
+                                <Save className="mr-1 h-3.5 w-3.5" />
+                                Simpan Perubahan
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                                {entry.journalNo}
+                              </span>
+                              <Badge variant="secondary" className="text-[11px]">
+                                {entry.category}
+                              </Badge>
+                            </div>
+                            <p className="font-semibold text-slate-900 dark:text-slate-100">
+                              {entry.description}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Input: {formatDateTimeWIB(entry.createdAt)} • Oleh:{" "}
+                              {entry.actorName}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 tabular-nums">
+                              {formatRupiah(entry.amount)}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isSavingTf}
+                              onClick={() => handleStartEditTfEntry(entry)}
+                              className="min-h-9 px-2.5 text-xs"
+                            >
+                              <Edit3 className="mr-1 h-3.5 w-3.5" />
+                              Edit
+                            </Button>
+                            {isConfirmDelete ? (
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="destructive"
+                                  disabled={isSavingTf}
+                                  onClick={() =>
+                                    void handleDeleteTfEntry(entry.id)
+                                  }
+                                  className="min-h-9 px-2.5 text-xs"
+                                >
+                                  Konfirmasi Hapus
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setConfirmDeleteTfId(null)}
+                                  className="min-h-9 px-2 text-xs"
+                                >
+                                  Batal
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={isSavingTf}
+                                onClick={() => setConfirmDeleteTfId(entry.id)}
+                                className="min-h-9 px-2 text-rose-600 hover:text-rose-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  };
 
   const renderRecentHistoryCard = () =>
     recentReports.length > 0 ? (
@@ -1930,7 +2372,7 @@ export function ClosingShiftWorkspace({
                 closingNotes={closingNotes}
                 incomes={incomes}
                 expenses={expenses}
-                transferEntries={transferEntries}
+                transferEntries={shiftTransferEntries}
                 metrics={metrics}
               />
             </div>

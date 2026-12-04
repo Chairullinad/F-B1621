@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { CheckCircle2, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,8 +10,24 @@ import { formatRupiah, roundRupiah } from "@/lib/money";
 import {
   approveOrRejectStockOpnameAction,
   submitBlindStockOpnameAction,
+  syncIngredientStorageStockAction,
   type StockOpnamePageData,
 } from "@/server/inventory";
+
+interface LocationDraftEntry {
+  gudang: string;
+  dapur: string;
+  bar: string;
+}
+
+interface StoredOpnameDraft {
+  counts: Record<string, string>;
+  locationCounts: Record<string, LocationDraftEntry>;
+  useLocationBreakdown: Record<string, boolean>;
+  signature: string;
+  notes: string;
+  savedAt: string;
+}
 
 export function OpnameManager({
   initialData,
@@ -20,31 +37,202 @@ export function OpnameManager({
   const router = useRouter();
   const [isPending, startTransition] = React.useTransition();
 
+  const draftStorageKey = `1621_opname_draft_v1_${initialData.outletId}`;
+
   const [counts, setCounts] = React.useState<Record<string, string>>({});
-  const [signature, setSignature] = React.useState("Andi Pratama");
+  const [locationCounts, setLocationCounts] = React.useState<
+    Record<string, LocationDraftEntry>
+  >({});
+  const [useLocationBreakdown, setUseLocationBreakdown] = React.useState<
+    Record<string, boolean>
+  >({});
+  const [signature, setSignature] = React.useState("Staff Gudang");
   const [notes, setNotes] = React.useState("");
+  const [draftSavedAt, setDraftSavedAt] = React.useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [selectedCategory, setSelectedCategory] = React.useState("all");
+
+  React.useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(draftStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<StoredOpnameDraft>;
+      if (parsed.counts && typeof parsed.counts === "object") {
+        setCounts(parsed.counts);
+      }
+      if (parsed.locationCounts && typeof parsed.locationCounts === "object") {
+        setLocationCounts(parsed.locationCounts);
+      }
+      if (
+        parsed.useLocationBreakdown &&
+        typeof parsed.useLocationBreakdown === "object"
+      ) {
+        setUseLocationBreakdown(parsed.useLocationBreakdown);
+      }
+      if (typeof parsed.signature === "string" && parsed.signature.trim()) {
+        setSignature(parsed.signature);
+      }
+      if (typeof parsed.notes === "string") {
+        setNotes(parsed.notes);
+      }
+      if (typeof parsed.savedAt === "string") {
+        setDraftSavedAt(parsed.savedAt);
+      }
+    } catch {
+      // Abaikan error parse storage
+    }
+  }, [draftStorageKey]);
+
+  const categories = React.useMemo(() => {
+    const set = new Set(initialData.ingredients.map((i) => i.category));
+    return Array.from(set).sort();
+  }, [initialData.ingredients]);
+
+  const filteredIngredients = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return initialData.ingredients.filter((ing) => {
+      if (selectedCategory !== "all" && ing.category !== selectedCategory) {
+        return false;
+      }
+      if (q && !ing.name.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [initialData.ingredients, searchQuery, selectedCategory]);
 
   const totalItems = initialData.ingredients.length;
-  const filledCount = initialData.ingredients.filter(
-    (ing) => Boolean(counts[ing.id]?.trim())
+  const filledCount = initialData.ingredients.filter((ing) =>
+    Boolean(counts[ing.id]?.trim())
   ).length;
   const progressPct =
     totalItems > 0 ? Math.round((filledCount / totalItems) * 100) : 0;
 
+  function persistDraftToLocalStorage(
+    nextCounts: Record<string, string>,
+    nextLocs: Record<string, LocationDraftEntry>,
+    nextFlags: Record<string, boolean>,
+    nextSignature: string,
+    nextNotes: string
+  ) {
+    try {
+      const nowIso = new Date().toISOString();
+      const payload: StoredOpnameDraft = {
+        counts: nextCounts,
+        locationCounts: nextLocs,
+        useLocationBreakdown: nextFlags,
+        signature: nextSignature,
+        notes: nextNotes,
+        savedAt: nowIso,
+      };
+      window.localStorage.setItem(draftStorageKey, JSON.stringify(payload));
+      setDraftSavedAt(nowIso);
+    } catch {
+      // Abaikan bila localStorage terbatas
+    }
+  }
+
   function handleCountChange(id: string, value: string) {
-    setCounts((prev) => ({
-      ...prev,
-      [id]: value,
-    }));
+    setCounts((prev) => {
+      const next = { ...prev, [id]: value };
+      persistDraftToLocalStorage(
+        next,
+        locationCounts,
+        useLocationBreakdown,
+        signature,
+        notes
+      );
+      return next;
+    });
+  }
+
+  function handleLocationPartChange(
+    id: string,
+    part: keyof LocationDraftEntry,
+    value: string
+  ) {
+    setLocationCounts((prev) => {
+      const cur = prev[id] ?? { gudang: "", dapur: "", bar: "" };
+      const updatedEntry: LocationDraftEntry = { ...cur, [part]: value };
+      const nextLocs = { ...prev, [id]: updatedEntry };
+
+      const sum =
+        (Number(updatedEntry.gudang) || 0) +
+        (Number(updatedEntry.dapur) || 0) +
+        (Number(updatedEntry.bar) || 0);
+      const hasAny =
+        updatedEntry.gudang.trim() !== "" ||
+        updatedEntry.dapur.trim() !== "" ||
+        updatedEntry.bar.trim() !== "";
+      const nextTotalStr = hasAny ? String(Number(sum.toFixed(3))) : "";
+
+      setCounts((prevCounts) => {
+        const nextCounts = { ...prevCounts, [id]: nextTotalStr };
+        persistDraftToLocalStorage(
+          nextCounts,
+          nextLocs,
+          useLocationBreakdown,
+          signature,
+          notes
+        );
+        return nextCounts;
+      });
+      return nextLocs;
+    });
+  }
+
+  function toggleRowBreakdown(ing: StockOpnamePageData["ingredients"][number]) {
+    setUseLocationBreakdown((prev) => {
+      const nextVal = !prev[ing.id];
+      const nextFlags = { ...prev, [ing.id]: nextVal };
+      if (nextVal && !locationCounts[ing.id]) {
+        const initLoc: LocationDraftEntry = {
+          gudang: String(ing.storage_stock.gudang),
+          dapur: String(ing.storage_stock.dapur),
+          bar: String(ing.storage_stock.bar),
+        };
+        setLocationCounts((prevLocs) => ({ ...prevLocs, [ing.id]: initLoc }));
+      }
+      persistDraftToLocalStorage(
+        counts,
+        locationCounts,
+        nextFlags,
+        signature,
+        notes
+      );
+      return nextFlags;
+    });
   }
 
   function handleSaveDraft() {
+    persistDraftToLocalStorage(
+      counts,
+      locationCounts,
+      useLocationBreakdown,
+      signature,
+      notes
+    );
     toast.success(
-      `Draft Stock Opname (${filledCount}/${totalItems} bahan) berhasil disimpan sementara.`
+      `Draft Stock Opname (${filledCount}/${totalItems} bahan) tersimpan di perangkat ini.`
     );
   }
 
-  function handleSubmitOpname() {
+  function handleResetDraft() {
+    setCounts({});
+    setLocationCounts({});
+    setUseLocationBreakdown({});
+    setNotes("");
+    setDraftSavedAt(null);
+    try {
+      window.localStorage.removeItem(draftStorageKey);
+    } catch {
+      // Abaikan
+    }
+    toast.info("Draft hitungan opname dibersihkan.");
+  }
+
+  function handleSubmitOpname(autoApprove: boolean) {
     if (filledCount < totalItems) {
       toast.error(
         `Masih ada ${totalItems - filledCount} bahan baku yang belum dihitung fisik!`
@@ -53,15 +241,32 @@ export function OpnameManager({
     }
 
     startTransition(async () => {
-      const payload = initialData.ingredients.map((ing) => ({
-        ingredientId: ing.id,
-        physicalQty: Number(counts[ing.id] ?? 0),
-      }));
+      const payload = initialData.ingredients.map((ing) => {
+        const useLoc = Boolean(useLocationBreakdown[ing.id]);
+        const loc = locationCounts[ing.id];
+        if (useLoc && loc) {
+          const gudangQty = Number(loc.gudang || 0);
+          const dapurQty = Number(loc.dapur || 0);
+          const barQty = Number(loc.bar || 0);
+          return {
+            ingredientId: ing.id,
+            physicalQty: Number((gudangQty + dapurQty + barQty).toFixed(3)),
+            gudangQty,
+            dapurQty,
+            barQty,
+          };
+        }
+        return {
+          ingredientId: ing.id,
+          physicalQty: Number(counts[ing.id] ?? 0),
+        };
+      });
 
       const res = await submitBlindStockOpnameAction({
         counts: payload,
         notes,
         digitalSignature: signature,
+        autoApprove,
       });
 
       if (!res.ok) {
@@ -70,7 +275,7 @@ export function OpnameManager({
       }
 
       toast.success(res.message);
-      setCounts({});
+      handleResetDraft();
       router.refresh();
     });
   }
@@ -90,17 +295,40 @@ export function OpnameManager({
     });
   }
 
+  function handleSyncLocations(mode: "total_to_location" | "location_to_total") {
+    startTransition(async () => {
+      const res = await syncIngredientStorageStockAction({ mode });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
   return (
     <div className="space-y-6">
-      {/* Header (Blind Count Mode) */}
+      {/* Header (Blind Count Mode + Sinkronisasi Lokasi) */}
       <div className="rounded-xl bg-[#1E88E5] p-5 text-white shadow-2xs">
-        <h3 className="text-lg font-bold">
-          Stock Opname — Blind Count Mode
-        </h3>
-        <p className="mt-0.5 text-xs text-amber-50 sm:text-sm">
-          Anda TIDAK melihat stok sistem sebelum mengisi. Isi sesuai hitungan
-          fisik aktual di gudang/dapur.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-bold">
+              Stock Opname — Hitung Stok &amp; Sinkronisasi Inventory
+            </h3>
+            <p className="mt-0.5 text-xs text-sky-50 sm:text-sm">
+              Isi Qty Fisik langsung atau aktifkan rincian{" "}
+              <strong>Gudang + Dapur + Bar</strong> per bahan. Saat disetujui,{" "}
+              <strong>Stok Total, Lokasi G/D/B, &amp; Stok Menu (BOM)</strong>{" "}
+              otomatis tersinkron.
+            </p>
+          </div>
+          {draftSavedAt && (
+            <span className="rounded-full bg-white/20 px-3 py-1 text-[11px] font-semibold">
+              Draft tersimpan lokal
+            </span>
+          )}
+        </div>
         <div className="mt-3 text-xs font-semibold">
           Progress Hitung Fisik:{" "}
           <strong>
@@ -116,22 +344,97 @@ export function OpnameManager({
         </div>
       </div>
 
+      {/* Banner Sinkronisasi Stok Total vs Lokasi G/D/B */}
+      {initialData.unsyncedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/40 p-4 text-xs sm:text-sm text-amber-950 dark:text-amber-200">
+          <div>
+            <p className="font-bold">
+              Terdeteksi {initialData.unsyncedCount} bahan baku dengan rincian{" "}
+              Gudang/Dapur/Bar belum sinkron terhadap Stok Total.
+            </p>
+            <p className="mt-0.5 text-xs opacity-90">
+              Pilih sinkronkan dari hasil Opname/Stok Total ke lokasi, atau hitung ulang Stok Total dari penjumlahan G+D+B.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isPending}
+              onClick={() => handleSyncLocations("total_to_location")}
+              className="min-h-10 bg-amber-600 text-white hover:bg-amber-700 font-semibold"
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              Sinkronkan Lokasi ke Stok Total
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isPending}
+              onClick={() => handleSyncLocations("location_to_total")}
+              className="min-h-10 font-semibold"
+            >
+              Hitung Stok Total = G+D+B
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Filter & Pencarian */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-2xs">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari bahan baku opname..."
+            className="min-h-10 pl-9"
+          />
+        </div>
+        <select
+          aria-label="Filter kategori opname"
+          value={selectedCategory}
+          onChange={(e) => setSelectedCategory(e.target.value)}
+          className="min-h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+        >
+          <option value="all">Semua Kategori ({totalItems})</option>
+          {categories.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
+          ))}
+        </select>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={isPending || filledCount === 0}
+          onClick={handleResetDraft}
+          className="min-h-10 text-xs"
+        >
+          <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+          Reset Draft
+        </Button>
+      </div>
+
       {/* Tabel Input Blind Count */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-xs font-bold text-slate-500 dark:text-slate-400">
-                <th className="px-3 py-2.5">Bahan Baku</th>
+                <th className="px-3 py-2.5">Bahan Baku &amp; Sinkron</th>
                 <th className="px-3 py-2.5">Kategori</th>
                 <th className="px-3 py-2.5">Satuan</th>
-                <th className="px-3 py-2.5">Qty Fisik (Blind Input)</th>
+                <th className="px-3 py-2.5">Qty Fisik / Hitung G+D+B</th>
                 <th className="px-3 py-2.5">Selisih vs Sistem</th>
                 <th className="px-3 py-2.5 text-right">Nilai Rupiah Selisih</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.ingredients.map((ing) => {
+              {filteredIngredients.map((ing) => {
                 const rawVal = counts[ing.id];
                 const hasVal = rawVal !== undefined && rawVal.trim() !== "";
                 const phys = hasVal ? Number(rawVal) : null;
@@ -143,11 +446,40 @@ export function OpnameManager({
                   selisih !== null
                     ? roundRupiah(selisih * ing.unit_cost)
                     : null;
+                const showLoc = Boolean(useLocationBreakdown[ing.id]);
+                const loc = locationCounts[ing.id] ?? {
+                  gudang: "",
+                  dapur: "",
+                  bar: "",
+                };
 
                 return (
-                  <tr key={ing.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                    <td className="px-3 py-2.5 font-bold text-slate-900 dark:text-slate-100">
-                      {ing.name}
+                  <tr
+                    key={ing.id}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                  >
+                    <td className="px-3 py-2.5">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {ing.name}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span
+                          className={
+                            ing.is_synced
+                              ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+                              : "text-amber-700 dark:text-amber-400 font-semibold"
+                          }
+                        >
+                          {ing.is_synced ? "Sinkron" : "Perlu Sinkron"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleRowBreakdown(ing)}
+                          className="text-[#1E88E5] hover:underline font-semibold cursor-pointer"
+                        >
+                          {showLoc ? "Input Total Langsung" : "+ Rincian G/D/B"}
+                        </button>
+                      </div>
                     </td>
                     <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">
                       {ing.category}
@@ -156,17 +488,76 @@ export function OpnameManager({
                       {ing.unit}
                     </td>
                     <td className="px-3 py-2.5">
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        value={rawVal ?? ""}
-                        onChange={(e) =>
-                          handleCountChange(ing.id, e.target.value)
-                        }
-                        placeholder="?"
-                        className="w-28 rounded-lg border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-center text-sm font-extrabold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      />
+                      {showLoc ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <label className="text-[10px] font-semibold text-slate-500">
+                            G:
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              value={loc.gudang}
+                              onChange={(e) =>
+                                handleLocationPartChange(
+                                  ing.id,
+                                  "gudang",
+                                  e.target.value
+                                )
+                              }
+                              className="ml-1 w-16 rounded border border-sky-400 bg-sky-50 dark:bg-sky-950/40 px-1.5 py-1 text-center text-xs font-bold"
+                            />
+                          </label>
+                          <label className="text-[10px] font-semibold text-slate-500">
+                            D:
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              value={loc.dapur}
+                              onChange={(e) =>
+                                handleLocationPartChange(
+                                  ing.id,
+                                  "dapur",
+                                  e.target.value
+                                )
+                              }
+                              className="ml-1 w-16 rounded border border-sky-400 bg-sky-50 dark:bg-sky-950/40 px-1.5 py-1 text-center text-xs font-bold"
+                            />
+                          </label>
+                          <label className="text-[10px] font-semibold text-slate-500">
+                            B:
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              value={loc.bar}
+                              onChange={(e) =>
+                                handleLocationPartChange(
+                                  ing.id,
+                                  "bar",
+                                  e.target.value
+                                )
+                              }
+                              className="ml-1 w-16 rounded border border-sky-400 bg-sky-50 dark:bg-sky-950/40 px-1.5 py-1 text-center text-xs font-bold"
+                            />
+                          </label>
+                          <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                            = {rawVal || "0"}
+                          </span>
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          value={rawVal ?? ""}
+                          onChange={(e) =>
+                            handleCountChange(ing.id, e.target.value)
+                          }
+                          placeholder="?"
+                          className="w-28 rounded-lg border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-center text-sm font-extrabold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      )}
                     </td>
                     <td className="px-3 py-2.5">
                       {selisih === null ? (
@@ -197,7 +588,9 @@ export function OpnameManager({
                           + {formatRupiah(nilai)}
                         </span>
                       ) : (
-                        <span className="text-emerald-700 dark:text-emerald-400">Rp 0</span>
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Rp 0
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -235,23 +628,40 @@ export function OpnameManager({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
             onClick={handleSaveDraft}
             disabled={isPending}
+            className="min-h-11"
           >
             Simpan Draft
           </Button>
           <Button
             type="button"
+            variant={initialData.currentRole === "owner" ? "outline" : "default"}
             disabled={isPending}
-            onClick={handleSubmitOpname}
-            className="bg-[#1E88E5] text-white hover:bg-[#1976D2]"
+            onClick={() => handleSubmitOpname(false)}
+            className={`min-h-11 ${
+              initialData.currentRole === "owner"
+                ? ""
+                : "bg-[#1E88E5] text-white hover:bg-[#1976D2]"
+            }`}
           >
             {isPending ? "Mengirim..." : "Submit Stock Opname"}
           </Button>
+          {initialData.currentRole === "owner" && (
+            <Button
+              type="button"
+              disabled={isPending}
+              onClick={() => handleSubmitOpname(true)}
+              className="min-h-11 bg-emerald-700 text-white hover:bg-emerald-800 font-bold"
+            >
+              <CheckCircle2 className="mr-1.5 h-4 w-4" />
+              {isPending ? "Menyinkronkan..." : "Submit & Langsung Sinkronkan Stok"}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -295,7 +705,7 @@ export function OpnameManager({
                         {opn.status === "waiting_approval"
                           ? "Menunggu Approval Owner"
                           : opn.status === "approved"
-                            ? "Approved & Stok Disesuaikan"
+                            ? "Approved & Stok Tersinkron"
                             : "Ditolak"}
                       </span>
                     </div>
@@ -336,7 +746,7 @@ export function OpnameManager({
                       onClick={() => handleDecision(opn.id, "approved")}
                       className="bg-emerald-600 text-white hover:bg-emerald-700"
                     >
-                      ✓ Approve &amp; Sesuaikan Stok + Jurnal
+                      ✓ Approve &amp; Sinkronkan Stok + Jurnal
                     </Button>
                     <Button
                       type="button"
@@ -357,4 +767,3 @@ export function OpnameManager({
     </div>
   );
 }
-

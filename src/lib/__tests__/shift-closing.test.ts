@@ -6,6 +6,8 @@ import {
   buildDefaultShiftExpenseCategoryOptions,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
+  getDefaultMonthToDateRangeWIB,
+  groupTransferBookkeepingByDate,
   isValidExpenseCategoryName,
   isValidShiftExpenseCategory,
   mapShiftExpenseCategoryToAccounting,
@@ -307,5 +309,54 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(metrics.cashRevenue, 100000);
     assert.equal(metrics.cashRefundTotal, 25000);
     assert.equal(metrics.netSales, 75000);
+  });
+
+  it("mengelompokkan pembukuan TF per hari dengan Sub Total harian & Grand Total akumulasi bertahap", () => {
+    const mtd = getDefaultMonthToDateRangeWIB(new Date("2026-12-14T10:00:00+07:00"));
+    assert.deepEqual(mtd, {
+      startDate: "2026-12-01",
+      endDate: "2026-12-14",
+    });
+
+    const summary = groupTransferBookkeepingByDate([
+      {
+        id: "tf-1",
+        journalNo: "JV-TF-20261201-0001",
+        entryDate: "2026-12-01",
+        category: "Operasional Bahan Kitchen",
+        description: "Beras 25kg",
+        amount: 350000,
+        createdAt: "2026-12-01T04:00:00Z",
+        actorName: "Kasir A",
+      },
+      {
+        id: "tf-2",
+        journalNo: "JV-TF-20261214-0001",
+        entryDate: "2026-12-14",
+        category: "Operasional Bahan Bar",
+        description: "Susu UHT",
+        amount: 240000,
+        createdAt: "2026-12-14T05:00:00Z",
+        actorName: "Kasir B",
+      },
+      {
+        id: "tf-3",
+        journalNo: "JV-TF-20261214-0002",
+        entryDate: "2026-12-14",
+        category: "Listrik & Air",
+        description: "Token Listrik",
+        amount: 200000,
+        createdAt: "2026-12-14T06:00:00Z",
+        actorName: "Kasir B",
+      },
+    ]);
+
+    assert.equal(summary.daysCount, 2);
+    assert.equal(summary.totalCount, 3);
+    assert.equal(summary.grandTotal, 790000);
+    assert.equal(summary.dailyGroups[0]?.entryDate, "2026-12-14");
+    assert.equal(summary.dailyGroups[0]?.dailySubtotal, 440000);
+    assert.equal(summary.dailyGroups[1]?.entryDate, "2026-12-01");
+    assert.equal(summary.dailyGroups[1]?.dailySubtotal, 350000);
   });
 });

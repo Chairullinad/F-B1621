@@ -9,16 +9,19 @@ import {
   Check,
   History,
   Plus,
+  RefreshCw,
   UtensilsCrossed,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDateTimeWIB } from "@/lib/datetime";
+import { computeStorageStockDiscrepancy } from "@/lib/inventory-sync";
 import { formatRupiah, roundRupiah } from "@/lib/money";
 import {
   createIngredientAction,
   saveProductRecipeAction,
+  syncIngredientStorageStockAction,
   type InventoryPageData,
 } from "@/server/inventory";
 
@@ -65,10 +68,27 @@ export function InventoryManager({
   const lowStockItems = initialData.ingredients.filter(
     (i) => i.current_stock <= i.min_stock
   );
+  const unsyncedLocationItems = initialData.ingredients.filter(
+    (i) => !computeStorageStockDiscrepancy(i.current_stock, i.storage_stock).isSynced
+  );
   const totalInventoryValue = initialData.ingredients.reduce(
     (sum, i) => sum + roundRupiah(i.current_stock * i.unit_cost),
     0
   );
+
+  function handleSyncInventoryLocations() {
+    startTransition(async () => {
+      const res = await syncIngredientStorageStockAction({
+        mode: "total_to_location",
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
 
   function handleCreateIngredient(e: React.FormEvent) {
     e.preventDefault();
@@ -173,6 +193,32 @@ export function InventoryManager({
           <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold text-white">
             Segera Buat PO / Restock
           </span>
+        </div>
+      ) : null}
+
+      {unsyncedLocationItems.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-l-4 border-amber-500 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-950 dark:text-amber-200 shadow-2xs">
+          <span>
+            <strong>{unsyncedLocationItems.length} bahan</strong> memiliki
+            rincian Gudang/Dapur/Bar belum sama dengan Stok Total (Opname).
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isPending}
+              onClick={handleSyncInventoryLocations}
+              className="min-h-9 bg-amber-600 text-white hover:bg-amber-700 text-xs font-semibold"
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              Sinkronkan Stok (G+D+B)
+            </Button>
+            <Link href="/dashboard/opname">
+              <Button type="button" size="sm" variant="outline" className="min-h-9 text-xs">
+                Buka Stock Opname
+              </Button>
+            </Link>
+          </div>
         </div>
       ) : null}
 

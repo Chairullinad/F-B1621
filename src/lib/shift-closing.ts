@@ -510,4 +510,79 @@ export function normalizeShiftDraftRow(
   };
 }
 
+export interface TransferBookkeepingDailyGroup {
+  entryDate: string;
+  entries: TransferBookkeepingEntryView[];
+  dailySubtotal: number;
+}
+
+export interface TransferBookkeepingReportSummary {
+  dailyGroups: TransferBookkeepingDailyGroup[];
+  grandTotal: number;
+  totalCount: number;
+  daysCount: number;
+}
+
+/**
+ * Mengembalikan rentang default Bulan Berjalan WIB: tanggal 1 s/d hari ini (misal tgl 1 s/d 14),
+ * agar Grand Total pembukuan TF otomatis bertahap mengikuti update hari.
+ */
+export function getDefaultMonthToDateRangeWIB(now: Date = new Date()): {
+  startDate: string;
+  endDate: string;
+} {
+  const wibOffsetMs = 7 * 60 * 60 * 1000;
+  const todayWib = new Date(now.getTime() + wibOffsetMs)
+    .toISOString()
+    .slice(0, 10);
+  const startDate = `${todayWib.slice(0, 8)}01`;
+  return { startDate, endDate: todayWib };
+}
+
+/**
+ * Mengelompokkan entri Pembukuan Transfer (TF) per hari beserta Sub Total harian
+ * dan menghitung Grand Total akumulasi seluruh rentang tanggal.
+ */
+export function groupTransferBookkeepingByDate(
+  entries: ReadonlyArray<TransferBookkeepingEntryView>,
+  sortOrder: "desc" | "asc" = "desc"
+): TransferBookkeepingReportSummary {
+  const bucketMap = new Map<string, TransferBookkeepingEntryView[]>();
+
+  for (const entry of entries) {
+    const day = entry.entryDate?.slice(0, 10) || "1970-01-01";
+    const list = bucketMap.get(day) ?? [];
+    list.push(entry);
+    bucketMap.set(day, list);
+  }
+
+  const sortedDates = Array.from(bucketMap.keys()).sort((a, b) =>
+    sortOrder === "asc" ? a.localeCompare(b) : b.localeCompare(a)
+  );
+
+  let grandTotal = 0;
+  const dailyGroups: TransferBookkeepingDailyGroup[] = sortedDates.map(
+    (entryDate) => {
+      const dayEntries = [...(bucketMap.get(entryDate) ?? [])].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
+      const dailySubtotal = dayEntries.reduce((sum, e) => sum + e.amount, 0);
+      grandTotal += dailySubtotal;
+      return {
+        entryDate,
+        entries: dayEntries,
+        dailySubtotal,
+      };
+    }
+  );
+
+  return {
+    dailyGroups,
+    grandTotal,
+    totalCount: entries.length,
+    daysCount: dailyGroups.length,
+  };
+}
+
+
 

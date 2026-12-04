@@ -2,6 +2,12 @@
 
 import { revalidatePath, unstable_cache } from "next/cache";
 import { z } from "zod";
+import {
+  computeStorageStockDiscrepancy,
+  normalizeStorageStock,
+  reconcileStorageStockWithPhysicalTotal,
+  sumStorageStock,
+} from "@/lib/inventory-sync";
 import { roundRupiah } from "@/lib/money";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
@@ -799,6 +805,7 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
 // ============================================================================
 
 export interface StockOpnamePageData {
+  outletId: string;
   ingredients: Array<{
     id: string;
     name: string;
@@ -806,7 +813,10 @@ export interface StockOpnamePageData {
     unit: string;
     system_stock: number;
     unit_cost: number;
+    storage_stock: IngredientStorageStock;
+    is_synced: boolean;
   }>;
+  unsyncedCount: number;
   opnames: StockOpnameRow[];
   currentRole: string;
 }
@@ -818,7 +828,7 @@ export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
   const [ingRes, opnRes] = await Promise.all([
     admin
       .from("ingredients")
-      .select("id, name, category, unit, current_stock, unit_cost")
+      .select("id, name, category, unit, current_stock, unit_cost, storage_stock")
       .eq("outlet_id", staff.outletId)
       .eq("is_active", true)
       .is("deleted_at", null)
@@ -831,15 +841,29 @@ export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
       .limit(25),
   ]);
 
-  return {
-    ingredients: (ingRes.data ?? []).map((r) => ({
+  const ingredients = (ingRes.data ?? []).map((r) => {
+    const sysStock = Number(r.current_stock);
+    const storageStock = normalizeStorageStock(
+      r.storage_stock as IngredientStorageStock | null,
+      sysStock
+    );
+    const check = computeStorageStockDiscrepancy(sysStock, storageStock);
+    return {
       id: r.id as string,
       name: r.name as string,
       category: r.category as string,
       unit: r.unit as string,
-      system_stock: Number(r.current_stock),
+      system_stock: sysStock,
       unit_cost: Number(r.unit_cost),
-    })),
+      storage_stock: storageStock,
+      is_synced: check.isSynced,
+    };
+  });
+
+  return {
+    outletId: staff.outletId,
+    ingredients,
+    unsyncedCount: ingredients.filter((i) => !i.is_synced).length,
     opnames: (opnRes.data ?? []) as StockOpnameRow[],
     currentRole: staff.role,
   };
@@ -851,13 +875,115 @@ const submitOpnameSchema = z.object({
       z.object({
         ingredientId: z.string().uuid(),
         physicalQty: z.number().min(0, "Qty fisik tidak boleh negatif."),
+        gudangQty: z.number().min(0).optional(),
+        dapurQty: z.number().min(0).optional(),
+        barQty: z.number().min(0).optional(),
       })
     )
     .min(1, "Minimal 1 bahan baku harus dihitung."),
   notes: z.string().trim().max(300).optional(),
   photoEvidenceNote: z.string().trim().max(200).optional(),
   digitalSignature: z.string().trim().min(2, "Tanda tangan digital (nama terang) wajib diisi."),
+  autoApprove: z.boolean().optional(),
 });
+
+async function applyApprovedOpnameToIngredients(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  userId: string;
+  opnameNo: string;
+  items: ReadonlyArray<StockOpnameItemJson>;
+  totalVarianceAmount: number;
+}): Promise<number> {
+  const { admin, outletId, userId, opnameNo, items, totalVarianceAmount } = params;
+  const ingIds = items.map((i) => i.ingredient_id);
+  const { data: currentIngs } = await admin
+    .from("ingredients")
+    .select("id, current_stock, storage_stock")
+    .eq("outlet_id", outletId)
+    .in("id", ingIds);
+
+  const storageByIngId = new Map<string, IngredientStorageStock>();
+  for (const row of currentIngs ?? []) {
+    storageByIngId.set(
+      String(row.id),
+      normalizeStorageStock(
+        row.storage_stock as IngredientStorageStock | null,
+        Number(row.current_stock ?? 0)
+      )
+    );
+  }
+
+  let updatedCount = 0;
+  for (const item of items) {
+    const existingStorage = storageByIngId.get(item.ingredient_id);
+    const nextStorage = reconcileStorageStockWithPhysicalTotal({
+      currentStorage: existingStorage,
+      physicalTotal: item.physical_qty,
+      explicitBreakdown: item.storage_breakdown,
+    });
+    const discrepancy = computeStorageStockDiscrepancy(
+      item.physical_qty,
+      existingStorage
+    );
+    const hasQtyVariance = Math.abs(item.variance_qty) >= 0.001;
+
+    if (!hasQtyVariance && discrepancy.isSynced) {
+      continue;
+    }
+
+    await admin
+      .from("ingredients")
+      .update({
+        current_stock: item.physical_qty,
+        storage_stock: nextStorage,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", item.ingredient_id)
+      .eq("outlet_id", outletId);
+    updatedCount += 1;
+
+    if (hasQtyVariance) {
+      await admin.from("stock_movements").insert({
+        outlet_id: outletId,
+        ingredient_id: item.ingredient_id,
+        movement_type: "opname_adjustment",
+        qty_delta: item.variance_qty,
+        stock_before: item.system_qty,
+        stock_after: item.physical_qty,
+        unit_cost: item.unit_cost,
+        total_cost: Math.abs(item.variance_amount),
+        reference_type: "stock_opname",
+        reference_id: opnameNo,
+        notes: `Penyesuaian Stock Opname ${opnameNo} (G:${nextStorage.gudang} | D:${nextStorage.dapur} | B:${nextStorage.bar})`,
+        created_by: userId,
+      });
+    }
+  }
+
+  if (totalVarianceAmount !== 0) {
+    await admin.from("accounting_journals").insert({
+      outlet_id: outletId,
+      journal_no: makeRefCode("JV-OPN"),
+      entry_date: new Date().toISOString().slice(0, 10),
+      description: `Penyesuaian Selisih Stock Opname (${opnameNo})`,
+      debit_account:
+        totalVarianceAmount < 0
+          ? "Beban Selisih Opname"
+          : "Persediaan Bahan Baku",
+      credit_account:
+        totalVarianceAmount < 0
+          ? "Persediaan Bahan Baku"
+          : "Pendapatan Selisih Opname",
+      amount: Math.abs(totalVarianceAmount),
+      source_type: "opname",
+      reference_id: opnameNo,
+      created_by: userId,
+    });
+  }
+
+  return updatedCount;
+}
 
 export async function submitBlindStockOpnameAction(
   input: z.infer<typeof submitOpnameSchema>
@@ -889,11 +1015,37 @@ export async function submitBlindStockOpnameAction(
     const ing = ingMap.get(c.ingredientId);
     if (!ing) continue;
     const systemQty = Number(ing.current_stock);
-    const physicalQty = Number(c.physicalQty.toFixed(3));
+    const hasExplicitLocations =
+      typeof c.gudangQty === "number" ||
+      typeof c.dapurQty === "number" ||
+      typeof c.barQty === "number";
+    const physicalQty = hasExplicitLocations
+      ? Number(
+          (
+            (c.gudangQty ?? 0) +
+            (c.dapurQty ?? 0) +
+            (c.barQty ?? 0)
+          ).toFixed(3)
+        )
+      : Number(c.physicalQty.toFixed(3));
+
     const varianceQty = Number((physicalQty - systemQty).toFixed(3));
     const unitCost = Number(ing.unit_cost);
     const varianceAmount = roundRupiah(varianceQty * unitCost);
     totalVarianceAmount += varianceAmount;
+
+    const currentStorage = normalizeStorageStock(ing.storage_stock, systemQty);
+    const nextStorage = reconcileStorageStockWithPhysicalTotal({
+      currentStorage,
+      physicalTotal: physicalQty,
+      explicitBreakdown: hasExplicitLocations
+        ? {
+            gudang: c.gudangQty ?? 0,
+            dapur: c.dapurQty ?? 0,
+            bar: c.barQty ?? 0,
+          }
+        : undefined,
+    });
 
     itemsJson.push({
       ingredient_id: ing.id,
@@ -904,15 +1056,21 @@ export async function submitBlindStockOpnameAction(
       variance_qty: varianceQty,
       unit_cost: unitCost,
       variance_amount: varianceAmount,
+      system_storage_stock: currentStorage,
+      storage_breakdown: nextStorage,
     });
   }
 
+  const shouldAutoApprove =
+    Boolean(parsed.data.autoApprove) && staff.role === "owner";
+
   const opnameNo = makeRefCode("OPN");
+  const nowIso = new Date().toISOString();
   const { error } = await admin.from("stock_opnames").insert({
     outlet_id: staff.outletId,
     opname_no: opnameNo,
-    opname_date: new Date().toISOString().slice(0, 10),
-    status: "waiting_approval",
+    opname_date: nowIso.slice(0, 10),
+    status: shouldAutoApprove ? "approved" : "waiting_approval",
     items_json: itemsJson,
     total_variance_amount: totalVarianceAmount,
     notes: parsed.data.notes ?? null,
@@ -920,6 +1078,9 @@ export async function submitBlindStockOpnameAction(
     digital_signature: parsed.data.digitalSignature,
     submitted_by_name: staff.fullName,
     created_by: staff.userId,
+    ...(shouldAutoApprove
+      ? { approved_by: staff.userId, approved_at: nowIso }
+      : {}),
   });
 
   if (error) {
@@ -929,11 +1090,28 @@ export async function submitBlindStockOpnameAction(
     };
   }
 
+  if (shouldAutoApprove) {
+    await applyApprovedOpnameToIngredients({
+      admin,
+      outletId: staff.outletId,
+      userId: staff.userId,
+      opnameNo,
+      items: itemsJson,
+      totalVarianceAmount,
+    });
+  }
+
   revalidatePath("/dashboard/opname");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/stok-menu");
+  revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/keuangan");
   revalidatePath("/dashboard");
   return {
     ok: true,
-    message: `Stock Opname ${opnameNo} berhasil disubmit dan menunggu approval Owner.`,
+    message: shouldAutoApprove
+      ? `Stock Opname ${opnameNo} disubmit & stok bahan baku (Total + Gudang/Dapur/Bar) langsung disinkronkan!`
+      : `Stock Opname ${opnameNo} berhasil disubmit dan menunggu approval Owner.`,
   };
 }
 
@@ -979,33 +1157,15 @@ export async function approveOrRejectStockOpnameAction(input: {
   }
 
   const items = (opname.items_json ?? []) as StockOpnameItemJson[];
-  for (const item of items) {
-    if (Math.abs(item.variance_qty) < 0.001) continue;
-
-    await admin
-      .from("ingredients")
-      .update({
-        current_stock: item.physical_qty,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", item.ingredient_id)
-      .eq("outlet_id", staff.outletId);
-
-    await admin.from("stock_movements").insert({
-      outlet_id: staff.outletId,
-      ingredient_id: item.ingredient_id,
-      movement_type: "opname_adjustment",
-      qty_delta: item.variance_qty,
-      stock_before: item.system_qty,
-      stock_after: item.physical_qty,
-      unit_cost: item.unit_cost,
-      total_cost: Math.abs(item.variance_amount),
-      reference_type: "stock_opname",
-      reference_id: opname.opname_no,
-      notes: `Penyesuaian Stock Opname ${opname.opname_no}`,
-      created_by: staff.userId,
-    });
-  }
+  const netVariance = Number(opname.total_variance_amount);
+  await applyApprovedOpnameToIngredients({
+    admin,
+    outletId: staff.outletId,
+    userId: staff.userId,
+    opnameNo: String(opname.opname_no),
+    items,
+    totalVarianceAmount: netVariance,
+  });
 
   await admin
     .from("stock_opnames")
@@ -1017,31 +1177,117 @@ export async function approveOrRejectStockOpnameAction(input: {
     })
     .eq("id", opname.id);
 
-  const netVariance = Number(opname.total_variance_amount);
-  if (netVariance !== 0) {
-    await admin.from("accounting_journals").insert({
-      outlet_id: staff.outletId,
-      journal_no: makeRefCode("JV-OPN"),
-      entry_date: new Date().toISOString().slice(0, 10),
-      description: `Penyesuaian Selisih Stock Opname (${opname.opname_no})`,
-      debit_account:
-        netVariance < 0 ? "Beban Selisih Opname" : "Persediaan Bahan Baku",
-      credit_account:
-        netVariance < 0 ? "Persediaan Bahan Baku" : "Pendapatan Selisih Opname",
-      amount: Math.abs(netVariance),
-      source_type: "opname",
-      reference_id: opname.opname_no,
-      created_by: staff.userId,
-    });
-  }
-
   revalidatePath("/dashboard/opname");
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/stok-menu");
+  revalidatePath("/dashboard/transfer-stok");
   revalidatePath("/dashboard/keuangan");
   revalidatePath("/dashboard");
   return {
     ok: true,
-    message: `Stock Opname ${opname.opname_no} di-approve! Stok bahan baku & jurnal akuntansi telah diperbarui otomatis.`,
+    message: `Stock Opname ${opname.opname_no} di-approve! Stok total, rincian Gudang/Dapur/Bar, Stok Menu & jurnal akuntansi telah disinkronkan otomatis.`,
+  };
+}
+
+/**
+ * Menyelaraskan selisih antara `current_stock` dengan `storage_stock` (Gudang + Dapur + Bar)
+ * pada seluruh bahan baku outlet aktif.
+ */
+export async function syncIngredientStorageStockAction(rawInput?: {
+  mode?: "total_to_location" | "location_to_total";
+}): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const admin = createSupabaseAdminClient();
+  const mode = rawInput?.mode ?? "total_to_location";
+
+  const { data: ingRows, error } = await admin
+    .from("ingredients")
+    .select("id, name, unit_cost, current_stock, storage_stock")
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return {
+      ok: false,
+      message: `Gagal memuat bahan baku untuk sinkronisasi: ${error.message}`,
+    };
+  }
+
+  let syncedCount = 0;
+  const nowIso = new Date().toISOString();
+  const refNo = makeRefCode("SYNC");
+
+  for (const row of ingRows ?? []) {
+    const curStock = Number(row.current_stock ?? 0);
+    const storage = normalizeStorageStock(
+      row.storage_stock as IngredientStorageStock | null,
+      curStock
+    );
+    const check = computeStorageStockDiscrepancy(curStock, storage);
+    if (check.isSynced) continue;
+
+    if (mode === "location_to_total") {
+      const nextTotal = sumStorageStock(storage);
+      const delta = Number((nextTotal - curStock).toFixed(3));
+      const unitCost = Number(row.unit_cost ?? 0);
+
+      await admin
+        .from("ingredients")
+        .update({
+          current_stock: nextTotal,
+          storage_stock: storage,
+          updated_at: nowIso,
+        })
+        .eq("id", row.id)
+        .eq("outlet_id", staff.outletId);
+
+      if (Math.abs(delta) >= 0.001) {
+        await admin.from("stock_movements").insert({
+          outlet_id: staff.outletId,
+          ingredient_id: row.id,
+          movement_type: "manual_adjustment",
+          qty_delta: delta,
+          stock_before: curStock,
+          stock_after: nextTotal,
+          unit_cost: unitCost,
+          total_cost: roundRupiah(Math.abs(delta) * unitCost),
+          reference_type: "stock_sync",
+          reference_id: refNo,
+          notes: `Sinkronisasi Total Stok = G+D+B (${nextTotal})`,
+          created_by: staff.userId,
+        });
+      }
+    } else {
+      const nextStorage = reconcileStorageStockWithPhysicalTotal({
+        currentStorage: storage,
+        physicalTotal: curStock,
+      });
+
+      await admin
+        .from("ingredients")
+        .update({
+          storage_stock: nextStorage,
+          updated_at: nowIso,
+        })
+        .eq("id", row.id)
+        .eq("outlet_id", staff.outletId);
+    }
+
+    syncedCount += 1;
+  }
+
+  revalidatePath("/dashboard/opname");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/stok-menu");
+  revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    message:
+      syncedCount === 0
+        ? "Semua bahan baku sudah sinkron antara Stok Total dan Gudang/Dapur/Bar."
+        : `Berhasil menyinkronkan ${syncedCount} bahan baku antara Stok Total & rincian Gudang/Dapur/Bar.`,
   };
 }
 
