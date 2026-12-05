@@ -7,7 +7,6 @@ import {
   Bluetooth,
   BookOpen,
   CalendarRange,
-  CheckCircle2,
   ClipboardCheck,
   Clock,
   Edit3,
@@ -42,8 +41,12 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  getAllStationPrinterStates,
   getBluetoothPrinterState,
+  printEscPosForStation,
   printEscPosOverBluetooth,
+  reconnectStationPrintersWithReport,
+  subscribeAllStationPrinterStates,
   subscribeBluetoothPrinterState,
   triggerRawBtPrint,
   tryReconnectSavedBluetoothPrinter,
@@ -56,11 +59,14 @@ import {
 } from "@/lib/escpos";
 import { formatRupiah } from "@/lib/money";
 import {
+  buildShiftClosingEscPosInputData,
   calculateShiftCashSummary,
   getDefaultMonthToDateRangeWIB,
   groupTransferBookkeepingByDate,
   isValidExpenseCategoryName,
+  pickCashierPrinterStation,
   summarizeShiftExpensesByCategory,
+  type ShiftClosingPrintableSource,
   type ShiftExpenseCategory,
   type ShiftExpenseCategoryOption,
   type TransferBookkeepingEntryView,
@@ -263,10 +269,35 @@ export function ClosingShiftWorkspace({
   const [isManagingExpenseCategory, setIsManagingExpenseCategory] =
     React.useState(false);
 
-  const [btPaperSize, setBtPaperSize] =
-    React.useState<ReceiptPaperSize>("58mm");
+  const cashierStation = React.useMemo(
+    () => pickCashierPrinterStation(initialData.printerStations ?? []),
+    [initialData.printerStations]
+  );
+
+  const [btPaperSize, setBtPaperSize] = React.useState<ReceiptPaperSize>(
+    () => cashierStation?.paperSize ?? "58mm"
+  );
   const [btPrinterState, setBtPrinterState] =
     React.useState<BluetoothPrinterState>(() => getBluetoothPrinterState());
+  const [stationBtStates, setStationBtStates] = React.useState<
+    Record<string, BluetoothPrinterState>
+  >(() => getAllStationPrinterStates());
+  const [printDialogSource, setPrintDialogSource] =
+    React.useState<SavedShiftClosingReport | null>(null);
+  const [printDialogFeedback, setPrintDialogFeedback] = React.useState<{
+    type: "success" | "info" | "error";
+    text: string;
+  } | null>(null);
+
+  const effectiveBtState = React.useMemo(() => {
+    if (cashierStation) {
+      const stationState = stationBtStates[cashierStation.id];
+      if (stationState && stationState.status !== "disconnected") {
+        return stationState;
+      }
+    }
+    return btPrinterState;
+  }, [cashierStation, stationBtStates, btPrinterState]);
 
   // Sinkronkan state ketika navigasi antar submenu memuat server prop baru
   React.useEffect(() => {
@@ -302,10 +333,41 @@ export function ClosingShiftWorkspace({
   }, [initialData]);
 
   React.useEffect(() => {
-    const unsub = subscribeBluetoothPrinterState(setBtPrinterState);
-    void tryReconnectSavedBluetoothPrinter();
-    return unsub;
-  }, []);
+    const unsubDefault = subscribeBluetoothPrinterState(setBtPrinterState);
+    const unsubStations = subscribeAllStationPrinterStates(setStationBtStates);
+
+    const reconnectPrinters = () => {
+      if (cashierStation) {
+        void reconnectStationPrintersWithReport([
+          {
+            stationId: cashierStation.id,
+            btDeviceId: cashierStation.btDeviceId,
+            btDeviceName: cashierStation.btDeviceName,
+          },
+        ]);
+      }
+      void tryReconnectSavedBluetoothPrinter();
+    };
+
+    reconnectPrinters();
+    const retryTimer = window.setTimeout(reconnectPrinters, 900);
+
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden) {
+        reconnectPrinters();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+
+    return () => {
+      window.clearTimeout(retryTimer);
+      unsubDefault();
+      unsubStations();
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+    };
+  }, [cashierStation]);
 
   const expenseCategorySummary = React.useMemo(
     () =>
@@ -951,16 +1013,43 @@ export function ClosingShiftWorkspace({
       toast.success(res.message);
 
       if (shouldPrint) {
-        setTimeout(() => {
-          window.print();
-        }, 250);
+        const savedReport = res.report;
+        setPrintDialogSource(savedReport);
+
+        const latestStationState = cashierStation
+          ? getAllStationPrinterStates()[cashierStation.id]
+          : undefined;
+        const latestDefaultState = getBluetoothPrinterState();
+        const hasConnectedBluetooth =
+          latestStationState?.status === "connected" ||
+          latestDefaultState.status === "connected";
+
+        if (hasConnectedBluetooth) {
+          const printed = await executeBluetoothPrintForSource(savedReport, {
+            silentFeedbackOnModal: true,
+          });
+          if (!printed) {
+            setPrintDialogFeedback({
+              type: "info",
+              text: "Laporan berhasil disimpan. Pilih metode cetak (Bluetooth / RawBT / Browser) di bawah ini.",
+            });
+          }
+        } else {
+          setPrintDialogFeedback({
+            type: "info",
+            text: "Laporan tersimpan. Pilih metode cetak struk di perangkat ini (Bluetooth, RawBT Android, atau Browser/PDF).",
+          });
+        }
       }
     } finally {
       setIsSaving(false);
     }
   }
 
-  function handleLoadSavedReport(report: SavedShiftClosingReport) {
+  function handleLoadSavedReport(
+    report: SavedShiftClosingReport,
+    openPrintModal = false
+  ) {
     setShiftInCashierName(report.shiftInCashierName);
     setShiftOutCashierName(report.shiftOutCashierName);
     setShiftStartLocal(toLocalDatetimeInputWIB(report.shiftStartIso));
@@ -978,7 +1067,15 @@ export function ClosingShiftWorkspace({
     );
     setMetrics(report.metrics);
     setActiveReportNo(report.reportNo);
-    toast.info(`Laporan #${report.reportNo} dimuat ke pratinjau struk.`);
+    if (openPrintModal) {
+      setPrintDialogSource(report);
+      setPrintDialogFeedback({
+        type: "info",
+        text: `Struk #${report.reportNo} siap dicetak via Bluetooth, RawBT Android, atau Browser/PDF.`,
+      });
+    } else {
+      toast.info(`Laporan #${report.reportNo} dimuat ke pratinjau struk.`);
+    }
   }
 
   function handleAppendTfSummaryToClosingNotes() {
@@ -995,54 +1092,137 @@ export function ClosingShiftWorkspace({
     toast.success("Ringkasan pengeluaran TF ditambahkan ke Catatan Penutup.");
   }
 
-  function buildCurrentShiftEscPosPayload() {
-    return buildShiftClosingEscPosBytes({
-      paperSize: btPaperSize,
+  function buildCurrentPrintableSource(): ShiftClosingPrintableSource {
+    return {
       reportNo: activeReportNo,
       outletName: initialData.outlet.name,
       outletAddress: initialData.outlet.address,
-      shiftInCashierName: shiftInCashierName.trim() || "-",
-      shiftOutCashierName: shiftOutCashierName.trim() || "-",
+      shiftInCashierName,
+      shiftOutCashierName,
       shiftStartIso: metrics.shiftStartIso,
       shiftEndIso: metrics.shiftEndIso,
       openingCash,
-      cashRevenue: metrics.cashRevenue,
-      qrisRevenue: metrics.qrisRevenue,
-      cashRefundTotal: metrics.cashRefundTotal,
+      actualClosingCash,
+      cashDifference,
       totalIncomes,
       totalExpenses,
       expectedClosingCash,
-      actualClosingCash,
-      cashDifference,
-      paidOrdersCount: metrics.paidOrders.length,
-      netSales: metrics.netSales,
       incomes,
       expenses,
       transferBookkeepingEntries: shiftTransferEntries,
-      closingNotes: closingNotes.trim(),
-    });
+      closingNotes,
+      metrics,
+    };
   }
 
-  async function handlePrintShiftBluetooth() {
+  function buildShiftEscPosBytes(source: ShiftClosingPrintableSource): Uint8Array {
+    return buildShiftClosingEscPosBytes(
+      buildShiftClosingEscPosInputData(source, btPaperSize)
+    );
+  }
+
+  async function executeBluetoothPrintForSource(
+    source: ShiftClosingPrintableSource,
+    options?: { silentFeedbackOnModal?: boolean }
+  ): Promise<boolean> {
     try {
-      const payload = buildCurrentShiftEscPosPayload();
-      const res = await printEscPosOverBluetooth(payload);
-      toast.success(
-        `Struk Closing Shift (${btPaperSize}) dikirim ke printer Bluetooth ${res.deviceName}.`
-      );
+      const payload = buildShiftEscPosBytes(source);
+      const latestStationConnected = cashierStation
+        ? getAllStationPrinterStates()[cashierStation.id]?.status === "connected"
+        : false;
+      const latestDefaultConnected =
+        getBluetoothPrinterState().status === "connected";
+
+      const res =
+        cashierStation && (latestStationConnected || !latestDefaultConnected)
+          ? await printEscPosForStation(cashierStation.id, payload, {
+              promptIfDisconnected: true,
+              btDeviceId: cashierStation.btDeviceId,
+              btDeviceName: cashierStation.btDeviceName,
+            })
+          : await printEscPosOverBluetooth(payload);
+
+      const msg = `Struk Closing Shift #${source.reportNo} (${btPaperSize}) dikirim ke printer Bluetooth ${res.deviceName}.`;
+      toast.success(msg);
+      if (options?.silentFeedbackOnModal || printDialogSource) {
+        setPrintDialogFeedback({ type: "success", text: msg });
+      }
+      return true;
     } catch (err) {
-      toast.error(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Gagal mencetak struk Closing Shift via Bluetooth."
-      );
+          : "Gagal mencetak struk Closing Shift via Bluetooth.";
+      toast.error(msg);
+      if (options?.silentFeedbackOnModal || printDialogSource) {
+        setPrintDialogFeedback({ type: "error", text: msg });
+      }
+      return false;
     }
   }
 
-  function handlePrintShiftRawBt() {
-    const payload = buildCurrentShiftEscPosPayload();
+  async function handlePrintShiftBluetooth(
+    source: ShiftClosingPrintableSource = buildCurrentPrintableSource()
+  ) {
+    await executeBluetoothPrintForSource(source);
+  }
+
+  function handlePrintShiftRawBt(
+    source: ShiftClosingPrintableSource = buildCurrentPrintableSource()
+  ) {
+    const payload = buildShiftEscPosBytes(source);
     triggerRawBtPrint(payload);
-    toast.success(`Struk Closing Shift (${btPaperSize}) dikirim ke RawBT Android.`);
+    const msg = `Struk Closing Shift #${source.reportNo} (${btPaperSize}) dikirim ke RawBT Android.`;
+    toast.success(msg);
+    if (printDialogSource) {
+      setPrintDialogFeedback({ type: "success", text: msg });
+    }
+  }
+
+  function handlePrintShiftBrowser() {
+    window.setTimeout(() => {
+      window.print();
+    }, 60);
+  }
+
+  function renderReceiptPreview(target?: SavedShiftClosingReport | null) {
+    const src = target ?? null;
+    const resolvedIncomes = src?.incomes ?? incomes;
+    const resolvedExpenses = src?.expenses ?? expenses;
+    const resolvedMetrics = src?.metrics ?? metrics;
+    const resolvedTransfer =
+      src?.transferBookkeepingEntries ?? shiftTransferEntries;
+    const resolvedSummary = calculateShiftCashSummary({
+      openingCash: src?.openingCash ?? openingCash,
+      cashRevenue: resolvedMetrics.cashRevenue,
+      cashRefundTotal: resolvedMetrics.cashRefundTotal,
+      incomes: resolvedIncomes,
+      expenses: resolvedExpenses,
+      actualClosingCash: src?.actualClosingCash ?? actualClosingCash,
+    });
+
+    return (
+      <ClosingShiftReceiptPreview
+        outletName={src?.outletName ?? initialData.outlet.name}
+        outletAddress={src?.outletAddress ?? initialData.outlet.address}
+        reportNo={src?.reportNo ?? activeReportNo}
+        shiftInCashierName={src?.shiftInCashierName ?? shiftInCashierName}
+        shiftOutCashierName={src?.shiftOutCashierName ?? shiftOutCashierName}
+        openingCash={src?.openingCash ?? openingCash}
+        actualClosingCash={src?.actualClosingCash ?? actualClosingCash}
+        expectedClosingCash={
+          src?.expectedClosingCash ?? resolvedSummary.expectedClosingCash
+        }
+        cashDifference={src?.cashDifference ?? resolvedSummary.cashDifference}
+        totalIncomes={src?.totalIncomes ?? resolvedSummary.totalIncomes}
+        totalExpenses={src?.totalExpenses ?? resolvedSummary.totalExpenses}
+        closingNotes={src?.closingNotes ?? closingNotes}
+        incomes={resolvedIncomes}
+        expenses={resolvedExpenses}
+        transferEntries={resolvedTransfer}
+        metrics={resolvedMetrics}
+      />
+    );
   }
 
   // ---- Sub-komponen kartu yang digunakan ulang secara konsisten ----
@@ -2179,10 +2359,10 @@ export function ClosingShiftWorkspace({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => handleLoadSavedReport(rep)}
+                  onClick={() => handleLoadSavedReport(rep, true)}
                   className="min-h-10"
                 >
-                  <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
+                  <Printer className="mr-1.5 h-3.5 w-3.5" />
                   Lihat &amp; Cetak Struk
                 </Button>
               </div>
@@ -2194,23 +2374,18 @@ export function ClosingShiftWorkspace({
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 font-sans">
-      {/* CSS Khusus Cetak agar Saat Klik Print Hanya Struk Closing Shift yang Tercetak */}
+      {/* CSS Khusus Cetak agar Saat Klik Print Hanya Struk Closing Shift yang Tercetak Penuh Lintas Halaman */}
       <style>{`
         @media print {
-          body * {
-            visibility: hidden !important;
-          }
-          #shift-closing-printable,
-          #shift-closing-printable * {
-            visibility: visible !important;
+          @page {
+            size: ${btPaperSize} auto;
+            margin: 0;
           }
           #shift-closing-printable {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
-            width: 80mm !important;
-            max-width: 80mm !important;
-            margin: 0 !important;
+            position: static !important;
+            width: ${btPaperSize} !important;
+            max-width: ${btPaperSize} !important;
+            margin: 0 auto !important;
             padding: 2mm !important;
             border: none !important;
             box-shadow: none !important;
@@ -2275,29 +2450,42 @@ export function ClosingShiftWorkspace({
               size="sm"
               disabled={
                 isSaving ||
-                btPrinterState.status === "connecting" ||
-                btPrinterState.status === "printing"
+                effectiveBtState.status === "connecting" ||
+                effectiveBtState.status === "printing"
               }
               onClick={() => void handlePrintShiftBluetooth()}
               className="min-h-10 bg-[#1B5E86] text-white hover:bg-[#154B6B]"
             >
               <Bluetooth className="mr-1.5 h-4 w-4" />
-              {btPrinterState.status === "printing"
+              {effectiveBtState.status === "printing"
                 ? "Mencetak..."
-                : btPrinterState.status === "connected"
-                  ? `Cetak BT (${btPrinterState.deviceName})`
-                  : "Cetak Bluetooth"}
+                : effectiveBtState.status === "connected"
+                  ? `Cetak BT (${effectiveBtState.deviceName})`
+                  : cashierStation?.btDeviceName
+                    ? `Cetak BT (${cashierStation.btDeviceName})`
+                    : "Cetak Bluetooth"}
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
               disabled={isSaving}
-              onClick={handlePrintShiftRawBt}
+              onClick={() => handlePrintShiftRawBt()}
               className="min-h-10"
             >
               <Smartphone className="mr-1.5 h-4 w-4" />
               RawBT
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isSaving}
+              onClick={handlePrintShiftBrowser}
+              className="min-h-10"
+            >
+              <Printer className="mr-1.5 h-4 w-4" />
+              Browser / PDF
             </Button>
           </div>
         </div>
@@ -2391,25 +2579,8 @@ export function ClosingShiftWorkspace({
             {renderRecentHistoryCard()}
           </div>
           <div className="xl:col-span-5">
-            <div className="sticky top-20">
-              <ClosingShiftReceiptPreview
-                outletName={initialData.outlet.name}
-                outletAddress={initialData.outlet.address}
-                reportNo={activeReportNo}
-                shiftInCashierName={shiftInCashierName}
-                shiftOutCashierName={shiftOutCashierName}
-                openingCash={openingCash}
-                actualClosingCash={actualClosingCash}
-                expectedClosingCash={expectedClosingCash}
-                cashDifference={cashDifference}
-                totalIncomes={totalIncomes}
-                totalExpenses={totalExpenses}
-                closingNotes={closingNotes}
-                incomes={incomes}
-                expenses={expenses}
-                transferEntries={shiftTransferEntries}
-                metrics={metrics}
-              />
+            <div className="sticky top-20 print:static">
+              {renderReceiptPreview(printDialogSource)}
             </div>
           </div>
         </div>
@@ -2423,24 +2594,7 @@ export function ClosingShiftWorkspace({
           </div>
           <div className="space-y-4 lg:col-span-5">
             <div className="print:hidden">{renderRecentHistoryCard()}</div>
-            <ClosingShiftReceiptPreview
-              outletName={initialData.outlet.name}
-              outletAddress={initialData.outlet.address}
-              reportNo={activeReportNo}
-              shiftInCashierName={shiftInCashierName}
-              shiftOutCashierName={shiftOutCashierName}
-              openingCash={openingCash}
-              actualClosingCash={actualClosingCash}
-              expectedClosingCash={expectedClosingCash}
-              cashDifference={cashDifference}
-              totalIncomes={totalIncomes}
-              totalExpenses={totalExpenses}
-              closingNotes={closingNotes}
-              incomes={incomes}
-              expenses={expenses}
-              transferEntries={shiftTransferEntries}
-              metrics={metrics}
-            />
+            {renderReceiptPreview(printDialogSource)}
           </div>
         </div>
       )}
@@ -2460,7 +2614,9 @@ export function ClosingShiftWorkspace({
       )}
 
       {activeView === "penjualan" && (
-        <div className="space-y-4">
+        <div
+          className={`space-y-4 ${printDialogSource ? "print:hidden" : ""}`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-2xs print:hidden">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -2655,6 +2811,167 @@ export function ClosingShiftWorkspace({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Pratinjau cetak tersembunyi bila dialog cetak dibuka dari submenu tab tanpa kolom kanan */}
+      {activeView !== "all" && activeView !== "kas" && (
+        <div className="hidden print:block">
+          {renderReceiptPreview(printDialogSource)}
+        </div>
+      )}
+
+      {/* Modal Pilihan Cetak Struk Closing Shift (Bluetooth / RawBT Android / Browser PDF) */}
+      {printDialogSource && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 print:hidden"
+          onClick={() => setPrintDialogSource(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="closing-shift-print-dialog-title"
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3
+                  id="closing-shift-print-dialog-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2"
+                >
+                  <Printer className="h-4 w-4 text-emerald-700" />
+                  <span>Cetak Struk Closing Shift</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Laporan <strong>#{printDialogSource.reportNo}</strong> &bull;{" "}
+                  {printDialogSource.shiftInCashierName} &rarr;{" "}
+                  {printDialogSource.shiftOutCashierName}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup dialog cetak closing shift"
+                onClick={() => setPrintDialogSource(null)}
+                className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 text-xs space-y-1.5 tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Kas Akhir Aktual</span>
+                <span className="font-bold text-slate-900 dark:text-slate-100">
+                  {formatRupiah(printDialogSource.actualClosingCash)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Selisih Laci</span>
+                <span className="font-bold text-slate-900 dark:text-slate-100">
+                  {printDialogSource.cashDifference === 0
+                    ? "Pas (Rp 0)"
+                    : printDialogSource.cashDifference > 0
+                      ? `+${formatRupiah(printDialogSource.cashDifference)}`
+                      : `-${formatRupiah(Math.abs(printDialogSource.cashDifference))}`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">
+                  Omzet Bersih ({printDialogSource.metrics.paidOrders.length} order)
+                </span>
+                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatRupiah(printDialogSource.metrics.netSales)}
+                </span>
+              </div>
+            </div>
+
+            {printDialogFeedback && (
+              <div
+                className={`rounded-xl border px-3 py-2.5 text-xs font-medium ${
+                  printDialogFeedback.type === "success"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                    : printDialogFeedback.type === "error"
+                      ? "border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
+                      : "border-sky-300 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+                }`}
+              >
+                {printDialogFeedback.text}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                Ukuran Kertas Thermal:
+              </span>
+              <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+                {(["58mm", "80mm"] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setBtPaperSize(sz)}
+                    className={`min-h-9 px-3 text-xs font-semibold cursor-pointer ${
+                      btPaperSize === sz
+                        ? "bg-slate-900 text-white dark:bg-sky-600"
+                        : "bg-white text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Button
+                type="button"
+                disabled={
+                  effectiveBtState.status === "connecting" ||
+                  effectiveBtState.status === "printing"
+                }
+                onClick={() => void handlePrintShiftBluetooth(printDialogSource)}
+                className="w-full min-h-12 bg-[#1B5E86] text-white hover:bg-[#154B6B] font-bold"
+              >
+                <Bluetooth className="mr-2 h-4 w-4" />
+                {effectiveBtState.status === "printing"
+                  ? "Mengirim ke Printer Bluetooth..."
+                  : effectiveBtState.status === "connected"
+                    ? `Cetak Bluetooth (${effectiveBtState.deviceName})`
+                    : cashierStation?.btDeviceName
+                      ? `Sambungkan & Cetak Bluetooth (${cashierStation.btDeviceName})`
+                      : "Sambungkan & Cetak Bluetooth"}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handlePrintShiftRawBt(printDialogSource)}
+                className="w-full min-h-12 border-emerald-600 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/30 font-bold"
+              >
+                <Smartphone className="mr-2 h-4 w-4" />
+                Cetak via RawBT (Android)
+              </Button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handlePrintShiftBrowser}
+                  className="min-h-11 font-semibold"
+                >
+                  <Printer className="mr-1.5 h-4 w-4" />
+                  Browser / PDF
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setPrintDialogSource(null)}
+                  className="min-h-11 font-semibold"
+                >
+                  Tutup
+                </Button>
+              </div>
             </div>
           </div>
         </div>

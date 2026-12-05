@@ -4,6 +4,7 @@ import {
   SHIFT_EXPENSE_CATEGORIES,
   buildDefaultShiftDraft,
   buildDefaultShiftExpenseCategoryOptions,
+  buildShiftClosingEscPosInputData,
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
@@ -13,6 +14,7 @@ import {
   mapShiftExpenseCategoryToAccounting,
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
+  pickCashierPrinterStation,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
 } from "../shift-closing.ts";
@@ -358,5 +360,56 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(summary.dailyGroups[0]?.dailySubtotal, 440000);
     assert.equal(summary.dailyGroups[1]?.entryDate, "2026-12-01");
     assert.equal(summary.dailyGroups[1]?.dailySubtotal, 350000);
+  });
+
+  it("memilih station printer kasir aktif dan menyusun input ESC/POS Closing Shift dari laporan tersimpan", () => {
+    const picked = pickCashierPrinterStation([
+      { id: "st-bar", stationRole: "bar", isActive: true, deletedAt: null },
+      { id: "st-old", stationRole: "cashier", isActive: true, deletedAt: "2026-12-01T00:00:00Z" },
+      { id: "st-kasir", stationRole: "cashier", isActive: true, deletedAt: null },
+    ]);
+    assert.equal(picked?.id, "st-kasir");
+
+    const escPosInput = buildShiftClosingEscPosInputData(
+      {
+        reportNo: "SHIFT-20261204-7569",
+        outletName: "LATTE SPACE",
+        outletAddress: null,
+        shiftInCashierName: "Fauzi Adiadi",
+        shiftOutCashierName: "Fauzi Adiadi",
+        shiftStartIso: "2026-12-04T00:00:00.000Z",
+        shiftEndIso: "2026-12-04T15:47:00.000Z",
+        openingCash: 6000,
+        actualClosingCash: 2329000,
+        cashDifference: 0,
+        closingNotes: "Laci kasir diserahkan dalam kondisi baik.",
+        incomes: [],
+        expenses: [
+          {
+            id: "e-1",
+            category: "Operasional Floor/Kasir",
+            itemName: "Es Batu",
+            qtyLabel: "3 bal",
+            amount: 95000,
+          },
+        ],
+        metrics: {
+          shiftStartIso: "2026-12-04T00:00:00.000Z",
+          shiftEndIso: "2026-12-04T15:47:00.000Z",
+          cashRevenue: 2429000,
+          qrisRevenue: 0,
+          cashRefundTotal: 11000,
+          netSales: 2418000,
+          paidOrders: new Array(35).fill({}),
+        },
+      },
+      "58mm"
+    );
+
+    assert.equal(escPosInput.reportNo, "SHIFT-20261204-7569");
+    assert.equal(escPosInput.paperSize, "58mm");
+    assert.equal(escPosInput.paidOrdersCount, 35);
+    assert.equal(escPosInput.totalExpenses, 95000);
+    assert.equal(escPosInput.expectedClosingCash, 2329000);
   });
 });

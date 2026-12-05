@@ -680,14 +680,14 @@ export function StaffSidebarShell({
       {/* Mobile Backdrop */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-xs lg:hidden print:hidden"
           onClick={() => setMobileOpen(false)}
         />
       )}
 
       {/* Modern Light / Dark Clean Sidebar (Identik ESB POSLite) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-x-hidden border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs transition-all duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-x-hidden border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs transition-all duration-200 lg:translate-x-0 print:hidden ${
           sidebarCollapsed ? "w-18" : "w-64"
         } ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}
       >
@@ -943,12 +943,12 @@ export function StaffSidebarShell({
 
       {/* Main Content Area */}
       <div
-        className={`flex min-w-0 flex-1 flex-col transition-all duration-200 ${
+        className={`flex min-w-0 flex-1 flex-col transition-all duration-200 print:pl-0 ${
           sidebarCollapsed ? "lg:pl-18" : "lg:pl-64"
         }`}
       >
         {/* Topbar Biru ESB POSLite (#1E88E5) — Bersih di Kiri, Tips Bisnis & User Login di Kanan */}
-        <header className="sticky top-0 z-30 flex h-14 sm:h-15 items-center justify-between gap-2 sm:gap-3 bg-[#1E88E5] dark:bg-slate-900 border-b border-transparent dark:border-slate-800 px-3 text-white shadow-xs sm:px-6 transition-colors">
+        <header className="sticky top-0 z-30 flex h-14 sm:h-15 items-center justify-between gap-2 sm:gap-3 bg-[#1E88E5] dark:bg-slate-900 border-b border-transparent dark:border-slate-800 px-3 text-white shadow-xs sm:px-6 transition-colors print:hidden">
           <div className="flex items-center gap-2.5 sm:gap-3">
             {/* Tombol Mobile / Tablet Kecil Toggle */}
             <button
@@ -1189,7 +1189,7 @@ export function StaffSidebarShell({
 
         {/* Modal Ganti Kata Sandi Mandiri oleh Staf */}
         {passwordModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
             <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -1298,7 +1298,7 @@ export function StaffSidebarShell({
         )}
 
         {/* Content View */}
-        <main className="mx-auto w-full max-w-7xl flex-1 p-2.5 sm:p-4 lg:p-6">
+        <main className="mx-auto w-full max-w-7xl flex-1 p-2.5 sm:p-4 lg:p-6 print:max-w-none print:p-0">
           {children}
         </main>
       </div>

@@ -584,5 +584,110 @@ export function groupTransferBookkeepingByDate(
   };
 }
 
+export interface CashierPrinterStationCandidate {
+  id: string;
+  stationRole: string;
+  isActive: boolean;
+  deletedAt: string | null;
+}
+
+/**
+ * Memilih station printer aktif dengan peran `cashier` untuk pencetakan struk Closing Shift.
+ */
+export function pickCashierPrinterStation<
+  T extends CashierPrinterStationCandidate,
+>(stations: ReadonlyArray<T>): T | null {
+  return (
+    stations.find(
+      (station) =>
+        station.deletedAt === null &&
+        station.isActive &&
+        station.stationRole === "cashier"
+    ) ?? null
+  );
+}
+
+export interface ShiftClosingPrintableSource {
+  reportNo: string;
+  outletName: string;
+  outletAddress: string | null;
+  shiftInCashierName: string;
+  shiftOutCashierName: string;
+  shiftStartIso: string;
+  shiftEndIso: string;
+  openingCash: number;
+  actualClosingCash: number;
+  cashDifference: number;
+  closingNotes: string;
+  incomes?: ReadonlyArray<ShiftCashAdjustmentItem>;
+  expenses: ReadonlyArray<ShiftCashAdjustmentItem>;
+  transferBookkeepingEntries?: ReadonlyArray<{
+    category: string;
+    description: string;
+    amount: number;
+  }>;
+  metrics: {
+    shiftStartIso: string;
+    shiftEndIso: string;
+    cashRevenue: number;
+    qrisRevenue: number;
+    cashRefundTotal: number;
+    netSales: number;
+    paidOrders: ReadonlyArray<unknown>;
+  };
+  expectedClosingCash?: number;
+  totalIncomes?: number;
+  totalExpenses?: number;
+}
+
+/**
+ * Menyusun input ESC/POS Closing Shift yang konsisten baik dari laporan tersimpan
+ * maupun pratinjau shift berjalan (tanpa ketergantungan state async React).
+ */
+export function buildShiftClosingEscPosInputData<
+  TPaper extends "58mm" | "80mm",
+>(
+  source: ShiftClosingPrintableSource,
+  paperSize: TPaper
+) {
+  const incomes = Array.isArray(source.incomes) ? [...source.incomes] : [];
+  const expenses = Array.isArray(source.expenses) ? [...source.expenses] : [];
+  const summary = calculateShiftCashSummary({
+    openingCash: source.openingCash,
+    cashRevenue: source.metrics.cashRevenue,
+    cashRefundTotal: source.metrics.cashRefundTotal,
+    incomes,
+    expenses,
+    actualClosingCash: source.actualClosingCash,
+  });
+
+  return {
+    paperSize,
+    reportNo: source.reportNo,
+    outletName: source.outletName,
+    outletAddress: source.outletAddress,
+    shiftInCashierName: source.shiftInCashierName.trim() || "-",
+    shiftOutCashierName: source.shiftOutCashierName.trim() || "-",
+    shiftStartIso: source.shiftStartIso || source.metrics.shiftStartIso,
+    shiftEndIso: source.shiftEndIso || source.metrics.shiftEndIso,
+    openingCash: source.openingCash,
+    cashRevenue: source.metrics.cashRevenue,
+    qrisRevenue: source.metrics.qrisRevenue,
+    cashRefundTotal: source.metrics.cashRefundTotal,
+    totalIncomes: source.totalIncomes ?? summary.totalIncomes,
+    totalExpenses: source.totalExpenses ?? summary.totalExpenses,
+    expectedClosingCash:
+      source.expectedClosingCash ?? summary.expectedClosingCash,
+    actualClosingCash: source.actualClosingCash,
+    cashDifference: source.cashDifference,
+    paidOrdersCount: source.metrics.paidOrders.length,
+    netSales: source.metrics.netSales,
+    incomes,
+    expenses,
+    transferBookkeepingEntries: source.transferBookkeepingEntries ?? [],
+    closingNotes: source.closingNotes.trim(),
+  };
+}
+
 
 

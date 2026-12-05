@@ -6,6 +6,7 @@ import { headers } from "next/headers";
 import { z } from "zod";
 import { formatRupiah } from "@/lib/money";
 import { formatOrderDestinationLabel } from "@/lib/order-display";
+import type { PrinterStationView } from "@/lib/printers";
 import {
   DEFAULT_SHIFT_CLOSING_NOTES,
   SHIFT_EXPENSE_CATEGORIES,
@@ -43,6 +44,7 @@ import type {
   UserRole,
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
+import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import { fetchAllPaginated, fetchInChunksPaginated } from "@/server/query-helpers";
 
 // ============================================================================
@@ -172,6 +174,7 @@ export interface ShiftClosingWorkspaceData {
   expenseCategoryTableReady: boolean;
   activeDraft: ShiftClosingDraftData;
   draftTableReady: boolean;
+  printerStations: PrinterStationView[];
 }
 
 // ============================================================================
@@ -798,6 +801,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     transferJournalsRes,
     draftRes,
     expenseCategoryState,
+    printerStations,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -835,6 +839,7 @@ export async function getShiftClosingWorkspaceData(options?: {
       .eq("outlet_id", staff.outletId)
       .maybeSingle(),
     fetchActiveOutletExpenseCategories(admin, staff.outletId),
+    getActivePrinterStationsForOutlet(staff.outletId),
   ]);
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
@@ -978,6 +983,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     expenseCategoryTableReady: expenseCategoryState.tableReady,
     activeDraft,
     draftTableReady,
+    printerStations,
   };
 }
 
