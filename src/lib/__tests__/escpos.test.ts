@@ -148,8 +148,8 @@ describe("src/lib/escpos.ts", () => {
     });
     const kitchenAscii = Buffer.from(kitchenBytes).toString("ascii");
     assert.ok(!kitchenAscii.includes("kopienak1621"));
-    // Pastikan tiket kitchen tidak memakai ukuran raksasa ganda (GS ! 0x11) pada item agar teks muat proporsional,
-    // serta memakai tinggi ganda (GS ! 0x01) hanya pada judul tujuan meja lalu kembali ke normal (GS ! 0x00).
+    // Pastikan tiket kitchen tidak memakai ukuran raksasa ganda (GS ! 0x11) agar teks muat proporsional 32 kolom,
+    // serta memakai tinggi ganda (GS ! 0x01) pada judul tujuan meja dan daftar menu item lalu kembali ke normal (GS ! 0x00).
     const doubleBothSeq = Buffer.from([0x1d, 0x21, 0x11]);
     const doubleHeightSeq = Buffer.from([0x1d, 0x21, 0x01]);
     const normalSeq = Buffer.from([0x1d, 0x21, 0x00]);
@@ -157,7 +157,11 @@ describe("src/lib/escpos.ts", () => {
     assert.equal(bufKitchen.includes(doubleBothSeq), false);
     const headerMarkerIdx = bufKitchen.indexOf(doubleHeightSeq);
     assert.ok(headerMarkerIdx !== -1);
-    assert.ok(bufKitchen.indexOf(normalSeq, headerMarkerIdx) > headerMarkerIdx);
+    const itemIdx = bufKitchen.indexOf("Es Kopi Susu Gula Aren", headerMarkerIdx);
+    assert.ok(itemIdx > headerMarkerIdx);
+    const itemSizeIdx = bufKitchen.lastIndexOf(doubleHeightSeq, itemIdx);
+    assert.ok(itemSizeIdx > headerMarkerIdx);
+    assert.ok(bufKitchen.indexOf(normalSeq, itemIdx) > itemIdx);
 
     const shiftBytes = buildShiftClosingEscPosBytes({
       paperSize: "58mm",

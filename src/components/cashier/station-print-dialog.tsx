@@ -1458,7 +1458,7 @@ export function StationPrintDialog({
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Pratinjau Isi Cetakan ({paperSize})
                 </p>
-                <pre className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-[11px] leading-snug text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                <pre className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
                   {previewLines.join("\n")}
                 </pre>
               </div>

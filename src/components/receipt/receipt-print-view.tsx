@@ -1198,19 +1198,19 @@ export function ReceiptPrintView({
               <p className="text-[10px] font-semibold uppercase text-zinc-700">
                 {receipt.outletName}
               </p>
-              <div className="mt-1.5 rounded border-2 border-zinc-900 px-2 py-1">
-                <p className="text-sm font-extrabold uppercase leading-tight">
+              <div className="mt-1.5 rounded border-2 border-zinc-900 px-2 py-1.5">
+                <p className="font-sans text-base font-extrabold uppercase leading-tight tracking-wide">
                   {receipt.orderType === "takeaway"
                     ? "TAKEAWAY / BUNGKUS"
                     : receipt.tableName}
                 </p>
-                <p className="text-[11px] font-extrabold">
+                <p className="mt-0.5 text-xs font-extrabold">
                   ANTREAN #{receipt.orderNo}
                 </p>
               </div>
             </div>
 
-            <div className="space-y-0.5 border-b border-dashed border-zinc-400 py-1.5 text-[10px]">
+            <div className="space-y-0.5 border-b border-dashed border-zinc-400 py-1.5 text-[11px]">
               <div className="flex justify-between">
                 <span>Jam Masuk Kitchen:</span>
                 <span className="font-bold">
@@ -1227,17 +1227,27 @@ export function ReceiptPrintView({
               </div>
             </div>
 
-            {/* Daftar Menu Produksi Kitchen (Tanpa Harga, Ringkas + Kotak Checker) */}
-            <div className="space-y-1.5 border-b-2 border-zinc-900 py-2">
+            {/* Daftar Menu Produksi Kitchen (Tanpa Harga, Font Jelas & Mudah Dibaca) */}
+            <div className="space-y-2.5 border-b-2 border-zinc-900 py-2.5 font-sans">
               {receipt.items.map((item) => (
-                <div key={`kitchen-${item.id}`}>
-                  <div className="flex items-start justify-between gap-2 text-xs font-bold leading-snug tracking-tight">
-                    <span>
-                      [ ] {item.qty}x {item.productName}
+                <div
+                  key={`kitchen-${item.id}`}
+                  className="border-b border-dashed border-zinc-300 pb-2 last:border-b-0 last:pb-0"
+                >
+                  <div
+                    className={`flex items-start gap-1.5 font-extrabold leading-snug tracking-normal text-zinc-950 ${
+                      paperSize === "80mm" ? "text-base" : "text-[15px]"
+                    }`}
+                  >
+                    <span className="shrink-0 font-mono text-sm leading-snug">
+                      [ ]
+                    </span>
+                    <span className="break-words">
+                      {item.qty}x {item.productName}
                     </span>
                   </div>
                   {item.note && (
-                    <div className="mt-0.5 border-l-2 border-zinc-900 pl-2 text-[11px] font-semibold leading-snug">
+                    <div className="mt-1 border-l-2 border-zinc-900 bg-zinc-100/80 py-0.5 pl-2 text-xs font-semibold leading-snug text-zinc-900 print:bg-transparent">
                       CATATAN KITCHEN: {item.note}
                     </div>
                   )}

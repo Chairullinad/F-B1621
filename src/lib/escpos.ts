@@ -494,10 +494,14 @@ export function buildOrderReceiptTextLines(
     );
     lines.push(formatDivider("=", width));
 
-    for (const item of ticketItems) {
+    for (let itemIndex = 0; itemIndex < ticketItems.length; itemIndex++) {
+      const item = ticketItems[itemIndex]!;
       lines.push(...wrapEscPosText(`[ ] ${item.qty}x ${item.productName}`, width));
       if (item.note) {
         lines.push(...wrapEscPosText(`  CATATAN: ${item.note}`, width));
+      }
+      if (itemIndex < ticketItems.length - 1) {
+        lines.push("");
       }
     }
 
@@ -747,11 +751,12 @@ export function buildOrderReceiptEscPosBytes(
     });
     builder.appendDivider("=", width);
 
-    for (const item of ticketItems) {
+    for (let itemIndex = 0; itemIndex < ticketItems.length; itemIndex++) {
+      const item = ticketItems[itemIndex]!;
       builder
         .appendBytes(CMD_ALIGN_LEFT)
         .appendBytes(CMD_BOLD_ON)
-        .appendBytes(CMD_SIZE_NORMAL);
+        .appendBytes(CMD_SIZE_DOUBLE_HEIGHT);
       for (const line of wrapEscPosText(
         `[ ] ${item.qty}x ${item.productName}`,
         width
@@ -768,6 +773,9 @@ export function buildOrderReceiptEscPosBytes(
         }
       }
       builder.appendBytes(CMD_SIZE_NORMAL).appendBytes(CMD_BOLD_OFF);
+      if (itemIndex < ticketItems.length - 1) {
+        builder.appendBytes(CMD_NEWLINE);
+      }
     }
 
     if (!isCompact) {
