@@ -290,74 +290,109 @@ function resolveTicketItemsForReceipt(
   return latest.length > 0 ? latest : receipt.items;
 }
 
+export type EscPosPreviewLineKind =
+  | "normal"
+  | "bold"
+  | "divider"
+  | "center_bold"
+  | "outlet_header"
+  | "kitchen_banner"
+  | "kitchen_item"
+  | "kitchen_note"
+  | "blank";
+
+export interface EscPosPreviewLine {
+  text: string;
+  kind: EscPosPreviewLineKind;
+}
+
 /**
- * Menghasilkan representasi baris teks ASCII dari struk (bermanfaat untuk preview/unit test).
+ * Menghasilkan representasi baris terstruktur dari struk untuk pratinjau visual (beserta penanda gaya cetak).
  */
-export function buildOrderReceiptTextLines(
+export function buildOrderReceiptPreviewLines(
   receipt: OrderReceiptDetail,
   options: BuildEscPosReceiptOptions
-): string[] {
+): EscPosPreviewLine[] {
   const width = getEscPosColumnWidth(options.paperSize);
-  const lines: string[] = [];
+  const lines: EscPosPreviewLine[] = [];
   const waktuWib = formatDateTimeWIB(receipt.paidAt ?? receipt.createdAt);
   const tableOrType =
     receipt.orderType === "takeaway" ? "Takeaway / Bungkus" : receipt.tableName;
   const paymentLabel = receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI";
   const isCompact = options.printTemplate === "compact";
 
-  if (options.mode === "both" || options.mode === "customer") {
-    lines.push(...centerText(receipt.outletName.toUpperCase(), width));
-    if (!isCompact && receipt.outletAddress) {
-      lines.push(...centerText(receipt.outletAddress, width));
+  const pushLines = (items: string[], kind: EscPosPreviewLineKind) => {
+    for (const text of items) {
+      lines.push({ text, kind });
     }
-    lines.push(formatDivider("-", width));
+  };
 
-    lines.push(...formatEscPosColumns("No. Order", `#${receipt.orderNo}`, width));
-    lines.push(...formatEscPosColumns("Waktu", waktuWib, width));
-    lines.push(...formatEscPosColumns("Kasir", receipt.cashierName, width));
-    lines.push(...formatEscPosColumns("Meja / Tipe", tableOrType, width));
-    lines.push(...formatEscPosColumns("Metode Bayar", paymentLabel, width));
-    lines.push(formatDivider("-", width));
+  if (options.mode === "both" || options.mode === "customer") {
+    pushLines(centerText(receipt.outletName.toUpperCase(), width), "outlet_header");
+    if (!isCompact && receipt.outletAddress) {
+      pushLines(centerText(receipt.outletAddress, width), "center_bold");
+    }
+    lines.push({ text: formatDivider("-", width), kind: "divider" });
+
+    pushLines(
+      formatEscPosColumns("No. Order", `#${receipt.orderNo}`, width),
+      "bold"
+    );
+    pushLines(formatEscPosColumns("Waktu", waktuWib, width), "normal");
+    pushLines(formatEscPosColumns("Kasir", receipt.cashierName, width), "normal");
+    pushLines(
+      formatEscPosColumns("Meja / Tipe", tableOrType, width),
+      "bold"
+    );
+    pushLines(
+      formatEscPosColumns("Metode Bayar", paymentLabel, width),
+      "bold"
+    );
+    lines.push({ text: formatDivider("-", width), kind: "divider" });
 
     for (const item of receipt.items) {
-      lines.push(...wrapEscPosText(item.productName, width));
-      lines.push(
-        ...formatEscPosColumns(
+      pushLines(wrapEscPosText(item.productName, width), "bold");
+      pushLines(
+        formatEscPosColumns(
           `${item.qty} x ${formatRupiah(item.unitPrice)}`,
           formatRupiah(item.lineTotal),
           width
-        )
+        ),
+        "normal"
       );
       if (item.note) {
-        lines.push(...wrapEscPosText(`* Catatan: ${item.note}`, width));
+        pushLines(wrapEscPosText(`* Catatan: ${item.note}`, width), "normal");
       }
     }
 
-    lines.push(formatDivider("-", width));
-    lines.push(
-      ...formatEscPosColumns("Subtotal", formatRupiah(receipt.subtotal), width)
+    lines.push({ text: formatDivider("-", width), kind: "divider" });
+    pushLines(
+      formatEscPosColumns("Subtotal", formatRupiah(receipt.subtotal), width),
+      "normal"
     );
 
     if (receipt.discount > 0) {
       const discountLabel = receipt.discountReason
         ? `Diskon (${receipt.discountReason})`
         : "Diskon";
-      lines.push(
-        ...formatEscPosColumns(
+      pushLines(
+        formatEscPosColumns(
           discountLabel,
           `- ${formatRupiah(receipt.discount)}`,
           width
-        )
+        ),
+        "normal"
       );
     }
 
     if (receipt.serviceAmount > 0 && receipt.serviceRate !== null) {
-      lines.push(
-        ...formatEscPosColumns(
+      pushLines(
+        formatEscPosColumns(
           `Service (${receipt.serviceRate}%)`,
           formatRupiah(receipt.serviceAmount),
           width
-        )
+        ),
+        "normal"
       );
     }
 
@@ -365,87 +400,102 @@ export function buildOrderReceiptTextLines(
       const taxLabel = `Pajak (${receipt.taxRate}%${
         receipt.priceIncludesTax ? " Termasuk" : ""
       })`;
-      lines.push(
-        ...formatEscPosColumns(taxLabel, formatRupiah(receipt.taxAmount), width)
+      pushLines(
+        formatEscPosColumns(taxLabel, formatRupiah(receipt.taxAmount), width),
+        "normal"
       );
     }
 
-    lines.push(formatDivider("=", width));
-    lines.push(
-      ...formatEscPosColumns("TOTAL", formatRupiah(receipt.total), width)
+    lines.push({ text: formatDivider("=", width), kind: "divider" });
+    pushLines(
+      formatEscPosColumns("TOTAL", formatRupiah(receipt.total), width),
+      "bold"
     );
     if (receipt.isEntertain) {
-      lines.push(formatDivider("-", width));
-      lines.push(...centerText("*** ENTERTAIN (MENU GRATIS) ***", width));
+      lines.push({ text: formatDivider("-", width), kind: "divider" });
+      pushLines(centerText("*** ENTERTAIN (MENU GRATIS) ***", width), "center_bold");
       if (receipt.entertainReason) {
-        lines.push(
-          ...wrapEscPosText(`Catatan: ${receipt.entertainReason}`, width)
+        pushLines(
+          wrapEscPosText(`Catatan: ${receipt.entertainReason}`, width),
+          "normal"
         );
       }
-      lines.push(...centerText("Non-Kas (Tidak Ditagih ke Kasir)", width));
+      pushLines(
+        centerText("Non-Kas (Tidak Ditagih ke Kasir)", width),
+        "center_bold"
+      );
     } else if (receipt.isOpenBill && receipt.status === "pending") {
-      lines.push(formatDivider("-", width));
-      lines.push(...centerText("*** OPEN BILL (BELUM DIBAYAR) ***", width));
-      lines.push(...centerText("Tagihan Sementara Meja", width));
+      lines.push({ text: formatDivider("-", width), kind: "divider" });
+      pushLines(centerText("*** OPEN BILL (BELUM DIBAYAR) ***", width), "center_bold");
+      pushLines(centerText("Tagihan Sementara Meja", width), "center_bold");
     } else {
-      lines.push(
-        ...formatEscPosColumns(
+      pushLines(
+        formatEscPosColumns(
           `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
           formatRupiah(receipt.amountReceived),
           width
-        )
+        ),
+        "normal"
       );
-      lines.push(
-        ...formatEscPosColumns("Kembali", formatRupiah(receipt.changeAmount), width)
+      pushLines(
+        formatEscPosColumns("Kembali", formatRupiah(receipt.changeAmount), width),
+        "bold"
       );
     }
 
     if (receipt.refund) {
-      lines.push(formatDivider("-", width));
-      lines.push(
-        ...centerText(
+      lines.push({ text: formatDivider("-", width), kind: "divider" });
+      pushLines(
+        centerText(
           `*** DIBATALKAN / REFUND ${formatRupiah(receipt.refund.amount)} ***`,
           width
-        )
+        ),
+        "center_bold"
       );
-      lines.push(...wrapEscPosText(`Alasan: ${receipt.refund.reason}`, width));
+      pushLines(
+        wrapEscPosText(`Alasan: ${receipt.refund.reason}`, width),
+        "normal"
+      );
     }
 
     if (!isCompact && (receipt.wifiName || receipt.wifiPassword)) {
-      lines.push(formatDivider("-", width));
-      lines.push(...centerText("WIFI PELANGGAN", width));
+      lines.push({ text: formatDivider("-", width), kind: "divider" });
+      pushLines(centerText("WIFI PELANGGAN", width), "center_bold");
       if (receipt.wifiName) {
-        lines.push(...formatEscPosColumns("WiFi", receipt.wifiName, width));
+        pushLines(formatEscPosColumns("WiFi", receipt.wifiName, width), "normal");
       }
       if (receipt.wifiPassword) {
-        lines.push(
-          ...formatEscPosColumns("Password", receipt.wifiPassword, width)
+        pushLines(
+          formatEscPosColumns("Password", receipt.wifiPassword, width),
+          "normal"
         );
       }
     }
 
     if (!isCompact) {
-      lines.push(formatDivider("-", width));
-      lines.push(
-        ...centerText(
+      lines.push({ text: formatDivider("-", width), kind: "divider" });
+      pushLines(
+        centerText(
           receipt.receiptFooter ?? "Terima kasih atas kunjungan Anda di 1621 Group!",
           width
-        )
+        ),
+        "center_bold"
       );
     }
   }
 
   if (options.mode === "both") {
-    lines.push("");
-    lines.push(
-      ...centerText(
+    lines.push({ text: "", kind: "blank" });
+    pushLines(
+      centerText(
         resolveEffectiveTicketRole(options) === "checker"
           ? "--- POTONG UNTUK CHECKER ---"
           : "--- POTONG UNTUK KITCHEN ---",
         width
-      )
+      ),
+      "center_bold"
     );
-    lines.push("");
+    lines.push({ text: "", kind: "blank" });
   }
 
   if (
@@ -459,59 +509,80 @@ export function buildOrderReceiptTextLines(
       Boolean(options.onlyLatestKitchenBatch)
     );
     const totalQty = ticketItems.reduce((acc, item) => acc + item.qty, 0);
-    lines.push(...centerText(resolveKitchenHeaderLabel(options), width));
+    pushLines(centerText(resolveKitchenHeaderLabel(options), width), "center_bold");
     if (!isCompact) {
-      lines.push(...centerText(receipt.outletName.toUpperCase(), width));
+      pushLines(centerText(receipt.outletName.toUpperCase(), width), "center_bold");
     }
     if (receipt.isOpenBill) {
       const batchNo = receipt.currentKitchenBatch ?? 1;
-      lines.push(
-        ...centerText(
+      pushLines(
+        centerText(
           batchNo > 1
             ? `OPEN BILL • TAMBAHAN BATCH #${batchNo}`
             : "OPEN BILL • BAYAR NANTI",
           width
-        )
+        ),
+        "center_bold"
       );
     }
     if (receipt.isEntertain) {
-      lines.push(...centerText("ENTERTAIN (MENU GRATIS)", width));
+      pushLines(centerText("ENTERTAIN (MENU GRATIS)", width), "center_bold");
     }
-    lines.push(
-      ...centerText(
+    pushLines(
+      centerText(
         receipt.orderType === "takeaway"
           ? "TAKEAWAY / BUNGKUS"
           : receipt.tableName.toUpperCase(),
         width
-      )
+      ),
+      "kitchen_banner"
     );
-    lines.push(...centerText(`ANTREAN #${receipt.orderNo}`, width));
-    lines.push(formatDivider("-", width));
-    lines.push(...formatEscPosColumns("Jam Masuk", waktuWib, width));
-    lines.push(...formatEscPosColumns("Kasir", receipt.cashierName, width));
-    lines.push(
-      ...formatEscPosColumns("Total Porsi", `${totalQty} item`, width)
+    pushLines(centerText(`ANTREAN #${receipt.orderNo}`, width), "center_bold");
+    lines.push({ text: formatDivider("-", width), kind: "divider" });
+    pushLines(formatEscPosColumns("Jam Masuk", waktuWib, width), "normal");
+    pushLines(formatEscPosColumns("Kasir", receipt.cashierName, width), "normal");
+    pushLines(
+      formatEscPosColumns("Total Porsi", `${totalQty} item`, width),
+      "bold"
     );
-    lines.push(formatDivider("=", width));
+    lines.push({ text: formatDivider("=", width), kind: "divider" });
 
     for (let itemIndex = 0; itemIndex < ticketItems.length; itemIndex++) {
       const item = ticketItems[itemIndex]!;
-      lines.push(...wrapEscPosText(`[ ] ${item.qty}x ${item.productName}`, width));
+      pushLines(
+        wrapEscPosText(`[ ] ${item.qty}x ${item.productName}`, width),
+        "kitchen_item"
+      );
       if (item.note) {
-        lines.push(...wrapEscPosText(`  CATATAN: ${item.note}`, width));
+        pushLines(
+          wrapEscPosText(`  CATATAN: ${item.note}`, width),
+          "kitchen_note"
+        );
       }
       if (itemIndex < ticketItems.length - 1) {
-        lines.push("");
+        lines.push({ text: "", kind: "blank" });
       }
     }
 
     if (!isCompact) {
-      lines.push(formatDivider("=", width));
-      lines.push(...centerText(resolveKitchenFooterLabel(options), width));
+      lines.push({ text: formatDivider("=", width), kind: "divider" });
+      pushLines(centerText(resolveKitchenFooterLabel(options), width), "center_bold");
     }
   }
 
   return lines;
+}
+
+/**
+ * Menghasilkan representasi baris teks ASCII dari struk (bermanfaat untuk preview/unit test).
+ */
+export function buildOrderReceiptTextLines(
+  receipt: OrderReceiptDetail,
+  options: BuildEscPosReceiptOptions
+): string[] {
+  return buildOrderReceiptPreviewLines(receipt, options).map(
+    (entry) => entry.text
+  );
 }
 
 /**

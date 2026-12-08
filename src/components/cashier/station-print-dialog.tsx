@@ -41,7 +41,7 @@ import {
 } from "@/lib/bluetooth-printer";
 import {
   buildOrderReceiptEscPosBytes,
-  buildOrderReceiptTextLines,
+  buildOrderReceiptPreviewLines,
   type ReceiptPaperSize,
   type ReceiptPrintMode,
 } from "@/lib/escpos";
@@ -936,7 +936,7 @@ export function StationPrintDialog({
 
   const previewLines = useMemo(() => {
     if (!receipt) return [];
-    return buildOrderReceiptTextLines(receipt, {
+    return buildOrderReceiptPreviewLines(receipt, {
       paperSize,
       mode: slipMode,
       onlyLatestKitchenBatch: slipMode === "customer" ? false : onlyLatestBatch,
@@ -1458,9 +1458,91 @@ export function StationPrintDialog({
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Pratinjau Isi Cetakan ({paperSize})
                 </p>
-                <pre className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
-                  {previewLines.join("\n")}
-                </pre>
+                <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-slate-900 dark:text-slate-100">
+                  <div
+                    className={`mx-auto space-y-0.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 font-mono ${
+                      paperSize === "80mm" ? "max-w-[340px]" : "max-w-[260px]"
+                    }`}
+                  >
+                    {previewLines.map((entry, idx) => {
+                      if (entry.kind === "blank") {
+                        return <div key={idx} className="h-2" />;
+                      }
+                      if (entry.kind === "kitchen_banner") {
+                        return (
+                          <div
+                            key={idx}
+                            className="py-0.5 text-center font-sans text-base font-extrabold uppercase tracking-wide text-slate-950 dark:text-white"
+                          >
+                            {entry.text}
+                          </div>
+                        );
+                      }
+                      if (entry.kind === "kitchen_item") {
+                        return (
+                          <div
+                            key={idx}
+                            className={`pt-0.5 font-sans font-extrabold leading-snug text-slate-950 dark:text-white whitespace-pre-wrap break-words ${
+                              paperSize === "80mm" ? "text-base" : "text-[15px]"
+                            }`}
+                          >
+                            {entry.text}
+                          </div>
+                        );
+                      }
+                      if (entry.kind === "kitchen_note") {
+                        return (
+                          <div
+                            key={idx}
+                            className="my-0.5 border-l-2 border-slate-800 dark:border-slate-400 pl-2 font-sans text-xs font-semibold leading-snug text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words"
+                          >
+                            {entry.text.trim()}
+                          </div>
+                        );
+                      }
+                      if (entry.kind === "outlet_header") {
+                        return (
+                          <div
+                            key={idx}
+                            className="text-center font-sans text-sm font-extrabold uppercase tracking-wide text-slate-950 dark:text-white"
+                          >
+                            {entry.text}
+                          </div>
+                        );
+                      }
+                      if (entry.kind === "center_bold") {
+                        return (
+                          <div
+                            key={idx}
+                            className="text-center text-xs font-bold leading-snug whitespace-pre-wrap"
+                          >
+                            {entry.text}
+                          </div>
+                        );
+                      }
+                      if (entry.kind === "divider") {
+                        return (
+                          <div
+                            key={idx}
+                            className="overflow-hidden text-xs leading-none text-slate-400 dark:text-slate-600 whitespace-pre select-none"
+                          >
+                            {entry.text}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          key={idx}
+                          className={`overflow-x-auto text-xs leading-relaxed whitespace-pre ${
+                            entry.kind === "bold" ? "font-bold" : "font-normal"
+                          }`}
+                        >
+                          {entry.text}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </>
           )}

@@ -4,6 +4,7 @@ import {
   buildBluetoothTestPrintEscPosBytes,
   buildMenuSalesReportEscPosBytes,
   buildOrderReceiptEscPosBytes,
+  buildOrderReceiptPreviewLines,
   buildOrderReceiptTextLines,
   buildShiftClosingEscPosBytes,
   encodeEscPosBytesToBase64,
@@ -291,6 +292,31 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(barText.includes("TAMBAHAN BATCH #2"));
     assert.ok(barText.includes("2x Latte Klasik"));
     assert.ok(!barText.includes("Matcha Signature"));
+
+    const kitchenPreview = buildOrderReceiptPreviewLines(openBillReceipt, {
+      paperSize: "58mm",
+      mode: "kitchen",
+    });
+    assert.deepEqual(
+      kitchenPreview.map((entry) => entry.text),
+      buildOrderReceiptTextLines(openBillReceipt, {
+        paperSize: "58mm",
+        mode: "kitchen",
+      })
+    );
+    assert.ok(
+      kitchenPreview.some(
+        (entry) =>
+          entry.kind === "kitchen_item" &&
+          entry.text.includes("2x Latte Klasik")
+      )
+    );
+    assert.ok(
+      kitchenPreview.some(
+        (entry) =>
+          entry.kind === "kitchen_note" && entry.text.includes("CATATAN: Hot")
+      )
+    );
 
     const customerBillText = buildOrderReceiptTextLines(openBillReceipt, {
       paperSize: "58mm",

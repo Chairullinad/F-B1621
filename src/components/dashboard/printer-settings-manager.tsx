@@ -738,11 +738,27 @@ export function PrinterSettingsManager({
                     </div>
                   </div>
                   <div
-                    className={`rounded-xl border border-slate-200 bg-white px-4 py-4 shadow-sm font-mono text-[11px] leading-relaxed text-slate-900 whitespace-pre ${
+                    className={`rounded-xl border border-slate-200 bg-white px-4 py-4 shadow-sm font-mono text-xs leading-relaxed text-slate-900 ${
                       paperSize === "80mm" ? "w-full max-w-[300px]" : "w-[235px]"
                     }`}
                   >
-                    {previewLines.join("\n")}
+                    {previewLines.map((line, idx) => {
+                      const isKitchenMenuLine =
+                        stationRole !== "cashier" &&
+                        /^\d+\s+\S/.test(line.trim());
+                      return (
+                        <div
+                          key={idx}
+                          className={
+                            isKitchenMenuLine
+                              ? "pt-1 font-sans text-[15px] font-extrabold leading-snug text-slate-950 whitespace-pre-wrap"
+                              : "whitespace-pre"
+                          }
+                        >
+                          {line}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
