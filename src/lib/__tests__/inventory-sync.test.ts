@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  applyLocationStockDelta,
   computeStorageStockDiscrepancy,
   reconcileStorageStockWithPhysicalTotal,
   sumStorageStock,
@@ -49,5 +50,44 @@ describe("src/lib/inventory-sync.ts", () => {
     });
     assert.equal(sumStorageStock(surplus), 21);
     assert.equal(surplus.dapur, 9);
+  });
+
+  it("menerapkan Stok Masuk & Stok Keluar per lokasi secara sinkron dan menolak stok lokasi kurang", () => {
+    const stockIn = applyLocationStockDelta({
+      currentStock: 10,
+      storageStock: { gudang: 6, dapur: 3, bar: 1 },
+      location: "Gudang Utama",
+      qtyDelta: 12,
+    });
+    assert.equal(stockIn.ok, true);
+    if (stockIn.ok) {
+      assert.equal(stockIn.stockBefore, 10);
+      assert.equal(stockIn.stockAfter, 22);
+      assert.deepEqual(stockIn.storageStock, { gudang: 18, dapur: 3, bar: 1 });
+    }
+
+    const stockOutOk = applyLocationStockDelta({
+      currentStock: 22,
+      storageStock: { gudang: 18, dapur: 3, bar: 1 },
+      location: "Bar Minuman",
+      qtyDelta: -0.5,
+    });
+    assert.equal(stockOutOk.ok, true);
+    if (stockOutOk.ok) {
+      assert.equal(stockOutOk.stockAfter, 21.5);
+      assert.deepEqual(stockOutOk.storageStock, {
+        gudang: 18,
+        dapur: 3,
+        bar: 0.5,
+      });
+    }
+
+    const stockOutFail = applyLocationStockDelta({
+      currentStock: 21.5,
+      storageStock: { gudang: 18, dapur: 3, bar: 0.5 },
+      location: "Bar Minuman",
+      qtyDelta: -2,
+    });
+    assert.equal(stockOutFail.ok, false);
   });
 });

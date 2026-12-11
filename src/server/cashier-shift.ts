@@ -4,6 +4,15 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import {
+  formatBookkeepingDescription,
+  isEditableManualJournal,
+  mapBookkeepingEntryToAccounting,
+  parseBookkeepingDescription,
+  type BookkeepingDirection,
+  type BookkeepingEntryView,
+  type BookkeepingMethod,
+} from "@/lib/bookkeeping";
 import { formatRupiah } from "@/lib/money";
 import { formatOrderDestinationLabel } from "@/lib/order-display";
 import type { PrinterStationView } from "@/lib/printers";
@@ -38,6 +47,7 @@ import {
   type MenuSalesBreakdownSummary,
 } from "@/lib/transactions";
 import type {
+  AccountingJournalSourceType,
   OrderSource,
   OrderStatus,
   PaymentMethod,
@@ -169,6 +179,7 @@ export interface ShiftClosingWorkspaceData {
   salesMetrics?: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
+  bookkeepingEntries: BookkeepingEntryView[];
   bookkeepingRange: { startDate: string; endDate: string };
   expenseCategories: ShiftExpenseCategoryOption[];
   expenseCategoryTableReady: boolean;
@@ -296,6 +307,74 @@ const transferBookkeepingRangeSchema = z.object({
   startDate: dateYmdSchema,
   endDate: dateYmdSchema,
 });
+
+const createBookkeepingEntrySchema = z.object({
+  entryDate: dateYmdSchema.optional(),
+  direction: z.enum(["income", "expense", "capital"]),
+  method: z.enum(["transfer", "cash"]),
+  category: z
+    .string()
+    .trim()
+    .min(1, "Pilih kategori pembukuan yang valid.")
+    .max(80, "Nama kategori maksimal 80 karakter."),
+  description: z
+    .string()
+    .trim()
+    .min(2, "Keterangan minimal 2 karakter.")
+    .max(160, "Keterangan maksimal 160 karakter."),
+  amount: z
+    .number()
+    .int("Nominal harus berupa bilangan bulat Rupiah.")
+    .min(1, "Nominal harus lebih besar dari Rp 0.")
+    .max(1_000_000_000, "Nominal melebihi batas maksimum."),
+});
+
+const updateBookkeepingEntrySchema = createBookkeepingEntrySchema.extend({
+  id: z.string().uuid("ID entri pembukuan tidak valid."),
+  entryDate: dateYmdSchema,
+});
+
+function mapJournalRowsToBookkeepingEntries(params: {
+  rows: Array<Record<string, unknown>>;
+  profileNameMap: Map<string, string>;
+  fallbackActorName: string;
+  fallbackDate: string;
+}): BookkeepingEntryView[] {
+  const result: BookkeepingEntryView[] = [];
+  for (const j of params.rows) {
+    const journalNo = String(j.journal_no ?? "");
+    const sourceType = String(
+      j.source_type ?? "manual"
+    ) as AccountingJournalSourceType;
+    if (!isEditableManualJournal({ journal_no: journalNo, source_type: sourceType })) {
+      continue;
+    }
+    const debitAccount = String(j.debit_account ?? "");
+    const creditAccount = String(j.credit_account ?? "");
+    const parsedDesc = parseBookkeepingDescription({
+      rawDescription: String(j.description ?? ""),
+      sourceType,
+      debitAccount,
+      creditAccount,
+    });
+    const createdBy = j.created_by ? String(j.created_by) : "";
+    result.push({
+      id: String(j.id),
+      journalNo,
+      entryDate: String(j.entry_date ?? params.fallbackDate),
+      direction: parsedDesc.direction,
+      method: parsedDesc.method,
+      category: parsedDesc.category,
+      description: parsedDesc.description,
+      amount: Number(j.amount ?? 0),
+      sourceType,
+      createdAt: String(j.created_at ?? new Date().toISOString()),
+      actorName: params.profileNameMap.get(createdBy) ?? params.fallbackActorName,
+      editable: true,
+    });
+  }
+  return result;
+}
 
 const createExpenseCategorySchema = z.object({
   name: z
@@ -825,14 +904,15 @@ export async function getShiftClosingWorkspaceData(options?: {
       .limit(50),
     admin
       .from("accounting_journals")
-      .select("id, journal_no, entry_date, description, amount, created_by, created_at")
+      .select(
+        "id, journal_no, entry_date, description, debit_account, credit_account, amount, source_type, created_by, created_at"
+      )
       .eq("outlet_id", staff.outletId)
-      .eq("credit_account", "Bank / Transfer")
       .gte("entry_date", bookkeepingRange.startDate)
       .lte("entry_date", bookkeepingRange.endDate)
       .order("entry_date", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(500),
+      .limit(1000),
     admin
       .from("cashier_shift_drafts")
       .select("*")
@@ -903,23 +983,34 @@ export async function getShiftClosingWorkspaceData(options?: {
       })
     : currentMetrics;
 
-  const transferBookkeepingEntries: TransferBookkeepingEntryView[] = (
-    (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
-  ).map((j) => {
-    const parsedDesc = parseTransferBookkeepingDescription(
-      String(j.description ?? "")
-    );
-    const createdBy = j.created_by ? String(j.created_by) : "";
-    return {
-      id: String(j.id),
-      journalNo: String(j.journal_no ?? ""),
-      entryDate: String(j.entry_date ?? getTodayDateStringWIB()),
-      category: parsedDesc.category,
-      description: parsedDesc.description,
-      amount: Number(j.amount ?? 0),
-      createdAt: String(j.created_at ?? nowIso),
-      actorName: profileNameMap.get(createdBy) ?? staff.fullName,
-    };
+  const rawJournalRows = (transferJournalsRes.data ?? []) as Array<
+    Record<string, unknown>
+  >;
+
+  const transferBookkeepingEntries: TransferBookkeepingEntryView[] = rawJournalRows
+    .filter((j) => String(j.credit_account ?? "") === "Bank / Transfer")
+    .map((j) => {
+      const parsedDesc = parseTransferBookkeepingDescription(
+        String(j.description ?? "")
+      );
+      const createdBy = j.created_by ? String(j.created_by) : "";
+      return {
+        id: String(j.id),
+        journalNo: String(j.journal_no ?? ""),
+        entryDate: String(j.entry_date ?? getTodayDateStringWIB()),
+        category: parsedDesc.category,
+        description: parsedDesc.description,
+        amount: Number(j.amount ?? 0),
+        createdAt: String(j.created_at ?? nowIso),
+        actorName: profileNameMap.get(createdBy) ?? staff.fullName,
+      };
+    });
+
+  const bookkeepingEntries = mapJournalRowsToBookkeepingEntries({
+    rows: rawJournalRows,
+    profileNameMap,
+    fallbackActorName: staff.fullName,
+    fallbackDate: getTodayDateStringWIB(),
   });
 
   const recentReports: SavedShiftClosingReport[] = [];
@@ -978,6 +1069,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     salesMetrics,
     recentReports,
     transferBookkeepingEntries,
+    bookkeepingEntries,
     bookkeepingRange,
     expenseCategories: expenseCategoryState.categories,
     expenseCategoryTableReady: expenseCategoryState.tableReady,
@@ -997,6 +1089,7 @@ export async function getTransferBookkeepingByRangeAction(rawInput: {
 }): Promise<
   ActionResult & {
     entries?: TransferBookkeepingEntryView[];
+    bookkeepingEntries?: BookkeepingEntryView[];
     range?: { startDate: string; endDate: string };
   }
 > {
@@ -1023,14 +1116,15 @@ export async function getTransferBookkeepingByRangeAction(rawInput: {
   const [journalsRes, profilesRes] = await Promise.all([
     admin
       .from("accounting_journals")
-      .select("id, journal_no, entry_date, description, amount, created_by, created_at")
+      .select(
+        "id, journal_no, entry_date, description, debit_account, credit_account, amount, source_type, created_by, created_at"
+      )
       .eq("outlet_id", staff.outletId)
-      .eq("credit_account", "Bank / Transfer")
       .gte("entry_date", startDate)
       .lte("entry_date", endDate)
       .order("entry_date", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(500),
+      .limit(1000),
     admin
       .from("profiles")
       .select("id, full_name")
@@ -1040,7 +1134,7 @@ export async function getTransferBookkeepingByRangeAction(rawInput: {
   if (journalsRes.error) {
     return {
       ok: false,
-      message: `Gagal memuat pembukuan TF: ${journalsRes.error.message}`,
+      message: `Gagal memuat pembukuan: ${journalsRes.error.message}`,
     };
   }
 
@@ -1051,30 +1145,353 @@ export async function getTransferBookkeepingByRangeAction(rawInput: {
     if (pid && fname) profileNameMap.set(pid, fname);
   }
 
-  const entries: TransferBookkeepingEntryView[] = (
-    (journalsRes.data ?? []) as Array<Record<string, unknown>>
-  ).map((j) => {
-    const parsedDesc = parseTransferBookkeepingDescription(
-      String(j.description ?? "")
-    );
-    const createdBy = j.created_by ? String(j.created_by) : "";
-    return {
-      id: String(j.id),
-      journalNo: String(j.journal_no ?? ""),
-      entryDate: String(j.entry_date ?? startDate),
-      category: parsedDesc.category,
-      description: parsedDesc.description,
-      amount: Number(j.amount ?? 0),
-      createdAt: String(j.created_at ?? new Date().toISOString()),
-      actorName: profileNameMap.get(createdBy) ?? staff.fullName,
-    };
+  const rawRows = (journalsRes.data ?? []) as Array<Record<string, unknown>>;
+  const entries: TransferBookkeepingEntryView[] = rawRows
+    .filter((j) => String(j.credit_account ?? "") === "Bank / Transfer")
+    .map((j) => {
+      const parsedDesc = parseTransferBookkeepingDescription(
+        String(j.description ?? "")
+      );
+      const createdBy = j.created_by ? String(j.created_by) : "";
+      return {
+        id: String(j.id),
+        journalNo: String(j.journal_no ?? ""),
+        entryDate: String(j.entry_date ?? startDate),
+        category: parsedDesc.category,
+        description: parsedDesc.description,
+        amount: Number(j.amount ?? 0),
+        createdAt: String(j.created_at ?? new Date().toISOString()),
+        actorName: profileNameMap.get(createdBy) ?? staff.fullName,
+      };
+    });
+
+  const bookkeepingEntries = mapJournalRowsToBookkeepingEntries({
+    rows: rawRows,
+    profileNameMap,
+    fallbackActorName: staff.fullName,
+    fallbackDate: startDate,
   });
 
   return {
     ok: true,
-    message: `Memuat ${entries.length} entri pembukuan TF (${startDate} s/d ${endDate}).`,
+    message: `Memuat ${bookkeepingEntries.length} entri pembukuan (${startDate} s/d ${endDate}).`,
     entries,
+    bookkeepingEntries,
     range: { startDate, endDate },
+  };
+}
+
+export async function createBookkeepingEntryAction(rawInput: {
+  entryDate?: string;
+  direction: BookkeepingDirection;
+  method: BookkeepingMethod;
+  category: string;
+  description: string;
+  amount: number;
+}): Promise<ActionResult & { entry?: BookkeepingEntryView }> {
+  const parsed = createBookkeepingEntrySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data pembukuan tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  if (parsed.data.direction === "capital" && staff.role !== "owner") {
+    return {
+      ok: false,
+      message: "Setoran Modal Pemilik hanya dapat dicatat oleh Owner.",
+    };
+  }
+
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const wibDate = parsed.data.entryDate ?? getTodayDateStringWIB();
+  const compactDate = wibDate.replace(/-/g, "");
+  const randPart = String(Math.floor(1000 + Math.random() * 9000));
+  const prefix =
+    parsed.data.direction === "income"
+      ? "JV-IN"
+      : parsed.data.direction === "capital"
+        ? "JV-CAP"
+        : parsed.data.method === "transfer"
+          ? "JV-TF"
+          : "JV-OUT";
+  const journalNo = `${prefix}-${compactDate}-${randPart}`;
+
+  const mapping = mapBookkeepingEntryToAccounting({
+    direction: parsed.data.direction,
+    method: parsed.data.method,
+    category: parsed.data.category,
+  });
+  const formattedDesc = formatBookkeepingDescription({
+    direction: parsed.data.direction,
+    method: parsed.data.method,
+    category: parsed.data.category,
+    description: parsed.data.description,
+  });
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Input Pembukuan (${parsed.data.direction}, ${parsed.data.category}, ${wibDate}): ${parsed.data.description} (${formatRupiah(parsed.data.amount)})`,
+  });
+
+  const { data: inserted, error: insErr } = await admin
+    .from("accounting_journals")
+    .insert({
+      outlet_id: staff.outletId,
+      journal_no: journalNo,
+      entry_date: wibDate,
+      description: formattedDesc,
+      debit_account: mapping.debitAccount,
+      credit_account: mapping.creditAccount,
+      amount: parsed.data.amount,
+      source_type: mapping.sourceType,
+      reference_id: "BOOKKEEPING-2WAY",
+      created_by: staff.userId,
+    })
+    .select(
+      "id, journal_no, entry_date, source_type, amount, created_at"
+    )
+    .single();
+
+  if (insErr || !inserted) {
+    return {
+      ok: false,
+      message: `Gagal menyimpan pembukuan: ${insErr?.message ?? "Unknown error"}`,
+    };
+  }
+
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/kasir");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    message: `Pembukuan ${String(inserted.journal_no)} (${formatRupiah(parsed.data.amount)}) tersimpan & sinkron ke Laporan Keuangan.`,
+    entry: {
+      id: String(inserted.id),
+      journalNo: String(inserted.journal_no),
+      entryDate: String(inserted.entry_date),
+      direction: parsed.data.direction,
+      method: parsed.data.method,
+      category: parsed.data.category,
+      description: parsed.data.description,
+      amount: Number(inserted.amount),
+      sourceType: inserted.source_type as AccountingJournalSourceType,
+      createdAt: String(inserted.created_at),
+      actorName: staff.fullName,
+      editable: true,
+    },
+  };
+}
+
+export async function updateBookkeepingEntryAction(rawInput: {
+  id: string;
+  entryDate: string;
+  direction: BookkeepingDirection;
+  method: BookkeepingMethod;
+  category: string;
+  description: string;
+  amount: number;
+}): Promise<ActionResult & { entry?: BookkeepingEntryView }> {
+  const parsed = updateBookkeepingEntrySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data pembaruan pembukuan tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  if (parsed.data.direction === "capital" && staff.role !== "owner") {
+    return {
+      ok: false,
+      message: "Setoran Modal Pemilik hanya dapat dikelola oleh Owner.",
+    };
+  }
+
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const { data: existing } = await admin
+    .from("accounting_journals")
+    .select("id, journal_no, source_type")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .maybeSingle();
+
+  if (!existing) {
+    return { ok: false, message: "Entri pembukuan tidak ditemukan di cabang ini." };
+  }
+  if (
+    !isEditableManualJournal({
+      journal_no: String(existing.journal_no),
+      source_type: String(existing.source_type) as AccountingJournalSourceType,
+    })
+  ) {
+    return {
+      ok: false,
+      message: "Jurnal otomatis dari transaksi POS/Gudang tidak dapat diubah.",
+    };
+  }
+
+  const mapping = mapBookkeepingEntryToAccounting({
+    direction: parsed.data.direction,
+    method: parsed.data.method,
+    category: parsed.data.category,
+  });
+  const formattedDesc = formatBookkeepingDescription({
+    direction: parsed.data.direction,
+    method: parsed.data.method,
+    category: parsed.data.category,
+    description: parsed.data.description,
+  });
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Edit Pembukuan ${String(existing.journal_no)} (${parsed.data.direction}, ${parsed.data.category}, ${parsed.data.entryDate}): ${parsed.data.description} -> ${formatRupiah(parsed.data.amount)}`,
+  });
+
+  const { data: updated, error: updErr } = await admin
+    .from("accounting_journals")
+    .update({
+      entry_date: parsed.data.entryDate,
+      description: formattedDesc,
+      debit_account: mapping.debitAccount,
+      credit_account: mapping.creditAccount,
+      amount: parsed.data.amount,
+      source_type: mapping.sourceType,
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .select("id, journal_no, entry_date, source_type, amount, created_at")
+    .single();
+
+  if (updErr || !updated) {
+    return {
+      ok: false,
+      message: `Gagal memperbarui entri pembukuan: ${updErr?.message ?? "Unknown error"}`,
+    };
+  }
+
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/kasir");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    message: `Pembukuan ${String(updated.journal_no)} berhasil diperbarui.`,
+    entry: {
+      id: String(updated.id),
+      journalNo: String(updated.journal_no),
+      entryDate: String(updated.entry_date),
+      direction: parsed.data.direction,
+      method: parsed.data.method,
+      category: parsed.data.category,
+      description: parsed.data.description,
+      amount: Number(updated.amount),
+      sourceType: updated.source_type as AccountingJournalSourceType,
+      createdAt: String(updated.created_at),
+      actorName: staff.fullName,
+      editable: true,
+    },
+  };
+}
+
+export async function deleteBookkeepingEntryAction(rawInput: {
+  id: string;
+}): Promise<ActionResult> {
+  const parsed = deleteTransferBookkeepingSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return { ok: false, message: "ID entri pembukuan tidak valid." };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const hdrs = await headers();
+  const forwardedFor = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwardedFor ? forwardedFor.split(",")[0]?.trim() : null) ??
+    hdrs.get("x-real-ip") ??
+    "127.0.0.1";
+  const device = hdrs.get("user-agent") ?? "cashier-browser";
+
+  const admin = createSupabaseAdminClient();
+  const { data: existing } = await admin
+    .from("accounting_journals")
+    .select("id, journal_no, source_type, amount")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .maybeSingle();
+
+  if (!existing) {
+    return { ok: false, message: "Entri pembukuan tidak ditemukan." };
+  }
+  if (
+    !isEditableManualJournal({
+      journal_no: String(existing.journal_no),
+      source_type: String(existing.source_type) as AccountingJournalSourceType,
+    })
+  ) {
+    return {
+      ok: false,
+      message: "Jurnal otomatis dari transaksi POS/Gudang tidak dapat dihapus.",
+    };
+  }
+
+  await admin.rpc("set_audit_context", {
+    p_user_id: staff.userId,
+    p_role: staff.role,
+    p_device: device,
+    p_ip: ip,
+    p_reason: `Hapus Pembukuan ${String(existing.journal_no)} (${formatRupiah(Number(existing.amount ?? 0))})`,
+  });
+
+  const { error: delErr } = await admin
+    .from("accounting_journals")
+    .delete()
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (delErr) {
+    return {
+      ok: false,
+      message: `Gagal menghapus entri pembukuan: ${delErr.message}`,
+    };
+  }
+
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/kasir");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+
+  return {
+    ok: true,
+    message: `Entri pembukuan ${String(existing.journal_no)} berhasil dihapus.`,
   };
 }
 
@@ -1622,6 +2039,31 @@ export async function saveShiftClosingReportAction(rawInput: {
     };
   }
 
+  // Sinkronkan pengeluaran kas laci shift ke accounting_journals agar masuk Laba Rugi & Arus Kas
+  if (parsed.data.expenses.length > 0) {
+    const entryDateWib = getTodayDateStringWIB(new Date(closedAtIso));
+    const shiftExpenseJournals = parsed.data.expenses.map((exp, idx) => {
+      const mapping = mapBookkeepingEntryToAccounting({
+        direction: "expense",
+        method: "cash",
+        category: exp.category ?? "Operasional Floor/Kasir",
+      });
+      return {
+        outlet_id: staff.outletId,
+        journal_no: `JV-SHF-${reportNo.slice(-8)}-${idx + 1}`,
+        entry_date: entryDateWib,
+        description: `[Pengeluaran Kas Shift ${reportNo} • ${exp.category ?? "Operasional"}] ${exp.itemName} (${exp.qtyLabel})`,
+        debit_account: mapping.debitAccount,
+        credit_account: "Kas Tunai (Laci Shift)",
+        amount: exp.amount,
+        source_type: mapping.sourceType,
+        reference_id: reportNo,
+        created_by: staff.userId,
+      };
+    });
+    await admin.from("accounting_journals").insert(shiftExpenseJournals);
+  }
+
   try {
     await admin
       .from("cashier_shift_drafts")
@@ -1648,6 +2090,8 @@ export async function saveShiftClosingReportAction(rawInput: {
   revalidatePath("/closing-shift", "layout");
   revalidatePath("/kasir");
   revalidatePath("/dashboard/audit");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
 
   return {
     ok: true,

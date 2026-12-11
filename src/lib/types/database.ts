@@ -327,6 +327,8 @@ export interface ProductRecipeRow {
   created_at: string;
 }
 
+export type WarehouseLocation = "Gudang Utama" | "Dapur Utama" | "Bar Minuman";
+
 export interface StockMovementRow {
   id: string;
   outlet_id: string;
@@ -339,12 +341,16 @@ export interface StockMovementRow {
     | "waste"
     | "transfer_out"
     | "transfer_in"
+    | "stock_in"
+    | "stock_out"
     | "manual_adjustment";
   qty_delta: number;
   stock_before: number;
   stock_after: number;
   unit_cost: number;
   total_cost: number;
+  location?: WarehouseLocation | null;
+  journal_id?: string | null;
   reference_type: string | null;
   reference_id: string | null;
   notes: string | null;
@@ -477,6 +483,9 @@ export type AccountingJournalSourceType =
   | "waste"
   | "opname"
   | "transfer"
+  | "other_income"
+  | "stock_in"
+  | "stock_out"
   | "expense_salary"
   | "expense_rent"
   | "expense_utility"

@@ -2,7 +2,9 @@
 
 import { revalidatePath, unstable_cache } from "next/cache";
 import { z } from "zod";
+import { toWibDateString } from "@/lib/datetime";
 import {
+  applyLocationStockDelta,
   computeStorageStockDiscrepancy,
   normalizeStorageStock,
   reconcileStorageStockWithPhysicalTotal,
@@ -22,13 +24,13 @@ import type {
   StockOpnameRow,
   StockTransferRow,
   SupplierRow,
+  WarehouseLocation,
   WasteLogRow,
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "./auth";
 
-function makeRefCode(prefix: string): string {
-  const now = new Date();
-  const ymd = now.toISOString().slice(2, 10).replace(/-/g, "");
+function makeRefCode(prefix: string, dateYmd?: string): string {
+  const ymd = (dateYmd ?? toWibDateString()).slice(2, 10).replace(/-/g, "");
   const rnd = Math.floor(100 + Math.random() * 900);
   return `${prefix}-${ymd}-${rnd}`;
 }
@@ -140,7 +142,7 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
       .select("*")
       .eq("outlet_id", staff.outletId)
       .order("created_at", { ascending: false })
-      .limit(40),
+      .limit(120),
     admin
       .from("products")
       .select("*")
@@ -261,6 +263,7 @@ export async function createIngredientAction(
       stock_after: currentStock,
       unit_cost: unitCost,
       total_cost: totalCost,
+      location: "Gudang Utama",
       reference_type: "initial_stock",
       reference_id: created.id,
       notes: "Stok awal bahan baku baru",
@@ -273,6 +276,645 @@ export async function createIngredientAction(
   return {
     ok: true,
     message: `Bahan baku "${name}" berhasil ditambahkan.`,
+  };
+}
+
+const updateIngredientSchema = z.object({
+  id: z.string().uuid("ID bahan baku tidak valid."),
+  name: z.string().trim().min(2, "Nama bahan minimal 2 karakter.").max(80),
+  category: z.string().trim().min(2).max(50),
+  unit: z.enum(["kg", "gram", "liter", "ml", "pcs", "porsi"]),
+  minStock: z.number().min(0, "Stok minimum tidak boleh negatif."),
+  unitCost: z.number().int().min(0, "Harga satuan tidak boleh negatif."),
+});
+
+export async function updateIngredientAction(
+  input: z.infer<typeof updateIngredientSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = updateIngredientSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data edit bahan tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { id, name, category, unit, minStock, unitCost } = parsed.data;
+
+  const { data: existing } = await admin
+    .from("ingredients")
+    .select("id")
+    .eq("id", id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!existing) {
+    return { ok: false, message: "Bahan baku tidak ditemukan." };
+  }
+
+  const { error } = await admin
+    .from("ingredients")
+    .update({
+      name,
+      category,
+      unit,
+      min_stock: minStock,
+      unit_cost: unitCost,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .eq("outlet_id", staff.outletId);
+
+  if (error) {
+    return { ok: false, message: `Gagal mengubah bahan: ${error.message}` };
+  }
+
+  // Perbarui cogs_estimate pada produk yang memakai bahan ini
+  const { data: affectedRecipes } = await admin
+    .from("product_recipes")
+    .select("product_id")
+    .eq("outlet_id", staff.outletId)
+    .eq("ingredient_id", id);
+
+  const productIds = Array.from(
+    new Set((affectedRecipes ?? []).map((r) => String(r.product_id)))
+  );
+  if (productIds.length > 0) {
+    const [{ data: allRecs }, { data: allIngs }] = await Promise.all([
+      admin
+        .from("product_recipes")
+        .select("product_id, ingredient_id, qty_per_portion")
+        .eq("outlet_id", staff.outletId)
+        .in("product_id", productIds),
+      admin
+        .from("ingredients")
+        .select("id, unit_cost")
+        .eq("outlet_id", staff.outletId)
+        .is("deleted_at", null),
+    ]);
+    const costByIng = new Map(
+      (allIngs ?? []).map((row) => [String(row.id), Number(row.unit_cost ?? 0)])
+    );
+    const nowIso = new Date().toISOString();
+    await Promise.all(
+      productIds.map((pid) => {
+        const est = roundRupiah(
+          (allRecs ?? [])
+            .filter((r) => String(r.product_id) === pid)
+            .reduce(
+              (sum, r) =>
+                sum +
+                Number(r.qty_per_portion ?? 0) *
+                  (costByIng.get(String(r.ingredient_id)) ?? 0),
+              0
+            )
+        );
+        return admin
+          .from("products")
+          .update({ cogs_estimate: est, updated_at: nowIso })
+          .eq("id", pid)
+          .eq("outlet_id", staff.outletId);
+      })
+    );
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/produk");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Bahan baku "${name}" berhasil diperbarui.`,
+  };
+}
+
+const deleteIngredientSchema = z.object({
+  id: z.string().uuid("ID bahan baku tidak valid."),
+});
+
+export async function deleteIngredientAction(
+  input: z.infer<typeof deleteIngredientSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const parsed = deleteIngredientSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, message: "ID bahan baku tidak valid." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: ing } = await admin
+    .from("ingredients")
+    .select("id, name")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!ing) {
+    return { ok: false, message: "Bahan baku tidak ditemukan." };
+  }
+
+  const { data: linkedRecipes } = await admin
+    .from("product_recipes")
+    .select("id")
+    .eq("outlet_id", staff.outletId)
+    .eq("ingredient_id", parsed.data.id)
+    .limit(1);
+
+  if ((linkedRecipes ?? []).length > 0) {
+    return {
+      ok: false,
+      message: `Bahan "${String(ing.name)}" masih dipakai di Resep Menu (BOM). Hapus dari resep terlebih dahulu sebelum menghapus bahan.`,
+    };
+  }
+
+  const { error } = await admin
+    .from("ingredients")
+    .update({
+      deleted_at: new Date().toISOString(),
+      is_active: false,
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (error) {
+    return { ok: false, message: `Gagal menghapus bahan: ${error.message}` };
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Bahan baku "${String(ing.name)}" berhasil diarsipkan (soft delete).`,
+  };
+}
+
+const warehouseLocationSchema = z.enum([
+  "Gudang Utama",
+  "Dapur Utama",
+  "Bar Minuman",
+]);
+
+const recordStockInSchema = z.object({
+  ingredientId: z.string().uuid("Pilih bahan baku yang valid."),
+  location: warehouseLocationSchema.default("Gudang Utama"),
+  qty: z.number().positive("Jumlah stok masuk harus > 0."),
+  unitCost: z.number().int().min(0, "Harga beli tidak boleh negatif.").optional(),
+  fundingSource: z
+    .enum(["belanja_tunai", "belanja_transfer", "penyesuaian"])
+    .default("belanja_tunai"),
+  entryDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal harus YYYY-MM-DD.")
+    .optional(),
+  notes: z.string().trim().min(2, "Catatan stok masuk minimal 2 karakter.").max(200),
+});
+
+export async function recordManualStockInAction(
+  input: z.infer<typeof recordStockInSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = recordStockInSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Input stok masuk tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: ing } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("id", parsed.data.ingredientId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .single();
+
+  if (!ing) {
+    return { ok: false, message: "Bahan baku tidak ditemukan." };
+  }
+
+  const effectiveUnitCost =
+    parsed.data.unitCost !== undefined
+      ? parsed.data.unitCost
+      : Number(ing.unit_cost ?? 0);
+  const deltaRes = applyLocationStockDelta({
+    currentStock: Number(ing.current_stock ?? 0),
+    storageStock: ing.storage_stock as IngredientStorageStock | null,
+    location: parsed.data.location,
+    qtyDelta: parsed.data.qty,
+  });
+  if (!deltaRes.ok) {
+    return deltaRes;
+  }
+
+  const entryDate = parsed.data.entryDate ?? toWibDateString();
+  const totalCost = roundRupiah(parsed.data.qty * effectiveUnitCost);
+  const refNo = makeRefCode("STK-IN", entryDate);
+
+  let journalId: string | null = null;
+  if (totalCost > 0) {
+    const creditAccount =
+      parsed.data.fundingSource === "belanja_tunai"
+        ? "Kas Tunai"
+        : parsed.data.fundingSource === "belanja_transfer"
+          ? "Bank / Transfer"
+          : "Penyesuaian Persediaan";
+    const { data: insertedJournal } = await admin
+      .from("accounting_journals")
+      .insert({
+        outlet_id: staff.outletId,
+        journal_no: makeRefCode("JV-STK", entryDate),
+        entry_date: entryDate,
+        description: `Stok Masuk ${ing.name} (+${parsed.data.qty} ${ing.unit} ke ${parsed.data.location}): ${parsed.data.notes}`,
+        debit_account: "Persediaan Bahan Baku",
+        credit_account: creditAccount,
+        amount: totalCost,
+        source_type: "stock_in",
+        reference_id: refNo,
+        created_by: staff.userId,
+      })
+      .select("id")
+      .single();
+    journalId = insertedJournal?.id ? String(insertedJournal.id) : null;
+  }
+
+  const { error: updErr } = await admin
+    .from("ingredients")
+    .update({
+      current_stock: deltaRes.stockAfter,
+      storage_stock: deltaRes.storageStock,
+      unit_cost: effectiveUnitCost,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", ing.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (updErr) {
+    return { ok: false, message: `Gagal update stok: ${updErr.message}` };
+  }
+
+  await admin.from("stock_movements").insert({
+    outlet_id: staff.outletId,
+    ingredient_id: ing.id,
+    movement_type: "stock_in",
+    qty_delta: Number(parsed.data.qty.toFixed(3)),
+    stock_before: deltaRes.stockBefore,
+    stock_after: deltaRes.stockAfter,
+    unit_cost: effectiveUnitCost,
+    total_cost: totalCost,
+    location: parsed.data.location,
+    journal_id: journalId,
+    reference_type: parsed.data.fundingSource,
+    reference_id: refNo,
+    notes: `[${parsed.data.location}] ${parsed.data.notes}`,
+    created_by: staff.userId,
+  });
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Stok Masuk ${ing.name} (+${parsed.data.qty} ${ing.unit} → ${parsed.data.location}) berhasil dicatat & sinkron.`,
+  };
+}
+
+const recordStockOutSchema = z.object({
+  ingredientId: z.string().uuid("Pilih bahan baku yang valid."),
+  location: warehouseLocationSchema.default("Gudang Utama"),
+  qty: z.number().positive("Jumlah stok keluar harus > 0."),
+  reasonCategory: z
+    .enum([
+      "Pemakaian Dapur / Bar",
+      "R&D / Tester",
+      "Konsumsi Internal",
+      "Penyesuaian Keluar",
+    ])
+    .default("Pemakaian Dapur / Bar"),
+  entryDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal harus YYYY-MM-DD.")
+    .optional(),
+  notes: z.string().trim().min(2, "Catatan stok keluar minimal 2 karakter.").max(200),
+});
+
+export async function recordManualStockOutAction(
+  input: z.infer<typeof recordStockOutSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = recordStockOutSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Input stok keluar tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: ing } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("id", parsed.data.ingredientId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .single();
+
+  if (!ing) {
+    return { ok: false, message: "Bahan baku tidak ditemukan." };
+  }
+
+  const deltaRes = applyLocationStockDelta({
+    currentStock: Number(ing.current_stock ?? 0),
+    storageStock: ing.storage_stock as IngredientStorageStock | null,
+    location: parsed.data.location,
+    qtyDelta: -parsed.data.qty,
+  });
+  if (!deltaRes.ok) {
+    return deltaRes;
+  }
+
+  const entryDate = parsed.data.entryDate ?? toWibDateString();
+  const unitCost = Number(ing.unit_cost ?? 0);
+  const totalCost = roundRupiah(parsed.data.qty * unitCost);
+  const refNo = makeRefCode("STK-OUT", entryDate);
+
+  let journalId: string | null = null;
+  if (totalCost > 0) {
+    const { data: insertedJournal } = await admin
+      .from("accounting_journals")
+      .insert({
+        outlet_id: staff.outletId,
+        journal_no: makeRefCode("JV-STK", entryDate),
+        entry_date: entryDate,
+        description: `Stok Keluar ${ing.name} (-${parsed.data.qty} ${ing.unit} dari ${parsed.data.location}, ${parsed.data.reasonCategory}): ${parsed.data.notes}`,
+        debit_account: `Beban Pemakaian (${parsed.data.reasonCategory})`,
+        credit_account: "Persediaan Bahan Baku",
+        amount: totalCost,
+        source_type: "stock_out",
+        reference_id: refNo,
+        created_by: staff.userId,
+      })
+      .select("id")
+      .single();
+    journalId = insertedJournal?.id ? String(insertedJournal.id) : null;
+  }
+
+  const { error: updErr } = await admin
+    .from("ingredients")
+    .update({
+      current_stock: deltaRes.stockAfter,
+      storage_stock: deltaRes.storageStock,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", ing.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (updErr) {
+    return { ok: false, message: `Gagal mengurangi stok: ${updErr.message}` };
+  }
+
+  await admin.from("stock_movements").insert({
+    outlet_id: staff.outletId,
+    ingredient_id: ing.id,
+    movement_type: "stock_out",
+    qty_delta: -Number(parsed.data.qty.toFixed(3)),
+    stock_before: deltaRes.stockBefore,
+    stock_after: deltaRes.stockAfter,
+    unit_cost: unitCost,
+    total_cost: totalCost,
+    location: parsed.data.location,
+    journal_id: journalId,
+    reference_type: parsed.data.reasonCategory,
+    reference_id: refNo,
+    notes: `[${parsed.data.location}] (${parsed.data.reasonCategory}) ${parsed.data.notes}`,
+    created_by: staff.userId,
+  });
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Stok Keluar ${ing.name} (-${parsed.data.qty} ${ing.unit} dari ${parsed.data.location}) tercatat & sinkron ke Keuangan.`,
+  };
+}
+
+const updateManualMovementSchema = z.object({
+  id: z.string().uuid("ID mutasi tidak valid."),
+  location: warehouseLocationSchema,
+  qty: z.number().positive("Jumlah harus > 0."),
+  unitCost: z.number().int().min(0).optional(),
+  notes: z.string().trim().min(2, "Catatan minimal 2 karakter.").max(200),
+});
+
+export async function updateManualStockMovementAction(
+  input: z.infer<typeof updateManualMovementSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = updateManualMovementSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data pembaruan mutasi tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: mov } = await admin
+    .from("stock_movements")
+    .select("*")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .maybeSingle();
+
+  if (!mov) {
+    return { ok: false, message: "Riwayat mutasi stok tidak ditemukan." };
+  }
+  if (mov.movement_type !== "stock_in" && mov.movement_type !== "stock_out") {
+    return {
+      ok: false,
+      message: "Hanya mutasi manual Stok Masuk / Stok Keluar yang dapat diedit.",
+    };
+  }
+
+  const { data: ing } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("id", mov.ingredient_id)
+    .eq("outlet_id", staff.outletId)
+    .single();
+
+  if (!ing) {
+    return { ok: false, message: "Bahan baku terkait tidak ditemukan." };
+  }
+
+  const oldLocation = ((mov.location as WarehouseLocation | null) ??
+    "Gudang Utama") as WarehouseLocation;
+  const oldDelta = Number(mov.qty_delta ?? 0);
+
+  // 1. Batalkan efek mutasi lama
+  const reverted = applyLocationStockDelta({
+    currentStock: Number(ing.current_stock ?? 0),
+    storageStock: ing.storage_stock as IngredientStorageStock | null,
+    location: oldLocation,
+    qtyDelta: -oldDelta,
+    allowZeroFloorOnReversal: true,
+  });
+  if (!reverted.ok) {
+    return reverted;
+  }
+
+  // 2. Terapkan efek mutasi baru
+  const newDelta =
+    mov.movement_type === "stock_in"
+      ? Number(parsed.data.qty.toFixed(3))
+      : -Number(parsed.data.qty.toFixed(3));
+  const applied = applyLocationStockDelta({
+    currentStock: reverted.stockAfter,
+    storageStock: reverted.storageStock,
+    location: parsed.data.location,
+    qtyDelta: newDelta,
+  });
+  if (!applied.ok) {
+    return applied;
+  }
+
+  const effectiveUnitCost =
+    mov.movement_type === "stock_in" && parsed.data.unitCost !== undefined
+      ? parsed.data.unitCost
+      : Number(mov.unit_cost ?? ing.unit_cost ?? 0);
+  const newTotalCost = roundRupiah(parsed.data.qty * effectiveUnitCost);
+
+  await admin
+    .from("ingredients")
+    .update({
+      current_stock: applied.stockAfter,
+      storage_stock: applied.storageStock,
+      ...(mov.movement_type === "stock_in"
+        ? { unit_cost: effectiveUnitCost }
+        : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", ing.id)
+    .eq("outlet_id", staff.outletId);
+
+  await admin
+    .from("stock_movements")
+    .update({
+      qty_delta: newDelta,
+      stock_before: applied.stockBefore,
+      stock_after: applied.stockAfter,
+      unit_cost: effectiveUnitCost,
+      total_cost: newTotalCost,
+      location: parsed.data.location,
+      notes: `[${parsed.data.location}] ${parsed.data.notes}`,
+    })
+    .eq("id", mov.id);
+
+  if (mov.journal_id) {
+    if (newTotalCost > 0) {
+      await admin
+        .from("accounting_journals")
+        .update({
+          amount: newTotalCost,
+          description: `${
+            mov.movement_type === "stock_in" ? "Stok Masuk" : "Stok Keluar"
+          } ${ing.name} (${newDelta > 0 ? `+${newDelta}` : newDelta} ${ing.unit} • ${parsed.data.location}): ${parsed.data.notes}`,
+        })
+        .eq("id", mov.journal_id);
+    } else {
+      await admin.from("accounting_journals").delete().eq("id", mov.journal_id);
+    }
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Mutasi ${ing.name} berhasil diperbarui & stok/keuangan tersinkron ulang.`,
+  };
+}
+
+const deleteManualMovementSchema = z.object({
+  id: z.string().uuid("ID mutasi tidak valid."),
+});
+
+export async function deleteManualStockMovementAction(
+  input: z.infer<typeof deleteManualMovementSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = deleteManualMovementSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, message: "ID mutasi tidak valid." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: mov } = await admin
+    .from("stock_movements")
+    .select("*")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .maybeSingle();
+
+  if (!mov) {
+    return { ok: false, message: "Riwayat mutasi stok tidak ditemukan." };
+  }
+  if (mov.movement_type !== "stock_in" && mov.movement_type !== "stock_out") {
+    return {
+      ok: false,
+      message: "Hanya mutasi manual Stok Masuk / Stok Keluar yang dapat dihapus.",
+    };
+  }
+
+  const { data: ing } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("id", mov.ingredient_id)
+    .eq("outlet_id", staff.outletId)
+    .maybeSingle();
+
+  if (ing) {
+    const oldLocation = ((mov.location as WarehouseLocation | null) ??
+      "Gudang Utama") as WarehouseLocation;
+    const oldDelta = Number(mov.qty_delta ?? 0);
+    const reverted = applyLocationStockDelta({
+      currentStock: Number(ing.current_stock ?? 0),
+      storageStock: ing.storage_stock as IngredientStorageStock | null,
+      location: oldLocation,
+      qtyDelta: -oldDelta,
+      allowZeroFloorOnReversal: true,
+    });
+    if (reverted.ok) {
+      await admin
+        .from("ingredients")
+        .update({
+          current_stock: reverted.stockAfter,
+          storage_stock: reverted.storageStock,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", ing.id)
+        .eq("outlet_id", staff.outletId);
+    }
+  }
+
+  if (mov.journal_id) {
+    await admin.from("accounting_journals").delete().eq("id", mov.journal_id);
+  }
+  await admin.from("stock_movements").delete().eq("id", mov.id);
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: "Mutasi manual & jurnal terkait berhasil dibatalkan.",
   };
 }
 
@@ -1349,6 +1991,7 @@ export async function getWastePageData(): Promise<WastePageData> {
 
 const recordWasteSchema = z.object({
   ingredientId: z.string().uuid(),
+  location: warehouseLocationSchema.default("Gudang Utama"),
   qty: z.number().positive("Kuantitas waste harus > 0."),
   reason: z.enum(["Busuk", "Expired", "Tumpah", "Rusak Produksi", "Lainnya"]),
   notes: z.string().trim().max(200).optional(),
@@ -1378,14 +2021,24 @@ export async function recordWasteAction(
     return { ok: false, message: "Bahan baku tidak ditemukan." };
   }
 
-  const stockBefore = Number(ing.current_stock);
   const qty = Number(parsed.data.qty.toFixed(3));
-  const stockAfter = Math.max(0, Number((stockBefore - qty).toFixed(3)));
+  const deltaRes = applyLocationStockDelta({
+    currentStock: Number(ing.current_stock),
+    storageStock: ing.storage_stock as IngredientStorageStock | null,
+    location: parsed.data.location,
+    qtyDelta: -qty,
+    allowZeroFloorOnReversal: true,
+  });
+  const stockBefore = Number(ing.current_stock);
+  const stockAfter = deltaRes.ok
+    ? deltaRes.stockAfter
+    : Math.max(0, Number((stockBefore - qty).toFixed(3)));
   const costAmount = roundRupiah(qty * Number(ing.unit_cost));
+  const wibDate = toWibDateString();
 
   const { error: wErr } = await admin.from("waste_logs").insert({
     outlet_id: staff.outletId,
-    waste_date: new Date().toISOString().slice(0, 10),
+    waste_date: wibDate,
     ingredient_id: ing.id,
     ingredient_name_snapshot: ing.name,
     qty,
@@ -1394,7 +2047,7 @@ export async function recordWasteAction(
     cost_amount: costAmount,
     recorded_by_name: staff.fullName,
     created_by: staff.userId,
-    notes: parsed.data.notes ?? null,
+    notes: `[${parsed.data.location}] ${parsed.data.notes ?? ""}`.trim(),
   });
 
   if (wErr) {
@@ -1405,6 +2058,7 @@ export async function recordWasteAction(
     .from("ingredients")
     .update({
       current_stock: stockAfter,
+      ...(deltaRes.ok ? { storage_stock: deltaRes.storageStock } : {}),
       updated_at: new Date().toISOString(),
     })
     .eq("id", ing.id);
@@ -1418,17 +2072,18 @@ export async function recordWasteAction(
     stock_after: stockAfter,
     unit_cost: Number(ing.unit_cost),
     total_cost: costAmount,
+    location: parsed.data.location,
     reference_type: "waste",
     reference_id: parsed.data.reason,
-    notes: `Waste (${parsed.data.reason}): ${parsed.data.notes ?? ""}`,
+    notes: `[${parsed.data.location}] Waste (${parsed.data.reason}): ${parsed.data.notes ?? ""}`,
     created_by: staff.userId,
   });
 
   await admin.from("accounting_journals").insert({
     outlet_id: staff.outletId,
-    journal_no: makeRefCode("JV-WST"),
-    entry_date: new Date().toISOString().slice(0, 10),
-    description: `Waste Bahan Baku: ${ing.name} (${qty} ${ing.unit} - ${parsed.data.reason})`,
+    journal_no: makeRefCode("JV-WST", wibDate),
+    entry_date: wibDate,
+    description: `Waste Bahan Baku (${parsed.data.location}): ${ing.name} (${qty} ${ing.unit} - ${parsed.data.reason})`,
     debit_account: "Beban Waste & Spoilage",
     credit_account: "Persediaan Bahan Baku",
     amount: costAmount,
@@ -2015,13 +2670,29 @@ export async function approveStockTransferAction(input: {
   await admin.from("accounting_journals").insert({
     outlet_id: staff.outletId,
     journal_no: makeRefCode("JV-TRF1"),
-    entry_date: new Date().toISOString().slice(0, 10),
+    entry_date: toWibDateString(),
     description: `Transfer ${trf.transfer_no} (${trf.from_location} → ${trf.to_location}) In-Transit`,
     debit_account: "Persediaan In-Transit",
     credit_account: `Persediaan ${trf.from_location}`,
     amount: Number(trf.total_value),
     source_type: "transfer",
     reference_id: trf.transfer_no,
+    created_by: staff.userId,
+  });
+
+  await admin.from("stock_movements").insert({
+    outlet_id: staff.outletId,
+    ingredient_id: ing.id,
+    movement_type: "transfer_out",
+    qty_delta: -Number(trf.qty),
+    stock_before: Number(ing.current_stock),
+    stock_after: Number(ing.current_stock),
+    unit_cost: Number(ing.unit_cost),
+    total_cost: Number(trf.total_value),
+    location: trf.from_location as WarehouseLocation,
+    reference_type: "transfer",
+    reference_id: trf.transfer_no,
+    notes: `Transfer keluar dari ${trf.from_location} → ${trf.to_location}`,
     created_by: staff.userId,
   });
 
@@ -2097,7 +2768,7 @@ export async function receiveStockTransferAction(input: {
   await admin.from("accounting_journals").insert({
     outlet_id: staff.outletId,
     journal_no: makeRefCode("JV-TRF2"),
-    entry_date: new Date().toISOString().slice(0, 10),
+    entry_date: toWibDateString(),
     description: `Penerimaan Transfer ${trf.transfer_no} di ${trf.to_location}`,
     debit_account: `Persediaan ${trf.to_location}`,
     credit_account: "Persediaan In-Transit",
@@ -2106,6 +2777,24 @@ export async function receiveStockTransferAction(input: {
     reference_id: trf.transfer_no,
     created_by: staff.userId,
   });
+
+  if (ing) {
+    await admin.from("stock_movements").insert({
+      outlet_id: staff.outletId,
+      ingredient_id: ing.id,
+      movement_type: "transfer_in",
+      qty_delta: Number(trf.qty),
+      stock_before: Number(ing.current_stock),
+      stock_after: Number(ing.current_stock),
+      unit_cost: Number(ing.unit_cost),
+      total_cost: Number(trf.total_value),
+      location: trf.to_location as WarehouseLocation,
+      reference_type: "transfer",
+      reference_id: trf.transfer_no,
+      notes: `Transfer masuk dari ${trf.from_location} → ${trf.to_location}`,
+      created_by: staff.userId,
+    });
+  }
 
   revalidatePath("/dashboard/transfer-stok");
   revalidatePath("/dashboard/inventory");

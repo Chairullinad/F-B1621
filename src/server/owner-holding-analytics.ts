@@ -74,6 +74,11 @@ export interface OwnerHoldingAnalyticsData {
   outlets: HoldingOutletSummary[];
   monthlyChart: HoldingMonthlyBucket[];
   dailyHoldings?: Array<{ dateYmd: string; totalSales: number; totalBills: number }>;
+  bookkeepingSummary: {
+    otherIncome: number;
+    operatingExpenses: number;
+    combinedRevenue: number;
+  };
 }
 
 function getWibYearMonthFromDate(date: Date): { year: number; month: number } {
@@ -143,38 +148,44 @@ export async function getOwnerHoldingAnalytics(params?: {
   const queryStartUtc = new Date(rangeStartUtcMs - 3 * 24 * 60 * 60 * 1000);
   const queryEndUtc = new Date(rangeEndUtcMs + 1);
 
-  const [outletsRes, earliestOrderRes, yearOrders] = await Promise.all([
-    admin
-      .from("outlets")
-      .select(
-        "id, name, address, phone, description, receipt_footer, logo_url, theme_color, is_active, order_expiry_minutes, tax_enabled, tax_percent, service_enabled, service_percent, created_at, deleted_at, operating_hours, landing_tagline"
-      )
-      .is("deleted_at", null)
-      .order("created_at", { ascending: true }),
-    admin
-      .from("orders")
-      .select("created_at")
-      .is("deleted_at", null)
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle(),
-    fetchAllPaginated<{
-      outlet_id: string;
-      status: OrderStatus;
-      total: number | null;
-      paid_at: string | null;
-      created_at: string | null;
-    }>((from, to) =>
+  const [outletsRes, earliestOrderRes, yearOrders, journalSummaryRes] =
+    await Promise.all([
+      admin
+        .from("outlets")
+        .select(
+          "id, name, address, phone, description, receipt_footer, logo_url, theme_color, is_active, order_expiry_minutes, tax_enabled, tax_percent, service_enabled, service_percent, created_at, deleted_at, operating_hours, landing_tagline"
+        )
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
       admin
         .from("orders")
-        .select("outlet_id, status, total, paid_at, created_at")
+        .select("created_at")
         .is("deleted_at", null)
-        .gte("created_at", queryStartUtc.toISOString())
-        .lt("created_at", queryEndUtc.toISOString())
         .order("created_at", { ascending: true })
-        .range(from, to)
-    ),
-  ]);
+        .limit(1)
+        .maybeSingle(),
+      fetchAllPaginated<{
+        outlet_id: string;
+        status: OrderStatus;
+        total: number | null;
+        paid_at: string | null;
+        created_at: string | null;
+      }>((from, to) =>
+        admin
+          .from("orders")
+          .select("outlet_id, status, total, paid_at, created_at")
+          .is("deleted_at", null)
+          .gte("created_at", queryStartUtc.toISOString())
+          .lt("created_at", queryEndUtc.toISOString())
+          .order("created_at", { ascending: true })
+          .range(from, to)
+      ),
+      admin
+        .from("accounting_journals")
+        .select("source_type, amount, debit_account")
+        .gte("entry_date", customRange ? customRange.startDateWib : `${selectedYear}-01-01`)
+        .lte("entry_date", customRange ? customRange.endDateWib : `${selectedYear}-12-31`),
+    ]);
 
   const rawOutlets = (outletsRes.data ?? []) as Record<string, unknown>[];
   const mappedOutlets = rawOutlets.map(mapOutletRowToView);
@@ -407,5 +418,35 @@ export async function getOwnerHoldingAnalytics(params?: {
           totalBills: monthlyChart[idx]?.totalBills ?? 0,
         }))
       : undefined,
+    bookkeepingSummary: (() => {
+      let otherIncome = 0;
+      let operatingExpenses = 0;
+      for (const j of (journalSummaryRes.data ?? []) as Array<{
+        source_type: string;
+        amount: number;
+        debit_account: string;
+      }>) {
+        const amt = Number(j.amount ?? 0);
+        if (j.source_type === "other_income") {
+          otherIncome += amt;
+        } else if (
+          j.source_type === "expense_salary" ||
+          j.source_type === "expense_rent" ||
+          j.source_type === "expense_utility" ||
+          j.source_type === "expense_other" ||
+          j.source_type === "waste" ||
+          j.source_type === "stock_out" ||
+          (j.source_type === "opname" &&
+            String(j.debit_account ?? "").toLowerCase().includes("beban"))
+        ) {
+          operatingExpenses += amt;
+        }
+      }
+      return {
+        otherIncome,
+        operatingExpenses,
+        combinedRevenue: totalAnnualSales + otherIncome,
+      };
+    })(),
   };
 }

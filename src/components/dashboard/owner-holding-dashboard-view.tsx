@@ -419,6 +419,44 @@ export function OwnerHoldingDashboardView({
         </div>
       </div>
 
+      {(initialData.bookkeepingSummary.otherIncome > 0 ||
+        initialData.bookkeepingSummary.operatingExpenses > 0) && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 p-4">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+              Pendapatan Lain / Reservasi (Non-POS)
+            </p>
+            <p className="mt-1 text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+              + {formatRupiah(initialData.bookkeepingSummary.otherIncome)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+              Total Pendapatan Gabungan (POS + Non-POS)
+            </p>
+            <p className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              {formatRupiah(initialData.bookkeepingSummary.combinedRevenue)}
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+                Pengeluaran &amp; Biaya Pembukuan
+              </p>
+              <p className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-400">
+                - {formatRupiah(initialData.bookkeepingSummary.operatingExpenses)}
+              </p>
+            </div>
+            <Link
+              href="/dashboard/keuangan"
+              className="shrink-0 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50"
+            >
+              Keuangan &rarr;
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Grafik Penjualan Tiap Outlet (Warna Berbeda Per Outlet) */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">

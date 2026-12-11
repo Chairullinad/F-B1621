@@ -57,12 +57,19 @@ import {
   buildShiftClosingEscPosBytes,
   type ReceiptPaperSize,
 } from "@/lib/escpos";
+import {
+  BOOKKEEPING_CAPITAL_CATEGORIES,
+  BOOKKEEPING_INCOME_CATEGORIES,
+  groupBookkeepingEntriesByDate,
+  type BookkeepingDirection,
+  type BookkeepingEntryView,
+  type BookkeepingMethod,
+} from "@/lib/bookkeeping";
 import { formatRupiah } from "@/lib/money";
 import {
   buildShiftClosingEscPosInputData,
   calculateShiftCashSummary,
   getDefaultMonthToDateRangeWIB,
-  groupTransferBookkeepingByDate,
   isValidExpenseCategoryName,
   pickCashierPrinterStation,
   summarizeShiftExpensesByCategory,
@@ -72,15 +79,15 @@ import {
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 import {
+  createBookkeepingEntryAction,
   createShiftExpenseCategoryAction,
-  createTransferBookkeepingExpenseAction,
+  deleteBookkeepingEntryAction,
   deleteShiftExpenseCategoryAction,
-  deleteTransferBookkeepingExpenseAction,
   getShiftClosingPreviewAction,
   getTransferBookkeepingByRangeAction,
   saveShiftClosingReportAction,
   saveShiftDraftAction,
-  updateTransferBookkeepingExpenseAction,
+  updateBookkeepingEntryAction,
   type SavedShiftClosingReport,
   type ShiftCashIncomeItem,
   type ShiftClosingWorkspaceData,
@@ -228,10 +235,13 @@ export function ClosingShiftWorkspace({
   const [newExpQty, setNewExpQty] = React.useState<string>("");
   const [newExpAmount, setNewExpAmount] = React.useState<string>("");
 
-  // Input Pembukuan (Transfer / TF — masuk ke accounting_journals, persisten lintas hari & bisa diedit)
+  // Input Pembukuan 2 Arah (Masuk & Keluar — masuk ke accounting_journals, persisten lintas hari & bisa diedit)
   const [transferEntries, setTransferEntries] = React.useState<
     TransferBookkeepingEntryView[]
   >(initialData.transferBookkeepingEntries);
+  const [bookkeepingEntries, setBookkeepingEntries] = React.useState<
+    BookkeepingEntryView[]
+  >(initialData.bookkeepingEntries);
   const [tfRangeStart, setTfRangeStart] = React.useState<string>(
     initialData.bookkeepingRange.startDate
   );
@@ -239,11 +249,19 @@ export function ClosingShiftWorkspace({
     initialData.bookkeepingRange.endDate
   );
   const [isLoadingTfRange, setIsLoadingTfRange] = React.useState(false);
+  const [newBkDirection, setNewBkDirection] =
+    React.useState<BookkeepingDirection>("expense");
+  const [newBkMethod, setNewBkMethod] =
+    React.useState<BookkeepingMethod>("transfer");
   const [newTfDate, setNewTfDate] = React.useState<string>(() => toWibYmd());
   const [newTfCategory, setNewTfCategory] = React.useState<string>("");
   const [newTfDesc, setNewTfDesc] = React.useState<string>("");
   const [newTfAmount, setNewTfAmount] = React.useState<string>("");
   const [editingTfId, setEditingTfId] = React.useState<string | null>(null);
+  const [editBkDirection, setEditBkDirection] =
+    React.useState<BookkeepingDirection>("expense");
+  const [editBkMethod, setEditBkMethod] =
+    React.useState<BookkeepingMethod>("transfer");
   const [editTfDate, setEditTfDate] = React.useState<string>("");
   const [editTfCategory, setEditTfCategory] = React.useState<string>("");
   const [editTfDesc, setEditTfDesc] = React.useState<string>("");
@@ -326,6 +344,7 @@ export function ClosingShiftWorkspace({
     setSalesMetrics(initialData.salesMetrics ?? initialData.currentMetrics);
     setRecentReports(initialData.recentReports);
     setTransferEntries(initialData.transferBookkeepingEntries);
+    setBookkeepingEntries(initialData.bookkeepingEntries);
     setTfRangeStart(initialData.bookkeepingRange.startDate);
     setTfRangeEnd(initialData.bookkeepingRange.endDate);
     setLoadedReportTransferEntries(null);
@@ -378,10 +397,22 @@ export function ClosingShiftWorkspace({
     [expenses, expenseCategories]
   );
 
-  const transferBookkeepingSummary = React.useMemo(
-    () => groupTransferBookkeepingByDate(transferEntries, "desc"),
-    [transferEntries]
+  const bookkeepingSummary = React.useMemo(
+    () => groupBookkeepingEntriesByDate(bookkeepingEntries, "desc"),
+    [bookkeepingEntries]
   );
+
+  const isOwnerStaff = initialData.staff.role === "owner";
+
+  const bookkeepingExpenseOptions = React.useMemo(() => {
+    const base = expenseCategories.map((c) => c.name);
+    for (const extra of ["Sewa Tempat", "Listrik, Air & Gas", "Pembelian Aset"]) {
+      if (!base.some((x) => x.toLowerCase() === extra.toLowerCase())) {
+        base.push(extra);
+      }
+    }
+    return base;
+  }, [expenseCategories]);
 
   const shiftTransferEntries = React.useMemo(() => {
     if (loadedReportTransferEntries !== null) {
@@ -682,18 +713,21 @@ export function ClosingShiftWorkspace({
         startDate: resolvedStart,
         endDate: resolvedEnd,
       });
-      if (!res.ok || !res.entries) {
+      if (!res.ok) {
         toast.error(res.message);
         return;
       }
-      setTransferEntries(res.entries);
+      if (res.entries) setTransferEntries(res.entries);
+      if (res.bookkeepingEntries) setBookkeepingEntries(res.bookkeepingEntries);
     } finally {
       setIsLoadingTfRange(false);
     }
   }
 
-  function handleStartEditTfEntry(entry: TransferBookkeepingEntryView) {
+  function handleStartEditTfEntry(entry: BookkeepingEntryView) {
     setEditingTfId(entry.id);
+    setEditBkDirection(entry.direction);
+    setEditBkMethod(entry.method);
     setEditTfDate(entry.entryDate);
     setEditTfCategory(entry.category);
     setEditTfDesc(entry.description);
@@ -708,12 +742,12 @@ export function ClosingShiftWorkspace({
       toast.error("Pilih tanggal yang valid.");
       return;
     }
-    if (!isValidExpenseCategoryName(editTfCategory)) {
-      toast.error("Pilih kategori pengeluaran pembukuan yang valid.");
+    if (!editTfCategory.trim()) {
+      toast.error("Pilih kategori pembukuan yang valid.");
       return;
     }
     if (desc.length < 2) {
-      toast.error("Keterangan transfer minimal 2 karakter.");
+      toast.error("Keterangan pembukuan minimal 2 karakter.");
       return;
     }
     if (amt <= 0) {
@@ -723,9 +757,11 @@ export function ClosingShiftWorkspace({
 
     setIsSavingTf(true);
     try {
-      const res = await updateTransferBookkeepingExpenseAction({
+      const res = await updateBookkeepingEntryAction({
         id,
         entryDate: editTfDate,
+        direction: editBkDirection,
+        method: editBkMethod,
         category: editTfCategory,
         description: desc,
         amount: amt,
@@ -734,14 +770,35 @@ export function ClosingShiftWorkspace({
         toast.error(res.message);
         return;
       }
-      setTransferEntries((prev) =>
+      const updated = res.entry;
+      setBookkeepingEntries((prev) =>
         prev
-          .map((item) => (item.id === id ? res.entry! : item))
+          .map((item) => (item.id === id ? updated : item))
           .filter(
             (item) =>
               item.entryDate >= tfRangeStart && item.entryDate <= tfRangeEnd
           )
       );
+      if (updated.direction === "expense" && updated.method === "transfer") {
+        setTransferEntries((prev) => {
+          const exists = prev.some((t) => t.id === id);
+          const mapped: TransferBookkeepingEntryView = {
+            id: updated.id,
+            journalNo: updated.journalNo,
+            entryDate: updated.entryDate,
+            category: updated.category,
+            description: updated.description,
+            amount: updated.amount,
+            createdAt: updated.createdAt,
+            actorName: updated.actorName,
+          };
+          return exists
+            ? prev.map((t) => (t.id === id ? mapped : t))
+            : [mapped, ...prev];
+        });
+      } else {
+        setTransferEntries((prev) => prev.filter((t) => t.id !== id));
+      }
       setEditingTfId(null);
       toast.success(res.message);
     } finally {
@@ -752,11 +809,12 @@ export function ClosingShiftWorkspace({
   async function handleDeleteTfEntry(id: string) {
     setIsSavingTf(true);
     try {
-      const res = await deleteTransferBookkeepingExpenseAction({ id });
+      const res = await deleteBookkeepingEntryAction({ id });
       if (!res.ok) {
         toast.error(res.message);
         return;
       }
+      setBookkeepingEntries((prev) => prev.filter((item) => item.id !== id));
       setTransferEntries((prev) => prev.filter((item) => item.id !== id));
       setConfirmDeleteTfId(null);
       if (editingTfId === id) {
@@ -772,25 +830,27 @@ export function ClosingShiftWorkspace({
     const desc = newTfDesc.trim();
     const amt = Number.parseInt(newTfAmount.replace(/[^\d]/g, ""), 10) || 0;
 
-    if (!isValidExpenseCategoryName(newTfCategory)) {
-      toast.error("Pilih kategori pengeluaran pembukuan terlebih dahulu.");
+    if (!newTfCategory.trim()) {
+      toast.error("Pilih kategori pembukuan terlebih dahulu.");
       return;
     }
     if (desc.length < 2) {
       toast.error(
-        "Masukkan keterangan pengeluaran transfer (minimal 2 karakter)."
+        "Masukkan keterangan pembukuan (minimal 2 karakter)."
       );
       return;
     }
     if (amt <= 0) {
-      toast.error("Masukkan nominal pengeluaran Rupiah yang valid (> Rp 0).");
+      toast.error("Masukkan nominal Rupiah yang valid (> Rp 0).");
       return;
     }
 
     setIsSavingTf(true);
     try {
-      const res = await createTransferBookkeepingExpenseAction({
+      const res = await createBookkeepingEntryAction({
         entryDate: newTfDate,
+        direction: newBkDirection,
+        method: newBkMethod,
         category: newTfCategory,
         description: desc,
         amount: amt,
@@ -801,9 +861,23 @@ export function ClosingShiftWorkspace({
       }
       const created = res.entry;
       if (created.entryDate >= tfRangeStart && created.entryDate <= tfRangeEnd) {
-        setTransferEntries((prev) => [created, ...prev]);
+        setBookkeepingEntries((prev) => [created, ...prev]);
+        if (created.direction === "expense" && created.method === "transfer") {
+          setTransferEntries((prev) => [
+            {
+              id: created.id,
+              journalNo: created.journalNo,
+              entryDate: created.entryDate,
+              category: created.category,
+              description: created.description,
+              amount: created.amount,
+              createdAt: created.createdAt,
+              actorName: created.actorName,
+            },
+            ...prev,
+          ]);
+        }
       } else {
-        // Bila tanggal entri di luar filter, perluas filter otomatis agar entri langsung terlihat
         const nextStart =
           created.entryDate < tfRangeStart ? created.entryDate : tfRangeStart;
         const nextEnd =
@@ -1957,24 +2031,44 @@ export function ClosingShiftWorkspace({
             <div>
               <CardTitle className="flex items-center gap-2 text-base font-bold">
                 <BookOpen className="h-4 w-4 text-[#1B5E86]" />
-                Input Pembukuan (Pengeluaran Transfer / TF)
+                Pembukuan Harian (Uang Masuk &amp; Uang Keluar)
               </CardTitle>
               <CardDescription className="text-xs">
-                Tersimpan permanen di Backend Admin (tidak hilang saat tutup shift),
-                dapat diedit/dihapus, dengan{" "}
-                <strong>Sub Total per hari &amp; Grand Total akumulasi otomatis</strong>.
+                Tersimpan permanen lintas hari &amp; otomatis tersinkron ke Laporan Keuangan{" "}
+                (<strong>Pendapatan Lain / Reservasi</strong> langsung masuk ke Total Pendapatan &amp; Laba Rugi).
               </CardDescription>
             </div>
-            <div className="rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 px-3.5 py-2 text-right">
-              <div className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
-                Grand Total ({tfRangeStart} s/d {tfRangeEnd})
+            <div className="grid grid-cols-3 gap-2 text-right">
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2">
+                <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Total Masuk
+                </div>
+                <div className="text-sm sm:text-base font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {formatRupiah(bookkeepingSummary.grandTotalIncome)}
+                </div>
               </div>
-              <div className="text-lg font-extrabold text-[#1B5E86] dark:text-sky-200 tabular-nums">
-                {formatRupiah(transferBookkeepingSummary.grandTotal)}
+              <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3 py-2">
+                <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                  Total Keluar
+                </div>
+                <div className="text-sm sm:text-base font-extrabold text-rose-700 dark:text-rose-300 tabular-nums">
+                  {formatRupiah(bookkeepingSummary.grandTotalExpense)}
+                </div>
               </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {transferBookkeepingSummary.totalCount} entri •{" "}
-                {transferBookkeepingSummary.daysCount} hari tercatat
+              <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 px-3 py-2">
+                <div className="text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                  Selisih ({bookkeepingSummary.daysCount} hr)
+                </div>
+                <div
+                  className={`text-sm sm:text-base font-extrabold tabular-nums ${
+                    bookkeepingSummary.grandNet >= 0
+                      ? "text-[#1B5E86] dark:text-sky-200"
+                      : "text-rose-700 dark:text-rose-300"
+                  }`}
+                >
+                  {bookkeepingSummary.grandNet >= 0 ? "+" : "-"}
+                  {formatRupiah(Math.abs(bookkeepingSummary.grandNet))}
+                </div>
               </div>
             </div>
           </div>
@@ -2070,21 +2164,123 @@ export function ClosingShiftWorkspace({
             </div>
           </div>
 
-          {/* Form Tambah Input Pembukuan TF */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
-            {renderExpenseCategorySelector({
-              ariaLabel: "Kategori Input Pembukuan Transfer",
-              placeholder: "-- Pilih Kategori Pengeluaran (TF) --",
-              value: newTfCategory,
-              disabled: isSavingTf,
-              onChange: setNewTfCategory,
-            })}
+          {/* Form Tambah Input Pembukuan 2 Arah (Masuk & Keluar) */}
+          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newBkDirection === "income" ? "default" : "outline"}
+                  onClick={() => {
+                    setNewBkDirection("income");
+                    setNewTfCategory(BOOKKEEPING_INCOME_CATEGORIES[0]);
+                  }}
+                  className={`min-h-10 text-xs font-bold ${
+                    newBkDirection === "income"
+                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                      : ""
+                  }`}
+                >
+                  <ArrowDownCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Uang Masuk (Pendapatan Lain)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={newBkDirection === "expense" ? "default" : "outline"}
+                  onClick={() => {
+                    setNewBkDirection("expense");
+                    setNewTfCategory("");
+                  }}
+                  className={`min-h-10 text-xs font-bold ${
+                    newBkDirection === "expense"
+                      ? "bg-rose-600 text-white hover:bg-rose-700"
+                      : ""
+                  }`}
+                >
+                  <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Uang Keluar (Biaya / Belanja)
+                </Button>
+                {isOwnerStaff && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={newBkDirection === "capital" ? "default" : "outline"}
+                    onClick={() => {
+                      setNewBkDirection("capital");
+                      setNewTfCategory(BOOKKEEPING_CAPITAL_CATEGORIES[0]);
+                    }}
+                    className={`min-h-10 text-xs font-bold ${
+                      newBkDirection === "capital"
+                        ? "bg-sky-700 text-white hover:bg-sky-800"
+                        : ""
+                    }`}
+                  >
+                    <Wallet className="mr-1.5 h-3.5 w-3.5" />
+                    Modal Pemilik
+                  </Button>
+                )}
+              </div>
+
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNewBkMethod("transfer")}
+                  className={`min-h-9 rounded-md px-3 text-xs font-semibold cursor-pointer ${
+                    newBkMethod === "transfer"
+                      ? "bg-[#1B5E86] text-white"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  Transfer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewBkMethod("cash")}
+                  className={`min-h-9 rounded-md px-3 text-xs font-semibold cursor-pointer ${
+                    newBkMethod === "cash"
+                      ? "bg-[#1B5E86] text-white"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  Kas Tunai
+                </button>
+              </div>
+            </div>
+
+            {newBkDirection === "expense" ? (
+              renderExpenseCategorySelector({
+                ariaLabel: "Kategori Pengeluaran Pembukuan",
+                placeholder: "-- Pilih Kategori Uang Keluar --",
+                value: newTfCategory,
+                disabled: isSavingTf,
+                onChange: setNewTfCategory,
+              })
+            ) : (
+              <select
+                aria-label="Kategori Uang Masuk / Modal"
+                value={newTfCategory}
+                disabled={isSavingTf}
+                onChange={(e) => setNewTfCategory(e.target.value)}
+                className="min-h-11 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+              >
+                {(newBkDirection === "capital"
+                  ? BOOKKEEPING_CAPITAL_CATEGORIES
+                  : BOOKKEEPING_INCOME_CATEGORIES
+                ).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
               <div className="sm:col-span-3">
                 <input
                   type="date"
-                  aria-label="Tanggal Pembukuan TF"
+                  aria-label="Tanggal Pembukuan"
                   value={newTfDate}
                   disabled={isSavingTf}
                   onChange={(e) => setNewTfDate(e.target.value)}
@@ -2093,7 +2289,13 @@ export function ClosingShiftWorkspace({
               </div>
               <div className="sm:col-span-4">
                 <Input
-                  placeholder="Keterangan transfer (cth: Supplier daging, Listrik)"
+                  placeholder={
+                    newBkDirection === "income"
+                      ? "Keterangan (cth: Reservasi Wedding a.n Budi)"
+                      : newBkDirection === "capital"
+                        ? "Keterangan setoran modal cabang"
+                        : "Keterangan (cth: Supplier daging, Listrik PLN)"
+                  }
                   value={newTfDesc}
                   disabled={isSavingTf}
                   onChange={(e) => setNewTfDesc(e.target.value)}
@@ -2105,7 +2307,7 @@ export function ClosingShiftWorkspace({
                   type="number"
                   min={0}
                   step={1000}
-                  placeholder="Nominal TF (Rp)"
+                  placeholder="Nominal (Rp)"
                   value={newTfAmount}
                   disabled={isSavingTf}
                   onChange={(e) => setNewTfAmount(e.target.value)}
@@ -2124,15 +2326,15 @@ export function ClosingShiftWorkspace({
             </div>
           </div>
 
-          {/* Daftar Dikelompokkan Per Hari + Sub Total Harian */}
-          {transferBookkeepingSummary.dailyGroups.length === 0 ? (
+          {/* Daftar Dikelompokkan Per Hari + Sub Total Masuk, Keluar & Selisih */}
+          {bookkeepingSummary.dailyGroups.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              Belum ada Input Pembukuan (TF) pada rentang {tfRangeStart} s/d{" "}
+              Belum ada catatan Pembukuan pada rentang {tfRangeStart} s/d{" "}
               {tfRangeEnd}.
             </div>
           ) : (
             <div className="space-y-4">
-              {transferBookkeepingSummary.dailyGroups.map((group) => (
+              {bookkeepingSummary.dailyGroups.map((group) => (
                 <div
                   key={group.entryDate}
                   className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
@@ -2146,8 +2348,17 @@ export function ClosingShiftWorkspace({
                         {group.entries.length} entri
                       </Badge>
                     </div>
-                    <div className="text-xs sm:text-sm font-extrabold text-[#1B5E86] dark:text-sky-300 tabular-nums">
-                      Sub Total Hari: {formatRupiah(group.dailySubtotal)}
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-bold tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        Masuk: {formatRupiah(group.dailyIncome)}
+                      </span>
+                      <span className="text-rose-700 dark:text-rose-300">
+                        Keluar: {formatRupiah(group.dailyExpense)}
+                      </span>
+                      <span className="text-[#1B5E86] dark:text-sky-300">
+                        Selisih: {group.dailyNet >= 0 ? "+" : "-"}
+                        {formatRupiah(Math.abs(group.dailyNet))}
+                      </span>
                     </div>
                   </div>
 
@@ -2157,20 +2368,59 @@ export function ClosingShiftWorkspace({
                       const isConfirmDelete = confirmDeleteTfId === entry.id;
 
                       if (isEditing) {
+                        const editCatOptions =
+                          editBkDirection === "income"
+                            ? Array.from(BOOKKEEPING_INCOME_CATEGORIES)
+                            : editBkDirection === "capital"
+                              ? Array.from(BOOKKEEPING_CAPITAL_CATEGORIES)
+                              : bookkeepingExpenseOptions;
                         return (
                           <div
                             key={entry.id}
                             className="space-y-2.5 bg-sky-50/50 dark:bg-sky-950/20 p-3.5"
                           >
-                            <div className="flex items-center justify-between text-xs font-bold text-sky-900 dark:text-sky-200">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-sky-900 dark:text-sky-200">
                               <span>Edit Entri {entry.journalNo}</span>
-                              <button
-                                type="button"
-                                onClick={() => setEditingTfId(null)}
-                                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                              >
-                                Batal
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={editBkDirection}
+                                  onChange={(e) => {
+                                    const dir = e.target.value as BookkeepingDirection;
+                                    setEditBkDirection(dir);
+                                    if (dir === "income") {
+                                      setEditTfCategory(BOOKKEEPING_INCOME_CATEGORIES[0]);
+                                    } else if (dir === "capital") {
+                                      setEditTfCategory(BOOKKEEPING_CAPITAL_CATEGORIES[0]);
+                                    } else if (bookkeepingExpenseOptions[0]) {
+                                      setEditTfCategory(bookkeepingExpenseOptions[0]);
+                                    }
+                                  }}
+                                  className="min-h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs"
+                                >
+                                  <option value="income">Uang Masuk</option>
+                                  <option value="expense">Uang Keluar</option>
+                                  {isOwnerStaff && (
+                                    <option value="capital">Modal Pemilik</option>
+                                  )}
+                                </select>
+                                <select
+                                  value={editBkMethod}
+                                  onChange={(e) =>
+                                    setEditBkMethod(e.target.value as BookkeepingMethod)
+                                  }
+                                  className="min-h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs"
+                                >
+                                  <option value="transfer">Transfer</option>
+                                  <option value="cash">Kas Tunai</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTfId(null)}
+                                  className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  Batal
+                                </button>
+                              </div>
                             </div>
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
                               <input
@@ -2186,9 +2436,14 @@ export function ClosingShiftWorkspace({
                                 }
                                 className="sm:col-span-3 min-h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
                               >
-                                {expenseCategories.map((c) => (
-                                  <option key={c.id} value={c.name}>
-                                    {c.name}
+                                {!editCatOptions.includes(editTfCategory) && (
+                                  <option value={editTfCategory}>
+                                    {editTfCategory}
+                                  </option>
+                                )}
+                                {editCatOptions.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
                                   </option>
                                 ))}
                               </select>
@@ -2242,12 +2497,30 @@ export function ClosingShiftWorkspace({
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
-                                {entry.journalNo}
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  entry.direction === "income"
+                                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                    : entry.direction === "capital"
+                                      ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+                                      : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                                }`}
+                              >
+                                {entry.direction === "income"
+                                  ? "Masuk"
+                                  : entry.direction === "capital"
+                                    ? "Modal"
+                                    : "Keluar"}
                               </span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {entry.method === "cash" ? "Tunai" : "Transfer"}
+                              </Badge>
                               <Badge variant="secondary" className="text-[11px]">
                                 {entry.category}
                               </Badge>
+                              <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {entry.journalNo}
+                              </span>
                             </div>
                             <p className="font-semibold text-slate-900 dark:text-slate-100">
                               {entry.description}
@@ -2259,7 +2532,16 @@ export function ClosingShiftWorkspace({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100 tabular-nums">
+                            <span
+                              className={`text-sm font-extrabold tabular-nums ${
+                                entry.direction === "income"
+                                  ? "text-emerald-700 dark:text-emerald-300"
+                                  : entry.direction === "capital"
+                                    ? "text-sky-700 dark:text-sky-300"
+                                    : "text-rose-700 dark:text-rose-300"
+                              }`}
+                            >
+                              {entry.direction === "expense" ? "- " : "+ "}
                               {formatRupiah(entry.amount)}
                             </span>
                             <Button

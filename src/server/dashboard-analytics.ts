@@ -112,6 +112,11 @@ export interface EsbDashboardAnalyticsData {
   topProducts: TopProductView[];
   bestOutlets: OutletPerformanceView[];
   dailySalesSummary: DailyTransactionReportSummary;
+  bookkeepingSummary: {
+    otherIncome: number;
+    operatingExpenses: number;
+    combinedRevenue: number;
+  };
   businessTips: BusinessTipsData;
 }
 
@@ -264,6 +269,7 @@ export async function getEsbDashboardAnalytics(params?: {
     ingredientsRes,
     productsRes,
     categoriesRes,
+    journalSummaryRes,
   ] = await Promise.all([
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
@@ -301,6 +307,12 @@ export async function getEsbDashboardAnalytics(params?: {
       .from("categories")
       .select("id, name")
       .eq("outlet_id", activeOutletId),
+    admin
+      .from("accounting_journals")
+      .select("source_type, amount, debit_account")
+      .eq("outlet_id", activeOutletId)
+      .gte("entry_date", bounds.current.startDateWib)
+      .lte("entry_date", bounds.current.endDateWib),
   ]);
 
   const activeOutletName =
@@ -804,6 +816,36 @@ export async function getEsbDashboardAnalytics(params?: {
     topProducts,
     bestOutlets,
     dailySalesSummary,
+    bookkeepingSummary: (() => {
+      let otherIncome = 0;
+      let operatingExpenses = 0;
+      for (const j of (journalSummaryRes.data ?? []) as Array<{
+        source_type: string;
+        amount: number;
+        debit_account: string;
+      }>) {
+        const amt = Number(j.amount ?? 0);
+        if (j.source_type === "other_income") {
+          otherIncome += amt;
+        } else if (
+          j.source_type === "expense_salary" ||
+          j.source_type === "expense_rent" ||
+          j.source_type === "expense_utility" ||
+          j.source_type === "expense_other" ||
+          j.source_type === "waste" ||
+          j.source_type === "stock_out" ||
+          (j.source_type === "opname" &&
+            String(j.debit_account ?? "").toLowerCase().includes("beban"))
+        ) {
+          operatingExpenses += amt;
+        }
+      }
+      return {
+        otherIncome,
+        operatingExpenses,
+        combinedRevenue: curNetSales + otherIncome,
+      };
+    })(),
     businessTips,
   };
 }

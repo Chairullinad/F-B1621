@@ -385,6 +385,45 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
         </div>
       </div>
 
+      {/* Ringkasan Pembukuan Non-POS & Total Gabungan Sinkron */}
+      {(data.bookkeepingSummary.otherIncome > 0 ||
+        data.bookkeepingSummary.operatingExpenses > 0) && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 p-4">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+              Pendapatan Lain / Reservasi (Non-POS)
+            </p>
+            <p className="mt-1 text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
+              + {formatRupiah(data.bookkeepingSummary.otherIncome)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+              Total Pendapatan Gabungan (POS + Non-POS)
+            </p>
+            <p className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">
+              {formatRupiah(data.bookkeepingSummary.combinedRevenue)}
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+                Pengeluaran &amp; Biaya Pembukuan
+              </p>
+              <p className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-400">
+                - {formatRupiah(data.bookkeepingSummary.operatingExpenses)}
+              </p>
+            </div>
+            <Link
+              href="/dashboard/keuangan"
+              className="shrink-0 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50"
+            >
+              Keuangan &rarr;
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* 3. Statistik Penjualan — Dual-Axis Hourly Line Chart */}
       <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 md:p-6 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">

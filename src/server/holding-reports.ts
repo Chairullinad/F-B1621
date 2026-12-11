@@ -589,7 +589,10 @@ export async function buildDailyHoldingZipAndSummary(params: {
     }
 
     const totalRefund = oRefunds.reduce((s, r) => s + Number(r.amount ?? 0), 0);
-    const netSales = Math.max(0, grossSales - totalRefund);
+    const otherIncome = oJournals
+      .filter((j) => j.source_type === "other_income")
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+    const netSales = Math.max(0, grossSales + otherIncome - totalRefund);
 
     const journalCogs = oJournals
       .filter((j) => j.source_type === "order_cogs")
@@ -603,6 +606,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
       "expense_utility",
       "expense_other",
       "waste",
+      "stock_out",
     ]);
     const journalExpenses = oJournals
       .filter(

@@ -11,10 +11,12 @@ import {
   BookOpen,
   Building2,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   Receipt,
   Scale,
+  Trash2,
   Wallet,
   X,
 } from "lucide-react";
@@ -22,13 +24,25 @@ import { DailyEmailReportTemplate } from "@/components/dashboard/daily-email-rep
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import {
+  BOOKKEEPING_CAPITAL_CATEGORIES,
+  BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES,
+  BOOKKEEPING_INCOME_CATEGORIES,
+  isEditableManualJournal,
+  parseBookkeepingDescription,
+  type BookkeepingDirection,
+  type BookkeepingMethod,
+} from "@/lib/bookkeeping";
+import {
   FINANCIAL_PERIOD_OPTIONS,
+  toWibDateString,
   type FinancialPeriodKey,
 } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
 import {
   createManualAccountingEntryAction,
+  deleteManualAccountingEntryAction,
+  updateManualAccountingEntryAction,
   type FinancialReportData,
 } from "@/server/accounting";
 import {
@@ -78,15 +92,16 @@ export function FinancialReportTabs({
   // Filter Jurnal
   const [journalFilter, setJournalFilter] = useState<string>("all");
   const [showManualModal, setShowManualModal] = useState(false);
+  const [editingJournalId, setEditingJournalId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Form Catat Beban/Modal
+  // Form Catat Kas Masuk / Keluar / Modal
   const [manualOutletId, setManualOutletId] = useState<string>(() =>
     initialData.selectedOutletId !== "ALL"
       ? initialData.selectedOutletId
       : (initialData.outlets[0]?.id ?? "")
   );
 
-  // Sinkronkan tab & outlet manual saat query parameter URL berubah
   useEffect(() => {
     const nextTab: TabKey = VALID_TABS.includes(initialTab as TabKey)
       ? (initialTab as TabKey)
@@ -99,14 +114,12 @@ export function FinancialReportTabs({
       setManualOutletId(initialData.selectedOutletId);
     }
   }, [initialData.selectedOutletId]);
-  const [category, setCategory] = useState<
-    | "expense_salary"
-    | "expense_rent"
-    | "expense_utility"
-    | "expense_other"
-    | "asset_purchase"
-    | "owner_capital"
-  >("expense_utility");
+  const [entryDate, setEntryDate] = useState<string>(() => toWibDateString());
+  const [direction, setDirection] = useState<BookkeepingDirection>("expense");
+  const [method, setMethod] = useState<BookkeepingMethod>("transfer");
+  const [categoryLabel, setCategoryLabel] = useState<string>(
+    BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES[4]
+  );
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
 
@@ -126,7 +139,9 @@ export function FinancialReportTabs({
   );
 
   const revenueDailySummary = summarizeAmountByWibDay(
-    initialData.journals.filter((j) => j.source_type === "order_paid"),
+    initialData.journals.filter(
+      (j) => j.source_type === "order_paid" || j.source_type === "other_income"
+    ),
     (j) => j.entry_date,
     (j) => j.amount
   );
@@ -138,6 +153,7 @@ export function FinancialReportTabs({
         j.source_type === "expense_rent" ||
         j.source_type === "expense_utility" ||
         j.source_type === "expense_other" ||
+        j.source_type === "stock_out" ||
         j.source_type === "waste" ||
         j.source_type === "opname"
     ),
@@ -201,21 +217,78 @@ export function FinancialReportTabs({
     router.push(buildReportUrl({ startDate: null, endDate: null }));
   }
 
+  function openCreateManualModal(
+    presetDirection: BookkeepingDirection,
+    presetCategory: string
+  ) {
+    setEditingJournalId(null);
+    setEntryDate(toWibDateString());
+    setDirection(presetDirection);
+    setMethod("transfer");
+    setCategoryLabel(presetCategory);
+    setDescription("");
+    setAmount("");
+    setShowManualModal(true);
+  }
+
+  function openEditManualModal(j: FinancialReportData["journals"][number]) {
+    const parsed = parseBookkeepingDescription({
+      rawDescription: j.description,
+      sourceType: j.source_type,
+      debitAccount: j.debit_account,
+      creditAccount: j.credit_account,
+    });
+    setEditingJournalId(j.id);
+    setEntryDate(j.entry_date);
+    setDirection(parsed.direction);
+    setMethod(parsed.method);
+    setCategoryLabel(parsed.category);
+    setDescription(parsed.description);
+    setAmount(String(j.amount));
+    setShowManualModal(true);
+  }
+
   function handleCreateManualJournal(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
     startTransition(async () => {
-      const res = await createManualAccountingEntryAction({
-        outletId: manualOutletId || undefined,
-        category,
-        description: description.trim(),
-        amount: Number(amount),
-      });
+      const res = editingJournalId
+        ? await updateManualAccountingEntryAction({
+            id: editingJournalId,
+            entryDate,
+            direction,
+            method,
+            categoryLabel,
+            description: description.trim(),
+            amount: Number(amount),
+          })
+        : await createManualAccountingEntryAction({
+            outletId: manualOutletId || undefined,
+            entryDate,
+            direction,
+            method,
+            categoryLabel,
+            description: description.trim(),
+            amount: Number(amount),
+          });
       setFeedback(res);
       if (res.ok) {
         setShowManualModal(false);
+        setEditingJournalId(null);
         setDescription("");
         setAmount("");
+        router.refresh();
+      }
+    });
+  }
+
+  function handleDeleteManualJournal(id: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await deleteManualAccountingEntryAction({ id });
+      setFeedback(res);
+      setConfirmDeleteId(null);
+      if (res.ok) {
         router.refresh();
       }
     });
@@ -350,25 +423,26 @@ export function FinancialReportTabs({
             )}
             <button
               type="button"
-              onClick={() => {
-                setCategory("owner_capital");
-                setShowManualModal(true);
-              }}
+              onClick={() =>
+                openCreateManualModal("income", BOOKKEEPING_INCOME_CATEGORIES[0])
+              }
               className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3.5 text-[13px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
             >
               <ArrowDownCircle className="h-4 w-4" />
-              <span>+ Kas Masuk / Modal</span>
+              <span>+ Uang Masuk / Reservasi</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setCategory("expense_utility");
-                setShowManualModal(true);
-              }}
+              onClick={() =>
+                openCreateManualModal(
+                  "expense",
+                  BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES[4]
+                )
+              }
               className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-[#1E88E5] px-4 text-[13px] font-semibold text-white hover:bg-[#1976D2] cursor-pointer"
             >
               <ArrowUpCircle className="h-4 w-4" />
-              <span>+ Kas Keluar / Biaya</span>
+              <span>+ Uang Keluar / Biaya</span>
             </button>
           </div>
         </div>
@@ -452,7 +526,10 @@ export function FinancialReportTabs({
             {formatRupiah(kpi.totalRevenue)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Dine-in, Takeaway, dan QR Meja
+            POS {formatRupiah(kpi.posRevenue)}
+            {kpi.otherIncome > 0
+              ? ` + Non-POS ${formatRupiah(kpi.otherIncome)}`
+              : ""}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm">
@@ -501,6 +578,111 @@ export function FinancialReportTabs({
               {formatRupiah(kpi.supplierPayable)}
             </span>
           </p>
+        </div>
+      </div>
+
+      {/* Ringkasan Keuangan Simpel (Bahasa Pemilik Usaha — Sinkron dengan 5 Tab) */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 md:p-5 shadow-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+              Ringkasan Keuangan Sederhana ({initialData.periodLabel})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Ringkasan cepat arus uang masuk, modal bahan terpakai, biaya operasional, hingga untung bersih — otomatis tersinkron dengan POS, Pembukuan, &amp; Gudang.
+            </p>
+          </div>
+          <span className="rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+            Sinkron Real-Time
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                <th className="px-3 py-2">Pos Laporan</th>
+                <th className="px-3 py-2">Keterangan Singkat</th>
+                <th className="px-3 py-2 text-right">Nominal</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              <tr>
+                <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                  1. Total Uang Masuk (Pendapatan)
+                </td>
+                <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                  Order POS ({formatRupiah(kpi.posRevenue)}) + Pendapatan Lain / Reservasi ({formatRupiah(kpi.otherIncome)})
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatRupiah(kpi.totalRevenue)}
+                </td>
+              </tr>
+              <tr>
+                <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                  2. Modal Bahan Terpakai (HPP)
+                </td>
+                <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                  Otomatis terpotong dari resep menu terjual ({kpi.cogsPercent}% dari pendapatan)
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-semibold text-amber-700 dark:text-amber-400">
+                  ({formatRupiah(incomeStatement.cogsAmount)})
+                </td>
+              </tr>
+              <tr className="bg-slate-50/70 dark:bg-slate-800/40">
+                <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                  3. Laba Kotor (Gross Profit)
+                </td>
+                <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                  Total Uang Masuk dikurangi Modal Bahan
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {formatRupiah(incomeStatement.grossProfit)}
+                </td>
+              </tr>
+              <tr>
+                <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                  4. Semua Pengeluaran Operasional
+                </td>
+                <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                  Gaji, sewa, listrik, pembukuan keluar, pemakaian gudang non-resep, waste &amp; selisih opname
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-semibold text-rose-700 dark:text-rose-400">
+                  ({formatRupiah(incomeStatement.totalOperatingExpenses)})
+                </td>
+              </tr>
+              <tr className="bg-sky-50/70 dark:bg-sky-950/30">
+                <td className="px-3 py-2.5 font-extrabold text-slate-900 dark:text-slate-100">
+                  5. Untung / Rugi Bersih (Net Profit)
+                </td>
+                <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
+                  Laba bersih periode {initialData.periodLabel} (Margin {kpi.netMarginPercent}%)
+                </td>
+                <td
+                  className={`px-3 py-2.5 text-right font-mono text-base font-extrabold ${
+                    incomeStatement.netProfit >= 0
+                      ? "text-emerald-700 dark:text-emerald-400"
+                      : "text-rose-700 dark:text-rose-400"
+                  }`}
+                >
+                  {formatRupiah(incomeStatement.netProfit)}
+                </td>
+              </tr>
+              <tr>
+                <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                  6. Posisi Kas/Bank &amp; Nilai Stok Gudang
+                </td>
+                <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                  Kas &amp; Bank {formatRupiah(balanceSheet.cashAndBank)} + Nilai Bahan Baku {formatRupiah(balanceSheet.inventoryValue)}
+                  {balanceSheet.ownerCapital > 0
+                    ? ` (Termasuk Modal ${formatRupiah(balanceSheet.ownerCapital)})`
+                    : ""}
+                </td>
+                <td className="px-3 py-2 text-right font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {formatRupiah(balanceSheet.totalCurrentAssets)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -604,7 +786,10 @@ export function FinancialReportTabs({
               >
                 <option value="all">Semua Transaksi</option>
                 <option value="order_paid">Penjualan POS / QR</option>
+                <option value="other_income">Pendapatan Lain / Reservasi</option>
                 <option value="order_cogs">HPP Bahan Baku (BOM)</option>
+                <option value="stock_in">Stok Masuk Gudang</option>
+                <option value="stock_out">Stok Keluar Gudang (Non-Resep)</option>
                 <option value="po_received">Penerimaan PO Supplier</option>
                 <option value="po_paid">Pelunasan Hutang Supplier</option>
                 <option value="waste">Beban Waste & Spoilage</option>
@@ -614,6 +799,7 @@ export function FinancialReportTabs({
                 <option value="expense_rent">Sewa Tempat</option>
                 <option value="expense_utility">Listrik & Air</option>
                 <option value="expense_other">Beban Operasional Lainnya</option>
+                <option value="owner_capital">Modal Pemilik</option>
               </select>
             </div>
           </div>
@@ -629,10 +815,13 @@ export function FinancialReportTabs({
                   <th className="px-3 py-3">Akun Kredit</th>
                   <th className="px-3 py-3 text-right">Nominal</th>
                   <th className="px-3 py-3 text-center">Sumber</th>
+                  <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredJournals.map((j) => (
+                {filteredJournals.map((j) => {
+                  const canEdit = isEditableManualJournal(j);
+                  return (
                   <tr key={j.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/60">
                     <td className="px-3 py-3 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
                       <div>{j.journal_no}</div>
@@ -668,8 +857,55 @@ export function FinancialReportTabs({
                         {j.source_type}
                       </span>
                     </td>
+                    <td className="px-3 py-3 text-right">
+                      {canEdit ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => openEditManualModal(j)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            Edit
+                          </button>
+                          {confirmDeleteId === j.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => handleDeleteManualJournal(j.id)}
+                                className="rounded-md bg-rose-600 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                              >
+                                Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-md px-1.5 py-1 text-xs text-slate-500 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={() => setConfirmDeleteId(j.id)}
+                              aria-label="Hapus jurnal"
+                              className="rounded-md p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Auto</span>
+                      )}
+                    </td>
                   </tr>
-                ))}
+                );
+                })}
               </tbody>
               <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
                 <tr>
@@ -679,7 +915,7 @@ export function FinancialReportTabs({
                   <td className="px-3 py-3 text-right font-mono tabular-nums">
                     {formatRupiah(journalDailySummary.grandTotalAmount)}
                   </td>
-                  <td className="px-3 py-3" />
+                  <td colSpan={2} className="px-3 py-3" />
                 </tr>
               </tfoot>
             </table>
@@ -748,6 +984,12 @@ export function FinancialReportTabs({
                   <span>Penjualan QR Meja Mandiri (Customer)</span>
                   <span className="font-mono">{formatRupiah(incomeStatement.qrTableRevenue)}</span>
                 </div>
+                {incomeStatement.otherIncome > 0 && (
+                  <div className="flex justify-between py-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                    <span>Pendapatan Lain-Lain / Reservasi / Event (Pembukuan Masuk)</span>
+                    <span className="font-mono">{formatRupiah(incomeStatement.otherIncome)}</span>
+                  </div>
+                )}
                 {incomeStatement.refundAmount > 0 && (
                   <div className="flex justify-between py-1 text-rose-600 dark:text-rose-400">
                     <span>Retur & Pembatalan Order (Refunds)</span>
@@ -812,6 +1054,12 @@ export function FinancialReportTabs({
                   <div className="flex justify-between py-1 text-slate-700 dark:text-slate-300">
                     <span>Beban Selisih Kurang Stock Opname</span>
                     <span className="font-mono">{formatRupiah(incomeStatement.opnameExpense)}</span>
+                  </div>
+                )}
+                {incomeStatement.stockOutExpense > 0 && (
+                  <div className="flex justify-between py-1 text-slate-700 dark:text-slate-300">
+                    <span>Pemakaian Gudang Non-Resep (R&amp;D / Internal)</span>
+                    <span className="font-mono">{formatRupiah(incomeStatement.stockOutExpense)}</span>
                   </div>
                 )}
                 {incomeStatement.otherExpense > 0 && (
@@ -1001,9 +1249,15 @@ export function FinancialReportTabs({
               </h4>
               <div className="mt-2 space-y-2">
                 <div className="flex justify-between py-1 text-slate-700 dark:text-slate-300">
-                  <span>Penerimaan Kas dari Pelanggan (+)</span>
+                  <span>Penerimaan Kas dari Penjualan POS (+)</span>
                   <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatRupiah(cashFlow.cashFromCustomers)}</span>
                 </div>
+                {cashFlow.cashFromOtherIncome > 0 && (
+                  <div className="flex justify-between py-1 text-slate-700 dark:text-slate-300">
+                    <span>Penerimaan Pendapatan Lain / Reservasi (+)</span>
+                    <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatRupiah(cashFlow.cashFromOtherIncome)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between py-1 text-slate-700 dark:text-slate-300">
                   <span>Pembayaran Kas ke Supplier Bahan Baku (-)</span>
                   <span className="font-mono text-rose-700 dark:text-rose-400">({formatRupiah(cashFlow.cashToSuppliers)})</span>
@@ -1209,17 +1463,22 @@ export function FinancialReportTabs({
         </div>
       )}
 
-      {/* MODAL CATAT BEBAN / MODAL MANUAL */}
+      {/* MODAL CATAT / EDIT UANG MASUK, UANG KELUAR, & MODAL PEMILIK */}
       {showManualModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-slate-950/75 p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="text-[16px] font-bold text-slate-900 dark:text-slate-100">
-                Catat Kas Masuk / Kas Keluar (Pembukuan)
+                {editingJournalId
+                  ? "Edit Catatan Pembukuan"
+                  : "Catat Pembukuan (Uang Masuk / Keluar)"}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowManualModal(false)}
+                onClick={() => {
+                  setShowManualModal(false);
+                  setEditingJournalId(null);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
@@ -1227,7 +1486,7 @@ export function FinancialReportTabs({
             </div>
 
             <form onSubmit={handleCreateManualJournal} className="mt-4 space-y-4">
-              {initialData.outlets.length > 0 && (
+              {!editingJournalId && initialData.outlets.length > 0 && (
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
                     Outlet Tujuan
@@ -1247,30 +1506,102 @@ export function FinancialReportTabs({
               )}
 
               <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Jenis Transaksi
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirection("income");
+                      setCategoryLabel(BOOKKEEPING_INCOME_CATEGORIES[0]);
+                    }}
+                    className={`min-h-10 rounded-xl border px-2 text-xs font-bold cursor-pointer ${
+                      direction === "income"
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    Uang Masuk
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirection("expense");
+                      setCategoryLabel(BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES[4]);
+                    }}
+                    className={`min-h-10 rounded-xl border px-2 text-xs font-bold cursor-pointer ${
+                      direction === "expense"
+                        ? "border-rose-600 bg-rose-600 text-white"
+                        : "border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    Uang Keluar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirection("capital");
+                      setCategoryLabel(BOOKKEEPING_CAPITAL_CATEGORIES[0]);
+                    }}
+                    className={`min-h-10 rounded-xl border px-2 text-xs font-bold cursor-pointer ${
+                      direction === "capital"
+                        ? "border-sky-700 bg-sky-700 text-white"
+                        : "border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    Modal Pemilik
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Tanggal (WIB)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Metode Kas / Bank
+                  </label>
+                  <select
+                    value={method}
+                    onChange={(e) => setMethod(e.target.value as BookkeepingMethod)}
+                    className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="transfer">Transfer Bank / QRIS</option>
+                    <option value="cash">Kas Tunai</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
                 <label className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-300">
                   Kategori Transaksi
                 </label>
                 <select
-                  value={category}
-                  onChange={(e) =>
-                    setCategory(
-                      e.target.value as
-                        | "expense_salary"
-                        | "expense_rent"
-                        | "expense_utility"
-                        | "expense_other"
-                        | "asset_purchase"
-                        | "owner_capital"
-                    )
-                  }
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+                  value={categoryLabel}
+                  onChange={(e) => setCategoryLabel(e.target.value)}
+                  className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100"
                 >
-                  <option value="expense_salary">Beban Gaji Karyawan</option>
-                  <option value="expense_rent">Beban Sewa Tempat</option>
-                  <option value="expense_utility">Beban Listrik, Air, & Gas</option>
-                  <option value="expense_other">Beban Operasional Lainnya</option>
-                  <option value="asset_purchase">Pembelian Aset Tetap (Peralatan)</option>
-                  <option value="owner_capital">Setoran Modal Pemilik</option>
+                  {(direction === "income"
+                    ? BOOKKEEPING_INCOME_CATEGORIES
+                    : direction === "capital"
+                      ? BOOKKEEPING_CAPITAL_CATEGORIES
+                      : BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES
+                  ).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1283,7 +1614,11 @@ export function FinancialReportTabs({
                   required
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Contoh: Pembayaran tagihan listrik PLN bulan berjalan"
+                  placeholder={
+                    direction === "income"
+                      ? "Contoh: Reservasi Wedding a.n Budi / DP Event"
+                      : "Contoh: Pembayaran tagihan listrik PLN / Belanja bahan"
+                  }
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -1294,7 +1629,7 @@ export function FinancialReportTabs({
                 </label>
                 <input
                   type="number"
-                  min="1000"
+                  min="1"
                   required
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
@@ -1306,7 +1641,10 @@ export function FinancialReportTabs({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowManualModal(false)}
+                  onClick={() => {
+                    setShowManualModal(false);
+                    setEditingJournalId(null);
+                  }}
                   className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
                   Batal
@@ -1316,7 +1654,11 @@ export function FinancialReportTabs({
                   disabled={isPending}
                   className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  {isPending ? "Menyimpan..." : "Simpan ke Jurnal Umum"}
+                  {isPending
+                    ? "Menyimpan..."
+                    : editingJournalId
+                      ? "Simpan Perubahan"
+                      : "Simpan Pembukuan"}
                 </button>
               </div>
             </form>

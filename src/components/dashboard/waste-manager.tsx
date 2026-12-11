@@ -7,9 +7,11 @@ import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { WAREHOUSE_LOCATIONS } from "@/lib/inventory-sync";
 import { formatRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
 import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
+import type { WarehouseLocation } from "@/lib/types/database";
 import { recordWasteAction, type WastePageData } from "@/server/inventory";
 
 export function WasteManager({ initialData }: { initialData: WastePageData }) {
@@ -19,6 +21,8 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
   const [ingredientId, setIngredientId] = React.useState(
     initialData.ingredients[0]?.id ?? ""
   );
+  const [location, setLocation] =
+    React.useState<WarehouseLocation>("Gudang Utama");
   const [qty, setQty] = React.useState("0.5");
   const [reason, setReason] = React.useState<
     "Busuk" | "Expired" | "Tumpah" | "Rusak Produksi" | "Lainnya"
@@ -62,6 +66,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
     startTransition(async () => {
       const res = await recordWasteAction({
         ingredientId,
+        location,
         qty: Number(qty) || 0,
         reason,
         notes,
@@ -123,7 +128,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
         <h3 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">
           Catat Waste &amp; Spoilage Baru
         </h3>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
               Bahan Baku
@@ -136,6 +141,22 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
               {initialData.ingredients.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name} (Stok: {i.current_stock} {i.unit})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Lokasi Terdampak
+            </label>
+            <select
+              value={location}
+              onChange={(e) => setLocation(e.target.value as WarehouseLocation)}
+              className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+            >
+              {WAREHOUSE_LOCATIONS.map((loc) => (
+                <option key={loc} value={loc}>
+                  {loc}
                 </option>
               ))}
             </select>

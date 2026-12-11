@@ -1,7 +1,89 @@
-import type { IngredientStorageStock } from "./types/database.ts";
+import type {
+  IngredientStorageStock,
+  WarehouseLocation,
+} from "./types/database.ts";
 
-function roundQty3(val: number): number {
+export const WAREHOUSE_LOCATIONS: ReadonlyArray<WarehouseLocation> = [
+  "Gudang Utama",
+  "Dapur Utama",
+  "Bar Minuman",
+];
+
+export type StorageLocationKey = keyof IngredientStorageStock;
+
+export function warehouseLocationToKey(
+  location: WarehouseLocation
+): StorageLocationKey {
+  if (location === "Dapur Utama") return "dapur";
+  if (location === "Bar Minuman") return "bar";
+  return "gudang";
+}
+
+export function roundQty3(val: number): number {
   return Number(Math.max(0, val).toFixed(3));
+}
+
+export function roundSignedQty3(val: number): number {
+  return Number(val.toFixed(3));
+}
+
+/**
+ * Menerapkan perubahan stok (`qtyDelta` positif untuk masuk, negatif untuk keluar)
+ * pada lokasi Gudang/Dapur/Bar dan `current_stock` secara konsisten.
+ */
+export function applyLocationStockDelta(params: {
+  currentStock: number;
+  storageStock: Partial<IngredientStorageStock> | null | undefined;
+  location: WarehouseLocation;
+  qtyDelta: number;
+  allowZeroFloorOnReversal?: boolean;
+}): {
+  ok: true;
+  stockBefore: number;
+  stockAfter: number;
+  storageStock: IngredientStorageStock;
+} | {
+  ok: false;
+  message: string;
+} {
+  const stockBefore = roundQty3(Number(params.currentStock ?? 0));
+  const normalizedStorage = normalizeStorageStock(
+    params.storageStock,
+    stockBefore
+  );
+  const locKey = warehouseLocationToKey(params.location);
+  const locBefore = normalizedStorage[locKey];
+  const delta = roundSignedQty3(params.qtyDelta);
+
+  if (delta < 0) {
+    const qtyNeeded = Math.abs(delta);
+    if (!params.allowZeroFloorOnReversal && qtyNeeded > locBefore + 0.0005) {
+      return {
+        ok: false,
+        message: `Stok di ${params.location} tidak cukup (tersedia ${locBefore}, dibutuhkan ${qtyNeeded}).`,
+      };
+    }
+    if (!params.allowZeroFloorOnReversal && qtyNeeded > stockBefore + 0.0005) {
+      return {
+        ok: false,
+        message: `Total stok bahan tidak cukup (tersedia ${stockBefore}, dibutuhkan ${qtyNeeded}).`,
+      };
+    }
+  }
+
+  const nextLoc = roundQty3(locBefore + delta);
+  const nextStorage: IngredientStorageStock = {
+    ...normalizedStorage,
+    [locKey]: nextLoc,
+  };
+  const nextTotal = roundQty3(stockBefore + delta);
+
+  return {
+    ok: true,
+    stockBefore,
+    stockAfter: nextTotal,
+    storageStock: nextStorage,
+  };
 }
 
 /**

@@ -5,23 +5,38 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowDownCircle,
+  ArrowUpCircle,
   Boxes,
   Check,
+  Edit3,
   History,
   Plus,
   RefreshCw,
+  Trash2,
   UtensilsCrossed,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatDateTimeWIB } from "@/lib/datetime";
-import { computeStorageStockDiscrepancy } from "@/lib/inventory-sync";
+import { formatDateTimeWIB, toWibDateString } from "@/lib/datetime";
+import {
+  WAREHOUSE_LOCATIONS,
+  computeStorageStockDiscrepancy,
+} from "@/lib/inventory-sync";
 import { formatRupiah, roundRupiah } from "@/lib/money";
+import type { WarehouseLocation } from "@/lib/types/database";
 import {
   createIngredientAction,
+  deleteIngredientAction,
+  deleteManualStockMovementAction,
+  recordManualStockInAction,
+  recordManualStockOutAction,
   saveProductRecipeAction,
   syncIngredientStorageStockAction,
+  updateIngredientAction,
+  updateManualStockMovementAction,
   type InventoryPageData,
 } from "@/server/inventory";
 
@@ -45,6 +60,66 @@ export function InventoryManager({
   const [currentStock, setCurrentStock] = React.useState("10");
   const [minStock, setMinStock] = React.useState("5");
   const [unitCost, setUnitCost] = React.useState("25000");
+
+  // Input cepat Stok Masuk / Keluar Gudang
+  const [stockIoMode, setStockIoMode] = React.useState<"in" | "out">("in");
+  const [stockIoIngredientId, setStockIoIngredientId] = React.useState<string>(
+    initialData.ingredients[0]?.id ?? ""
+  );
+  const [stockIoLocation, setStockIoLocation] =
+    React.useState<WarehouseLocation>("Gudang Utama");
+  const [stockIoQty, setStockIoQty] = React.useState("1");
+  const [stockIoUnitCost, setStockIoUnitCost] = React.useState<string>(() =>
+    String(initialData.ingredients[0]?.unit_cost ?? 0)
+  );
+  const [stockIoFunding, setStockIoFunding] = React.useState<
+    "belanja_tunai" | "belanja_transfer" | "penyesuaian"
+  >("belanja_tunai");
+  const [stockIoOutReason, setStockIoOutReason] = React.useState<
+    | "Pemakaian Dapur / Bar"
+    | "R&D / Tester"
+    | "Konsumsi Internal"
+    | "Penyesuaian Keluar"
+  >("Pemakaian Dapur / Bar");
+  const [stockIoDate, setStockIoDate] = React.useState<string>(() =>
+    toWibDateString()
+  );
+  const [stockIoNotes, setStockIoNotes] = React.useState("");
+
+  // Edit & Hapus Bahan Baku
+  const [editingIngId, setEditingIngId] = React.useState<string | null>(null);
+  const [editIngName, setEditIngName] = React.useState("");
+  const [editIngCategory, setEditIngCategory] = React.useState("");
+  const [editIngUnit, setEditIngUnit] = React.useState<
+    "kg" | "gram" | "liter" | "ml" | "pcs" | "porsi"
+  >("kg");
+  const [editIngMinStock, setEditIngMinStock] = React.useState("0");
+  const [editIngUnitCost, setEditIngUnitCost] = React.useState("0");
+  const [confirmDeleteIngId, setConfirmDeleteIngId] = React.useState<
+    string | null
+  >(null);
+
+  // Edit & Hapus Mutasi Stok Manual
+  const [editingMovId, setEditingMovId] = React.useState<string | null>(null);
+  const [editMovLocation, setEditMovLocation] =
+    React.useState<WarehouseLocation>("Gudang Utama");
+  const [editMovQty, setEditMovQty] = React.useState("1");
+  const [editMovUnitCost, setEditMovUnitCost] = React.useState("0");
+  const [editMovNotes, setEditMovNotes] = React.useState("");
+  const [confirmDeleteMovId, setConfirmDeleteMovId] = React.useState<
+    string | null
+  >(null);
+
+  React.useEffect(() => {
+    if (
+      initialData.ingredients.length > 0 &&
+      !initialData.ingredients.some((i) => i.id === stockIoIngredientId)
+    ) {
+      const first = initialData.ingredients[0]!;
+      setStockIoIngredientId(first.id);
+      setStockIoUnitCost(String(first.unit_cost));
+    }
+  }, [initialData.ingredients, stockIoIngredientId]);
 
   // Editor Resep (BOM)
   const [selectedProductId, setSelectedProductId] = React.useState<string>(
@@ -107,6 +182,135 @@ export function InventoryManager({
       }
       toast.success(res.message);
       setName("");
+      router.refresh();
+    });
+  }
+
+  function handleSubmitStockIo(e: React.FormEvent) {
+    e.preventDefault();
+    const qtyVal = Number(stockIoQty) || 0;
+    if (!stockIoIngredientId || qtyVal <= 0) {
+      toast.error("Pilih bahan baku & isi jumlah stok (> 0).");
+      return;
+    }
+    startTransition(async () => {
+      const res =
+        stockIoMode === "in"
+          ? await recordManualStockInAction({
+              ingredientId: stockIoIngredientId,
+              location: stockIoLocation,
+              qty: qtyVal,
+              unitCost:
+                stockIoUnitCost.trim() !== ""
+                  ? parseInt(stockIoUnitCost, 10) || 0
+                  : undefined,
+              fundingSource: stockIoFunding,
+              entryDate: stockIoDate,
+              notes: stockIoNotes.trim() || "Restock masuk gudang",
+            })
+          : await recordManualStockOutAction({
+              ingredientId: stockIoIngredientId,
+              location: stockIoLocation,
+              qty: qtyVal,
+              reasonCategory: stockIoOutReason,
+              entryDate: stockIoDate,
+              notes: stockIoNotes.trim() || stockIoOutReason,
+            });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setStockIoNotes("");
+      setStockIoQty("1");
+      router.refresh();
+    });
+  }
+
+  function handleStartEditIngredient(
+    item: InventoryPageData["ingredients"][number]
+  ) {
+    setEditingIngId(item.id);
+    setEditIngName(item.name);
+    setEditIngCategory(item.category);
+    setEditIngUnit(item.unit);
+    setEditIngMinStock(String(item.min_stock));
+    setEditIngUnitCost(String(item.unit_cost));
+    setConfirmDeleteIngId(null);
+  }
+
+  function handleSaveEditIngredient(id: string) {
+    startTransition(async () => {
+      const res = await updateIngredientAction({
+        id,
+        name: editIngName,
+        category: editIngCategory,
+        unit: editIngUnit,
+        minStock: Number(editIngMinStock) || 0,
+        unitCost: parseInt(editIngUnitCost, 10) || 0,
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setEditingIngId(null);
+      router.refresh();
+    });
+  }
+
+  function handleDeleteIngredient(id: string) {
+    startTransition(async () => {
+      const res = await deleteIngredientAction({ id });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setConfirmDeleteIngId(null);
+      router.refresh();
+    });
+  }
+
+  function handleStartEditMovement(m: InventoryPageData["movements"][number]) {
+    setEditingMovId(m.id);
+    setEditMovLocation(
+      (m.location as WarehouseLocation | null | undefined) ?? "Gudang Utama"
+    );
+    setEditMovQty(String(Math.abs(m.qty_delta)));
+    setEditMovUnitCost(String(m.unit_cost ?? 0));
+    setEditMovNotes((m.notes ?? "").replace(/^\[[^\]]+\]\s*/, ""));
+    setConfirmDeleteMovId(null);
+  }
+
+  function handleSaveEditMovement(id: string) {
+    startTransition(async () => {
+      const res = await updateManualStockMovementAction({
+        id,
+        location: editMovLocation,
+        qty: Number(editMovQty) || 0,
+        unitCost: parseInt(editMovUnitCost, 10) || 0,
+        notes: editMovNotes.trim() || "Koreksi mutasi manual",
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setEditingMovId(null);
+      router.refresh();
+    });
+  }
+
+  function handleDeleteMovement(id: string) {
+    startTransition(async () => {
+      const res = await deleteManualStockMovementAction({ id });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setConfirmDeleteMovId(null);
       router.refresh();
     });
   }
@@ -300,6 +504,225 @@ export function InventoryManager({
 
       {activeTab === "stock" ? (
         <div className="space-y-6">
+          {/* Panel Simpel Input Stok Masuk & Stok Keluar Gudang */}
+          <form
+            onSubmit={handleSubmitStockIo}
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Input Cepat Stok Masuk &amp; Stok Keluar Gudang
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Otomatis memperbarui Stok Total, lokasi Gudang/Dapur/Bar, Kartu Stok, &amp; Laporan Keuangan.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={stockIoMode === "in" ? "default" : "outline"}
+                  onClick={() => setStockIoMode("in")}
+                  className={`min-h-10 text-xs font-bold ${
+                    stockIoMode === "in"
+                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                      : ""
+                  }`}
+                >
+                  <ArrowDownCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Stok Masuk
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={stockIoMode === "out" ? "default" : "outline"}
+                  onClick={() => setStockIoMode("out")}
+                  className={`min-h-10 text-xs font-bold ${
+                    stockIoMode === "out"
+                      ? "bg-rose-600 text-white hover:bg-rose-700"
+                      : ""
+                  }`}
+                >
+                  <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
+                  Stok Keluar
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+              <div className="lg:col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Bahan Baku
+                </label>
+                <select
+                  value={stockIoIngredientId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setStockIoIngredientId(nextId);
+                    const found = initialData.ingredients.find(
+                      (i) => i.id === nextId
+                    );
+                    if (found) {
+                      setStockIoUnitCost(String(found.unit_cost));
+                    }
+                  }}
+                  className="h-10 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  {initialData.ingredients.map((ing) => (
+                    <option key={ing.id} value={ing.id}>
+                      {ing.name} (Total: {ing.current_stock} {ing.unit})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Lokasi {stockIoMode === "in" ? "Tujuan" : "Asal"}
+                </label>
+                <select
+                  value={stockIoLocation}
+                  onChange={(e) =>
+                    setStockIoLocation(e.target.value as WarehouseLocation)
+                  }
+                  className="h-10 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  {WAREHOUSE_LOCATIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Jumlah (
+                  {initialData.ingredients.find(
+                    (i) => i.id === stockIoIngredientId
+                  )?.unit ?? "unit"}
+                  )
+                </label>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={stockIoQty}
+                  onChange={(e) => setStockIoQty(e.target.value)}
+                  required
+                  className="h-10"
+                />
+              </div>
+
+              {stockIoMode === "in" ? (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Harga / Satuan (Rp)
+                    </label>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={stockIoUnitCost}
+                      onChange={(e) => setStockIoUnitCost(e.target.value)}
+                      className="h-10"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Sumber Stok Masuk
+                    </label>
+                    <select
+                      value={stockIoFunding}
+                      onChange={(e) =>
+                        setStockIoFunding(
+                          e.target.value as
+                            | "belanja_tunai"
+                            | "belanja_transfer"
+                            | "penyesuaian"
+                        )
+                      }
+                      className="h-10 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="belanja_tunai">Belanja Tunai</option>
+                      <option value="belanja_transfer">Belanja Transfer</option>
+                      <option value="penyesuaian">Penyesuaian Masuk (Non-Kas)</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="lg:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Kategori Keluar
+                  </label>
+                  <select
+                    value={stockIoOutReason}
+                    onChange={(e) =>
+                      setStockIoOutReason(
+                        e.target.value as
+                          | "Pemakaian Dapur / Bar"
+                          | "R&D / Tester"
+                          | "Konsumsi Internal"
+                          | "Penyesuaian Keluar"
+                      )
+                    }
+                    className="h-10 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Pemakaian Dapur / Bar">
+                      Pemakaian Dapur / Bar Non-Resep
+                    </option>
+                    <option value="R&D / Tester">R&amp;D / Tester Menu</option>
+                    <option value="Konsumsi Internal">Konsumsi Staf / Internal</option>
+                    <option value="Penyesuaian Keluar">Penyesuaian Keluar</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div className="sm:col-span-3">
+                <input
+                  type="date"
+                  aria-label="Tanggal mutasi stok"
+                  value={stockIoDate}
+                  onChange={(e) => setStockIoDate(e.target.value)}
+                  className="h-10 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="sm:col-span-6">
+                <Input
+                  value={stockIoNotes}
+                  onChange={(e) => setStockIoNotes(e.target.value)}
+                  placeholder={
+                    stockIoMode === "in"
+                      ? "Keterangan masuk (cth: Beli pasar / restock mingguan)"
+                      : "Keterangan keluar (cth: Uji coba menu baru bar)"
+                  }
+                  required
+                  className="h-10"
+                />
+              </div>
+              <div className="sm:col-span-3 flex justify-end">
+                <Button
+                  type="submit"
+                  disabled={isPending || initialData.ingredients.length === 0}
+                  className={`h-10 w-full font-bold text-white ${
+                    stockIoMode === "in"
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {isPending
+                    ? "Memproses..."
+                    : stockIoMode === "in"
+                      ? "+ Simpan Stok Masuk"
+                      : "- Simpan Stok Keluar"}
+                </Button>
+              </div>
+            </div>
+          </form>
+
           {/* Tabel Bahan Baku */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
             <h3 className="mb-4 text-base font-bold text-slate-900 dark:text-slate-100">
@@ -320,6 +743,7 @@ export function InventoryManager({
                     <th className="px-3 py-2.5 text-right">Harga / Satuan</th>
                     <th className="px-3 py-2.5 text-right">Nilai Stok</th>
                     <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -330,6 +754,115 @@ export function InventoryManager({
                     const totalVal = roundRupiah(
                       item.current_stock * item.unit_cost
                     );
+
+                    if (editingIngId === item.id) {
+                      return (
+                        <tr
+                          key={item.id}
+                          className="bg-sky-50/50 dark:bg-sky-950/20"
+                        >
+                          <td className="px-2 py-2">
+                            <Input
+                              value={editIngName}
+                              onChange={(e) => setEditIngName(e.target.value)}
+                              className="h-8 text-xs"
+                            />
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              value={editIngCategory}
+                              onChange={(e) =>
+                                setEditIngCategory(e.target.value)
+                              }
+                              className="h-8 text-xs"
+                            />
+                          </td>
+                          <td className="px-2 py-2">
+                            <select
+                              value={editIngUnit}
+                              onChange={(e) =>
+                                setEditIngUnit(
+                                  e.target.value as
+                                    | "kg"
+                                    | "gram"
+                                    | "liter"
+                                    | "ml"
+                                    | "pcs"
+                                    | "porsi"
+                                )
+                              }
+                              className="h-8 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 text-xs"
+                            >
+                              <option value="kg">kg</option>
+                              <option value="gram">gram</option>
+                              <option value="liter">liter</option>
+                              <option value="ml">ml</option>
+                              <option value="pcs">pcs</option>
+                              <option value="porsi">porsi</option>
+                            </select>
+                          </td>
+                          <td className="px-3 py-2 text-right font-bold">
+                            {item.current_stock}
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              type="number"
+                              step="0.1"
+                              value={editIngMinStock}
+                              onChange={(e) =>
+                                setEditIngMinStock(e.target.value)
+                              }
+                              className="h-8 w-20 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-center font-mono text-xs text-slate-500">
+                            G:{item.storage_stock?.gudang ?? 0} | D:
+                            {item.storage_stock?.dapur ?? 0} | B:
+                            {item.storage_stock?.bar ?? 0}
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              type="number"
+                              value={editIngUnitCost}
+                              onChange={(e) =>
+                                setEditIngUnitCost(e.target.value)
+                              }
+                              className="h-8 w-24 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-right font-bold">
+                            {formatRupiah(
+                              roundRupiah(
+                                item.current_stock *
+                                  (parseInt(editIngUnitCost, 10) || 0)
+                              )
+                            )}
+                          </td>
+                          <td colSpan={2} className="px-2 py-2 text-right">
+                            <div className="inline-flex gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={isPending}
+                                onClick={() => handleSaveEditIngredient(item.id)}
+                                className="h-8 bg-emerald-600 px-2.5 text-xs text-white hover:bg-emerald-700"
+                              >
+                                Simpan
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setEditingIngId(null)}
+                                className="h-8 px-2 text-xs"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
 
                     return (
                       <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
@@ -377,6 +910,48 @@ export function InventoryManager({
                               Aman
                             </span>
                           )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={() => handleStartEditIngredient(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit
+                            </button>
+                            {confirmDeleteIngId === item.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isPending}
+                                  onClick={() => handleDeleteIngredient(item.id)}
+                                  className="rounded-md bg-rose-600 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                                >
+                                  Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteIngId(null)}
+                                  className="px-1 text-xs text-slate-500 cursor-pointer"
+                                >
+                                  Batal
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => setConfirmDeleteIngId(item.id)}
+                                aria-label="Hapus bahan baku"
+                                className="rounded-md p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -652,7 +1227,7 @@ export function InventoryManager({
       {activeTab === "movements" ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs">
           <h3 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">
-            Riwayat Kartu Stok (Auto-Deduct Penjualan, PO, Opname, &amp; Waste)
+            Riwayat Kartu Stok (Stok Masuk, Stok Keluar, Penjualan, PO, Opname, Transfer &amp; Waste)
           </h3>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs sm:text-sm">
@@ -660,56 +1235,218 @@ export function InventoryManager({
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-xs font-bold text-slate-500 dark:text-slate-400">
                   <th className="px-3 py-2.5">Waktu</th>
                   <th className="px-3 py-2.5">Bahan</th>
+                  <th className="px-3 py-2.5">Lokasi</th>
                   <th className="px-3 py-2.5">Tipe Mutasi</th>
                   <th className="px-3 py-2.5 text-right">Perubahan</th>
                   <th className="px-3 py-2.5 text-right">Stok Akhir</th>
                   <th className="px-3 py-2.5 text-right">Nilai Biaya</th>
                   <th className="px-3 py-2.5">Keterangan</th>
+                  <th className="px-3 py-2.5 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {initialData.movements.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={9}
                       className="px-3 py-8 text-center text-slate-400"
                     >
                       Belum ada riwayat mutasi stok.
                     </td>
                   </tr>
                 ) : (
-                  initialData.movements.map((m) => (
-                    <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                      <td className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
-                        {formatDateTimeWIB(m.created_at)}
-                      </td>
-                      <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
-                        {m.ingredient_name}
-                      </td>
-                      <td className="px-3 py-2">
-                        <span className="rounded-full bg-blue-50 dark:bg-blue-950/60 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 dark:text-blue-300">
-                          {m.movement_type}
-                        </span>
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right font-bold ${
-                          m.qty_delta < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"
-                        }`}
-                      >
-                        {m.qty_delta > 0 ? `+${m.qty_delta}` : m.qty_delta}{" "}
-                        {m.unit}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono">
-                        {m.stock_after} {m.unit}
-                      </td>
-                      <td className="px-3 py-2 text-right font-semibold">
-                        {formatRupiah(m.total_cost)}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
-                        {m.notes ?? m.reference_id ?? "—"}
-                      </td>
-                    </tr>
-                  ))
+                  initialData.movements.map((m) => {
+                    const isEditableMovement =
+                      m.movement_type === "stock_in" ||
+                      m.movement_type === "stock_out";
+
+                    if (editingMovId === m.id) {
+                      return (
+                        <tr
+                          key={m.id}
+                          className="bg-sky-50/50 dark:bg-sky-950/20"
+                        >
+                          <td className="px-3 py-2 text-xs text-slate-500">
+                            {formatDateTimeWIB(m.created_at)}
+                          </td>
+                          <td className="px-3 py-2 font-bold">
+                            {m.ingredient_name}
+                          </td>
+                          <td className="px-2 py-2">
+                            <select
+                              value={editMovLocation}
+                              onChange={(e) =>
+                                setEditMovLocation(
+                                  e.target.value as WarehouseLocation
+                                )
+                              }
+                              className="h-8 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs"
+                            >
+                              {WAREHOUSE_LOCATIONS.map((loc) => (
+                                <option key={loc} value={loc}>
+                                  {loc}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-3 py-2">
+                            <span className="rounded-full bg-blue-50 dark:bg-blue-950/60 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                              {m.movement_type}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={editMovQty}
+                              onChange={(e) => setEditMovQty(e.target.value)}
+                              className="h-8 w-20 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-xs text-slate-500">
+                            {m.unit}
+                          </td>
+                          <td className="px-2 py-2">
+                            {m.movement_type === "stock_in" ? (
+                              <Input
+                                type="number"
+                                min="0"
+                                value={editMovUnitCost}
+                                onChange={(e) =>
+                                  setEditMovUnitCost(e.target.value)
+                                }
+                                className="h-8 w-24 text-right text-xs ml-auto"
+                              />
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                {formatRupiah(m.total_cost)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              value={editMovNotes}
+                              onChange={(e) => setEditMovNotes(e.target.value)}
+                              className="h-8 text-xs"
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <div className="inline-flex gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={isPending}
+                                onClick={() => handleSaveEditMovement(m.id)}
+                                className="h-8 bg-emerald-600 px-2 text-xs text-white hover:bg-emerald-700"
+                              >
+                                Simpan
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setEditingMovId(null)}
+                                className="h-8 px-1.5 text-xs"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return (
+                      <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                        <td className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
+                          {formatDateTimeWIB(m.created_at)}
+                        </td>
+                        <td className="px-3 py-2 font-bold text-slate-900 dark:text-slate-100">
+                          {m.ingredient_name}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+                          {m.location ?? "—"}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              m.movement_type === "stock_in"
+                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                : m.movement_type === "stock_out"
+                                  ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                                  : "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                            }`}
+                          >
+                            {m.movement_type}
+                          </span>
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-bold ${
+                            m.qty_delta < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"
+                          }`}
+                        >
+                          {m.qty_delta > 0 ? `+${m.qty_delta}` : m.qty_delta}{" "}
+                          {m.unit}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono">
+                          {m.stock_after} {m.unit}
+                        </td>
+                        <td className="px-3 py-2 text-right font-semibold">
+                          {formatRupiah(m.total_cost)}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
+                          {m.notes ?? m.reference_id ?? "—"}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {isEditableMovement ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => handleStartEditMovement(m)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                                Edit
+                              </button>
+                              {confirmDeleteMovId === m.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isPending}
+                                    onClick={() => handleDeleteMovement(m.id)}
+                                    className="rounded-md bg-rose-600 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                                  >
+                                    Batalkan
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteMovId(null)}
+                                    className="px-1 text-xs text-slate-500 cursor-pointer"
+                                  >
+                                    Tutup
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isPending}
+                                  onClick={() => setConfirmDeleteMovId(m.id)}
+                                  aria-label="Batalkan mutasi stok"
+                                  className="rounded-md p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Auto</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
