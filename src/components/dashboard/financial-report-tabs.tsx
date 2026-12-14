@@ -198,7 +198,9 @@ export function FinancialReportTabs({
   }
 
   function handleDateRangeReset() {
-    router.push(buildReportUrl({ startDate: null, endDate: null }));
+    router.push(
+      buildReportUrl({ period: "today", startDate: null, endDate: null })
+    );
   }
 
   function handleCreateManualJournal(e: React.FormEvent) {

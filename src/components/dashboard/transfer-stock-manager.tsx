@@ -6,7 +6,7 @@ import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { formatRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
-import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
+import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
 import {
   approveStockTransferAction,
   createStockTransferAction,
@@ -48,7 +48,7 @@ export function TransferStockManager({
   const [dateFilter, setDateFilter] = useState<{
     startDate: string;
     endDate: string;
-  } | null>(() => getDefaultMonthToDateRangeWIB());
+  } | null>(() => getDefaultTodayRangeWIB());
 
   const filteredTransfers = useMemo(() => {
     if (!dateFilter) return initialData.transfers;
@@ -303,7 +303,7 @@ export function TransferStockManager({
             endDate={dateFilter?.endDate ?? ""}
             hasActiveCustomRange={Boolean(dateFilter)}
             onApply={(range) => setDateFilter(range)}
-            onReset={() => setDateFilter(getDefaultMonthToDateRangeWIB())}
+            onReset={() => setDateFilter(getDefaultTodayRangeWIB())}
           />
         </div>
 

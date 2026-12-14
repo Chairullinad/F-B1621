@@ -527,7 +527,10 @@ export interface TransferBookkeepingReportSummary {
  * Mengembalikan rentang default Bulan Berjalan WIB: tanggal 1 s/d hari ini (misal tgl 1 s/d 14),
  * agar Grand Total pembukuan TF otomatis bertahap mengikuti update hari.
  */
-export function getDefaultMonthToDateRangeWIB(now: Date = new Date()): {
+/**
+ * Mengembalikan rentang tanggal Hari Ini WIB (`YYYY-MM-DD` s/d `YYYY-MM-DD`).
+ */
+export function getDefaultTodayRangeWIB(now: Date = new Date()): {
   startDate: string;
   endDate: string;
 } {
@@ -535,6 +538,14 @@ export function getDefaultMonthToDateRangeWIB(now: Date = new Date()): {
   const todayWib = new Date(now.getTime() + wibOffsetMs)
     .toISOString()
     .slice(0, 10);
+  return { startDate: todayWib, endDate: todayWib };
+}
+
+export function getDefaultMonthToDateRangeWIB(now: Date = new Date()): {
+  startDate: string;
+  endDate: string;
+} {
+  const { endDate: todayWib } = getDefaultTodayRangeWIB(now);
   const startDate = `${todayWib.slice(0, 8)}01`;
   return { startDate, endDate: todayWib };
 }
@@ -686,6 +697,231 @@ export function buildShiftClosingEscPosInputData<
     expenses,
     transferBookkeepingEntries: source.transferBookkeepingEntries ?? [],
     closingNotes: source.closingNotes.trim(),
+  };
+}
+
+export type ShiftCashAdjustmentKind = "income" | "expense";
+
+export interface ClosedShiftAdjustmentSource {
+  reportNo: string;
+  shiftStartIso: string;
+  shiftEndIso: string;
+  closedAtIso: string;
+  shiftInCashierName: string;
+  shiftOutCashierName: string;
+  incomes: ShiftCashAdjustmentItem[];
+  expenses: ShiftCashAdjustmentItem[];
+}
+
+export interface ActiveShiftDraftAdjustmentSource {
+  shiftStartIso: string;
+  shiftEndIso: string | null;
+  updatedAt: string | null;
+  shiftInCashierName: string;
+  shiftOutCashierName: string;
+  incomes: ShiftCashAdjustmentItem[];
+  expenses: ShiftCashAdjustmentItem[];
+}
+
+export interface ShiftCashAdjustmentHistoryEntry {
+  key: string;
+  id: string;
+  entryDate: string;
+  sourceStatus: "draft" | "closed";
+  reportNo: string | null;
+  cashierLabel: string;
+  timestampIso: string;
+  category?: string;
+  itemName: string;
+  qtyLabel: string;
+  amount: number;
+}
+
+export interface ShiftCashAdjustmentDailyGroup {
+  entryDate: string;
+  entries: ShiftCashAdjustmentHistoryEntry[];
+  dailySubtotal: number;
+  itemCount: number;
+}
+
+export interface ShiftCashAdjustmentRangeSummary {
+  entries: ShiftCashAdjustmentHistoryEntry[];
+  dailyGroups: ShiftCashAdjustmentDailyGroup[];
+  categorySummary: ShiftExpenseCategorySummary[];
+  grandTotal: number;
+  draftTotal: number;
+  closedTotal: number;
+  totalCount: number;
+  daysCount: number;
+}
+
+/**
+ * Mengonversi timestamp ISO ke tanggal kalender WIB `YYYY-MM-DD`.
+ */
+export function toWibDateKeyFromIso(
+  dateIso: string | null | undefined,
+  fallbackYmd?: string
+): string {
+  if (dateIso) {
+    const trimmed = dateIso.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return trimmed;
+    }
+    const ms = Date.parse(trimmed);
+    if (!Number.isNaN(ms)) {
+      const wibOffsetMs = 7 * 60 * 60 * 1000;
+      return new Date(ms + wibOffsetMs).toISOString().slice(0, 10);
+    }
+  }
+  return fallbackYmd ?? getDefaultTodayRangeWIB().startDate;
+}
+
+/**
+ * Menyaring dan mengelompokkan riwayat pemasukan atau pengeluaran kas shift per hari (WIB)
+ * dari shift yang sudah ditutup serta draft shift aktif (bila masuk rentang tanggal terpilih).
+ */
+export function groupShiftCashAdjustmentsByDate(params: {
+  kind: ShiftCashAdjustmentKind;
+  closedShifts: ReadonlyArray<ClosedShiftAdjustmentSource>;
+  activeDraft?: ActiveShiftDraftAdjustmentSource | null;
+  startDate: string;
+  endDate: string;
+}): ShiftCashAdjustmentRangeSummary {
+  const [resolvedStart, resolvedEnd] =
+    params.startDate <= params.endDate
+      ? [params.startDate, params.endDate]
+      : [params.endDate, params.startDate];
+
+  const entries: ShiftCashAdjustmentHistoryEntry[] = [];
+
+  const appendItems = (source: {
+    sourceStatus: "draft" | "closed";
+    reportNo: string | null;
+    timestampIso: string;
+    cashierLabel: string;
+    items: ReadonlyArray<ShiftCashAdjustmentItem>;
+  }) => {
+    const entryDate = toWibDateKeyFromIso(source.timestampIso);
+    if (entryDate < resolvedStart || entryDate > resolvedEnd) {
+      return;
+    }
+    for (const item of source.items) {
+      entries.push({
+        key: `${source.sourceStatus}:${source.reportNo ?? "active"}:${item.id}`,
+        id: item.id,
+        entryDate,
+        sourceStatus: source.sourceStatus,
+        reportNo: source.reportNo,
+        cashierLabel: source.cashierLabel,
+        timestampIso: source.timestampIso,
+        ...(item.category ? { category: item.category } : {}),
+        itemName: item.itemName,
+        qtyLabel: item.qtyLabel,
+        amount: Math.round(item.amount),
+      });
+    }
+  };
+
+  if (params.activeDraft) {
+    const draftItems =
+      params.kind === "income"
+        ? params.activeDraft.incomes
+        : params.activeDraft.expenses;
+    const draftTimestamp =
+      params.activeDraft.shiftEndIso ||
+      params.activeDraft.updatedAt ||
+      params.activeDraft.shiftStartIso;
+    const cashierIn = params.activeDraft.shiftInCashierName.trim() || "-";
+    const cashierOut = params.activeDraft.shiftOutCashierName.trim() || cashierIn;
+    appendItems({
+      sourceStatus: "draft",
+      reportNo: null,
+      timestampIso: draftTimestamp,
+      cashierLabel:
+        cashierIn === cashierOut ? cashierIn : `${cashierIn} -> ${cashierOut}`,
+      items: draftItems,
+    });
+  }
+
+  for (const shift of params.closedShifts) {
+    const shiftItems = params.kind === "income" ? shift.incomes : shift.expenses;
+    const shiftTimestamp =
+      shift.shiftEndIso || shift.closedAtIso || shift.shiftStartIso;
+    const cashierIn = shift.shiftInCashierName.trim() || "-";
+    const cashierOut = shift.shiftOutCashierName.trim() || cashierIn;
+    appendItems({
+      sourceStatus: "closed",
+      reportNo: shift.reportNo,
+      timestampIso: shiftTimestamp,
+      cashierLabel:
+        cashierIn === cashierOut ? cashierIn : `${cashierIn} -> ${cashierOut}`,
+      items: shiftItems,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (a.entryDate !== b.entryDate) {
+      return a.entryDate < b.entryDate ? 1 : -1;
+    }
+    if (a.sourceStatus !== b.sourceStatus) {
+      return a.sourceStatus === "draft" ? -1 : 1;
+    }
+    return b.timestampIso.localeCompare(a.timestampIso);
+  });
+
+  const groupsMap = new Map<string, ShiftCashAdjustmentHistoryEntry[]>();
+  let grandTotal = 0;
+  let draftTotal = 0;
+  let closedTotal = 0;
+
+  for (const entry of entries) {
+    grandTotal += entry.amount;
+    if (entry.sourceStatus === "draft") {
+      draftTotal += entry.amount;
+    } else {
+      closedTotal += entry.amount;
+    }
+    const existing = groupsMap.get(entry.entryDate);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      groupsMap.set(entry.entryDate, [entry]);
+    }
+  }
+
+  const dailyGroups: ShiftCashAdjustmentDailyGroup[] = Array.from(
+    groupsMap.entries()
+  )
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([entryDate, dayEntries]) => ({
+      entryDate,
+      entries: dayEntries,
+      dailySubtotal: dayEntries.reduce((sum, item) => sum + item.amount, 0),
+      itemCount: dayEntries.length,
+    }));
+
+  const categorySummary =
+    params.kind === "expense"
+      ? summarizeShiftExpensesByCategory(
+          entries.map((item) => ({
+            id: item.id,
+            category: item.category,
+            itemName: item.itemName,
+            qtyLabel: item.qtyLabel,
+            amount: item.amount,
+          }))
+        )
+      : [];
+
+  return {
+    entries,
+    dailyGroups,
+    categorySummary,
+    grandTotal,
+    draftTotal,
+    closedTotal,
+    totalCount: entries.length,
+    daysCount: dailyGroups.length,
   };
 }
 

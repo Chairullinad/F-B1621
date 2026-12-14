@@ -8,6 +8,8 @@ import {
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
+  getDefaultTodayRangeWIB,
+  groupShiftCashAdjustmentsByDate,
   groupTransferBookkeepingByDate,
   isValidExpenseCategoryName,
   isValidShiftExpenseCategory,
@@ -411,5 +413,123 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(escPosInput.paidOrdersCount, 35);
     assert.equal(escPosInput.totalExpenses, 95000);
     assert.equal(escPosInput.expectedClosingCash, 2329000);
+  });
+
+  it("mengembalikan rentang tanggal Hari Ini WIB dan mengelompokkan riwayat pemasukan & pengeluaran shift per tanggal", () => {
+    const sampleDate = new Date("2026-12-14T20:00:00+07:00");
+    assert.deepEqual(getDefaultTodayRangeWIB(sampleDate), {
+      startDate: "2026-12-14",
+      endDate: "2026-12-14",
+    });
+
+    const closedShifts = [
+      {
+        reportNo: "SHIFT-20261214-0001",
+        shiftStartIso: "2026-12-14T01:00:00.000Z", // 08:00 WIB
+        shiftEndIso: "2026-12-14T08:00:00.000Z", // 15:00 WIB (2026-12-14)
+        closedAtIso: "2026-12-14T08:05:00.000Z",
+        shiftInCashierName: "Kasir Pagi",
+        shiftOutCashierName: "Kasir Pagi",
+        incomes: [
+          {
+            id: "inc-closed-14",
+            itemName: "Tambah Modal Receh",
+            qtyLabel: "1x",
+            amount: 50000,
+          },
+        ],
+        expenses: [
+          {
+            id: "exp-closed-14",
+            category: "Operasional Floor/Kasir",
+            itemName: "Es Batu",
+            qtyLabel: "2 bal",
+            amount: 30000,
+          },
+        ],
+      },
+      {
+        reportNo: "SHIFT-20261213-0002",
+        shiftStartIso: "2026-12-13T09:00:00.000Z",
+        shiftEndIso: "2026-12-13T15:00:00.000Z", // 22:00 WIB (2026-12-13)
+        closedAtIso: "2026-12-13T15:05:00.000Z",
+        shiftInCashierName: "Kasir Sore",
+        shiftOutCashierName: "Kasir Malam",
+        incomes: [
+          {
+            id: "inc-closed-13",
+            itemName: "Setoran Tunai Titipan",
+            qtyLabel: "1x",
+            amount: 100000,
+          },
+        ],
+        expenses: [
+          {
+            id: "exp-closed-13",
+            category: "Operasional Bahan Kitchen",
+            itemName: "Gas LPG 3kg",
+            qtyLabel: "1 tabung",
+            amount: 22000,
+          },
+        ],
+      },
+    ];
+
+    const activeDraft = {
+      shiftStartIso: "2026-12-14T08:30:00.000Z",
+      shiftEndIso: null,
+      updatedAt: "2026-12-14T11:00:00.000Z", // 18:00 WIB (2026-12-14)
+      shiftInCashierName: "Kasir Sore",
+      shiftOutCashierName: "Kasir Sore",
+      incomes: [
+        {
+          id: "inc-draft-14",
+          itemName: "Selisih Tukar Uang",
+          qtyLabel: "1x",
+          amount: 25000,
+        },
+      ],
+      expenses: [
+        {
+          id: "exp-draft-14",
+          category: "Operasional Bahan Kitchen",
+          itemName: "Sayur Segar",
+          qtyLabel: "2 ikat",
+          amount: 18000,
+        },
+      ],
+    };
+
+    // Filter hanya Hari Ini (2026-12-14)
+    const todayIncomes = groupShiftCashAdjustmentsByDate({
+      kind: "income",
+      closedShifts,
+      activeDraft,
+      startDate: "2026-12-14",
+      endDate: "2026-12-14",
+    });
+    assert.equal(todayIncomes.daysCount, 1);
+    assert.equal(todayIncomes.totalCount, 2);
+    assert.equal(todayIncomes.draftTotal, 25000);
+    assert.equal(todayIncomes.closedTotal, 50000);
+    assert.equal(todayIncomes.grandTotal, 75000);
+    assert.equal(todayIncomes.dailyGroups[0]?.entries[0]?.sourceStatus, "draft");
+
+    // Filter rentang multi-hari (2026-12-13 s/d 2026-12-14) untuk pengeluaran
+    const multiExpenses = groupShiftCashAdjustmentsByDate({
+      kind: "expense",
+      closedShifts,
+      activeDraft,
+      startDate: "2026-12-13",
+      endDate: "2026-12-14",
+    });
+    assert.equal(multiExpenses.daysCount, 2);
+    assert.equal(multiExpenses.totalCount, 3);
+    assert.equal(multiExpenses.grandTotal, 70000);
+    assert.equal(multiExpenses.dailyGroups[0]?.entryDate, "2026-12-14");
+    assert.equal(multiExpenses.dailyGroups[0]?.dailySubtotal, 48000);
+    assert.equal(multiExpenses.dailyGroups[1]?.entryDate, "2026-12-13");
+    assert.equal(multiExpenses.dailyGroups[1]?.dailySubtotal, 22000);
+    assert.equal(multiExpenses.categorySummary.length, 2);
   });
 });

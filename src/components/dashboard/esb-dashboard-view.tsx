@@ -74,11 +74,12 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
   };
 
   const handleDateRangeReset = () => {
+    setPeriod("today");
     startTransition(() => {
       const url = new URL(window.location.href);
       url.searchParams.delete("startDate");
       url.searchParams.delete("endDate");
-      url.searchParams.set("period", period);
+      url.searchParams.set("period", "today");
       if (isOwner && selectedOutletId) {
         url.searchParams.set("outletId", selectedOutletId);
       } else {

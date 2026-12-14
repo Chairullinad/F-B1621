@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatRupiah, roundRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
-import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
+import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
 import {
   approveOrRejectStockOpnameAction,
   submitBlindStockOpnameAction,
@@ -59,7 +59,7 @@ export function OpnameManager({
   const [opnameDateFilter, setOpnameDateFilter] = React.useState<{
     startDate: string;
     endDate: string;
-  } | null>(() => getDefaultMonthToDateRangeWIB());
+  } | null>(() => getDefaultTodayRangeWIB());
 
   const filteredOpnames = React.useMemo(() => {
     if (!opnameDateFilter) return initialData.opnames;
@@ -703,7 +703,7 @@ export function OpnameManager({
             endDate={opnameDateFilter?.endDate ?? ""}
             hasActiveCustomRange={Boolean(opnameDateFilter)}
             onApply={(range) => setOpnameDateFilter(range)}
-            onReset={() => setOpnameDateFilter(getDefaultMonthToDateRangeWIB())}
+            onReset={() => setOpnameDateFilter(getDefaultTodayRangeWIB())}
           />
         </div>
         {filteredOpnames.length === 0 ? (

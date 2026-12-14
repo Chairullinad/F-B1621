@@ -11,9 +11,10 @@ import {
 } from "../datetime.ts";
 
 describe("src/lib/datetime.ts", () => {
-  it("menormalisasi parameter periode laporan keuangan secara aman dengan default month", () => {
-    assert.equal(normalizeFinancialPeriod(undefined), "month");
-    assert.equal(normalizeFinancialPeriod("invalid"), "month");
+  it("menormalisasi parameter periode laporan keuangan secara aman dengan default today", () => {
+    assert.equal(normalizeFinancialPeriod(undefined), "today");
+    assert.equal(normalizeFinancialPeriod("invalid"), "today");
+    assert.equal(normalizeFinancialPeriod("month"), "month");
     assert.equal(normalizeFinancialPeriod("today"), "today");
     assert.equal(normalizeFinancialPeriod("7d"), "7d");
     assert.equal(normalizeFinancialPeriod("30d"), "30d");

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import { parseWibDateRange } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
 import { formatOrderDestinationLabel } from "@/lib/order-display";
 import type { PrinterStationView } from "@/lib/printers";
@@ -15,10 +16,13 @@ import {
   calculateShiftCashSummary,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
+  getDefaultTodayRangeWIB,
   mapShiftExpenseCategoryToAccounting,
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   summarizeShiftOrderFinancials,
+  toWibDateKeyFromIso,
+  type ClosedShiftAdjustmentSource,
   type ShiftCashAdjustmentItem,
   type ShiftClosingDraftData,
   type ShiftExpenseCategory,
@@ -170,6 +174,8 @@ export interface ShiftClosingWorkspaceData {
   recentReports: SavedShiftClosingReport[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
   bookkeepingRange: { startDate: string; endDate: string };
+  cashAdjustmentClosedShifts: ClosedShiftAdjustmentSource[];
+  cashAdjustmentRange: { startDate: string; endDate: string };
   expenseCategories: ShiftExpenseCategoryOption[];
   expenseCategoryTableReady: boolean;
   activeDraft: ShiftClosingDraftData;
@@ -765,6 +771,100 @@ async function fetchActiveOutletExpenseCategories(
   };
 }
 
+function normalizeDateRangeOrder(
+  rawStart: string,
+  rawEnd: string
+): { startDate: string; endDate: string } {
+  return rawStart <= rawEnd
+    ? { startDate: rawStart, endDate: rawEnd }
+    : { startDate: rawEnd, endDate: rawStart };
+}
+
+/**
+ * Mengambil sumber data Pemasukan & Pengeluaran Kas Shift dari laporan tutup shift (`audit_logs`)
+ * pada rentang tanggal kalender WIB tertentu.
+ */
+async function fetchClosedShiftAdjustmentSourcesInRange(
+  admin: ReturnType<typeof createSupabaseAdminClient>,
+  outletId: string,
+  startDate: string,
+  endDate: string
+): Promise<{
+  ok: boolean;
+  errorMessage?: string;
+  closedShifts: ClosedShiftAdjustmentSource[];
+}> {
+  const { startDate: resolvedStart, endDate: resolvedEnd } =
+    normalizeDateRangeOrder(startDate, endDate);
+  const parsedRange = parseWibDateRange(resolvedStart, resolvedEnd);
+  const bufferMs = 24 * 60 * 60 * 1000;
+  const startIsoWithBuffer = parsedRange
+    ? new Date(Date.parse(parsedRange.startIso) - bufferMs).toISOString()
+    : `${resolvedStart}T00:00:00+07:00`;
+  const endIsoWithBuffer = parsedRange
+    ? new Date(Date.parse(parsedRange.endIso) + bufferMs).toISOString()
+    : `${resolvedEnd}T23:59:59.999+07:00`;
+
+  const logsRes = await admin
+    .from("audit_logs")
+    .select("id, after, created_at")
+    .or(`outlet_id.eq.${outletId},outlet_id.is.null`)
+    .eq("entity", "cashier_shifts")
+    .eq("action", "shift.closed")
+    .gte("created_at", startIsoWithBuffer)
+    .lte("created_at", endIsoWithBuffer)
+    .order("id", { ascending: false })
+    .limit(500);
+
+  if (logsRes.error) {
+    return {
+      ok: false,
+      errorMessage: logsRes.error.message,
+      closedShifts: [],
+    };
+  }
+
+  const closedShifts: ClosedShiftAdjustmentSource[] = [];
+  for (const row of (logsRes.data ?? []) as Array<Record<string, unknown>>) {
+    const afterObj = row.after as SavedShiftClosingReport | null;
+    if (
+      !afterObj ||
+      typeof afterObj !== "object" ||
+      afterObj.outletId !== outletId
+    ) {
+      continue;
+    }
+    const normalizedIncomes = Array.isArray(afterObj.incomes)
+      ? afterObj.incomes
+      : [];
+    const normalizedExpenses = Array.isArray(afterObj.expenses)
+      ? afterObj.expenses
+      : [];
+    const shiftEndIso = String(
+      afterObj.shiftEndIso || afterObj.closedAtIso || row.created_at || ""
+    );
+    const entryDate = toWibDateKeyFromIso(shiftEndIso);
+    if (entryDate < resolvedStart || entryDate > resolvedEnd) {
+      continue;
+    }
+
+    closedShifts.push({
+      reportNo: String(afterObj.reportNo ?? ""),
+      shiftStartIso: String(afterObj.shiftStartIso ?? shiftEndIso),
+      shiftEndIso,
+      closedAtIso: String(
+        afterObj.closedAtIso ?? row.created_at ?? shiftEndIso
+      ),
+      shiftInCashierName: String(afterObj.shiftInCashierName ?? "-"),
+      shiftOutCashierName: String(afterObj.shiftOutCashierName ?? "-"),
+      incomes: normalizedIncomes,
+      expenses: normalizedExpenses,
+    });
+  }
+
+  return { ok: true, closedShifts };
+}
+
 /**
  * Mengambil data awal untuk Tab Tutupan Shift Kasir (/closing-shift).
  */
@@ -778,7 +878,7 @@ export async function getShiftClosingWorkspaceData(options?: {
 
   const nowIso = new Date().toISOString();
   const todayStartIso = getTodayStartIsoWIB();
-  const defaultRange = getDefaultMonthToDateRangeWIB();
+  const defaultRange = getDefaultTodayRangeWIB();
   const rawStart =
     options?.bookkeepingStartDate &&
     /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingStartDate)
@@ -789,10 +889,8 @@ export async function getShiftClosingWorkspaceData(options?: {
     /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingEndDate)
       ? options.bookkeepingEndDate
       : defaultRange.endDate;
-  const bookkeepingRange =
-    rawStart <= rawEnd
-      ? { startDate: rawStart, endDate: rawEnd }
-      : { startDate: rawEnd, endDate: rawStart };
+  const bookkeepingRange = normalizeDateRangeOrder(rawStart, rawEnd);
+  const cashAdjustmentRange = { ...defaultRange };
 
   const [
     outletRes,
@@ -802,6 +900,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     draftRes,
     expenseCategoryState,
     printerStations,
+    cashAdjustmentRes,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -840,6 +939,12 @@ export async function getShiftClosingWorkspaceData(options?: {
       .maybeSingle(),
     fetchActiveOutletExpenseCategories(admin, staff.outletId),
     getActivePrinterStationsForOutlet(staff.outletId),
+    fetchClosedShiftAdjustmentSourcesInRange(
+      admin,
+      staff.outletId,
+      cashAdjustmentRange.startDate,
+      cashAdjustmentRange.endDate
+    ),
   ]);
 
   const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
@@ -893,11 +998,12 @@ export async function getShiftClosingWorkspaceData(options?: {
     shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
   });
 
+  const monthRange = getDefaultMonthToDateRangeWIB();
   const salesMetrics = options?.defaultSalesToMonth
     ? await computeShiftTransactionMetrics({
         outletId: staff.outletId,
         shiftStartIso: new Date(
-          `${defaultRange.startDate}T00:00:00+07:00`
+          `${monthRange.startDate}T00:00:00+07:00`
         ).toISOString(),
         shiftEndIso: nowIso,
       })
@@ -979,6 +1085,8 @@ export async function getShiftClosingWorkspaceData(options?: {
     recentReports,
     transferBookkeepingEntries,
     bookkeepingRange,
+    cashAdjustmentClosedShifts: cashAdjustmentRes.closedShifts,
+    cashAdjustmentRange,
     expenseCategories: expenseCategoryState.categories,
     expenseCategoryTableReady: expenseCategoryState.tableReady,
     activeDraft,
@@ -1074,6 +1182,58 @@ export async function getTransferBookkeepingByRangeAction(rawInput: {
     ok: true,
     message: `Memuat ${entries.length} entri pembukuan TF (${startDate} s/d ${endDate}).`,
     entries,
+    range: { startDate, endDate },
+  };
+}
+
+/**
+ * Server Action: Memuat riwayat Pemasukan & Pengeluaran Kas Shift dari laporan tutup shift
+ * pada rentang tanggal kalender WIB terpilih.
+ */
+export async function getShiftCashAdjustmentsByRangeAction(rawInput: {
+  startDate: string;
+  endDate: string;
+}): Promise<
+  ActionResult & {
+    closedShifts?: ClosedShiftAdjustmentSource[];
+    range?: { startDate: string; endDate: string };
+  }
+> {
+  const parsed = transferBookkeepingRangeSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Rentang tanggal tidak valid.",
+    };
+  }
+
+  const { startDate, endDate } = normalizeDateRangeOrder(
+    parsed.data.startDate,
+    parsed.data.endDate
+  );
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const admin = createSupabaseAdminClient();
+
+  const res = await fetchClosedShiftAdjustmentSourcesInRange(
+    admin,
+    staff.outletId,
+    startDate,
+    endDate
+  );
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      message: `Gagal memuat riwayat kas shift: ${res.errorMessage ?? "Kesalahan tidak diketahui"}`,
+    };
+  }
+
+  return {
+    ok: true,
+    message: `Memuat riwayat kas shift dari ${res.closedShifts.length} tutup shift (${startDate} s/d ${endDate}).`,
+    closedShifts: res.closedShifts,
     range: { startDate, endDate },
   };
 }

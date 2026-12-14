@@ -212,7 +212,7 @@ export async function getEsbDashboardAnalytics(params?: {
   const admin = createSupabaseAdminClient();
 
   const customRange = parseWibDateRange(params?.startDate, params?.endDate);
-  const selectedPeriod = params?.period ?? "month";
+  const selectedPeriod = params?.period ?? "today";
   const bounds = customRange
     ? {
         current: {
