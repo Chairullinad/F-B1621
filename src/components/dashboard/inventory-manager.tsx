@@ -19,7 +19,6 @@ import { formatDateTimeWIB } from "@/lib/datetime";
 import { computeStorageStockDiscrepancy } from "@/lib/inventory-sync";
 import { formatRupiah, roundRupiah } from "@/lib/money";
 import {
-  createIngredientAction,
   saveProductRecipeAction,
   syncIngredientStorageStockAction,
   type InventoryPageData,
@@ -35,16 +34,6 @@ export function InventoryManager({
     "stock" | "recipes" | "movements"
   >("stock");
   const [isPending, startTransition] = React.useTransition();
-
-  // Form tambah bahan baku
-  const [name, setName] = React.useState("");
-  const [category, setCategory] = React.useState("Sayur & Bumbu");
-  const [unit, setUnit] = React.useState<
-    "kg" | "gram" | "liter" | "ml" | "pcs" | "porsi"
-  >("kg");
-  const [currentStock, setCurrentStock] = React.useState("10");
-  const [minStock, setMinStock] = React.useState("5");
-  const [unitCost, setUnitCost] = React.useState("25000");
 
   // Editor Resep (BOM)
   const [selectedProductId, setSelectedProductId] = React.useState<string>(
@@ -86,27 +75,6 @@ export function InventoryManager({
         return;
       }
       toast.success(res.message);
-      router.refresh();
-    });
-  }
-
-  function handleCreateIngredient(e: React.FormEvent) {
-    e.preventDefault();
-    startTransition(async () => {
-      const res = await createIngredientAction({
-        name,
-        category,
-        unit,
-        currentStock: Number(currentStock) || 0,
-        minStock: Number(minStock) || 0,
-        unitCost: parseInt(unitCost, 10) || 0,
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
-      toast.success(res.message);
-      setName("");
       router.refresh();
     });
   }
@@ -158,22 +126,34 @@ export function InventoryManager({
   return (
     <div className="space-y-5 bg-[#F4F7FA] dark:bg-slate-950 -m-4 md:-m-6 p-4 md:p-6 min-h-screen font-sans text-slate-800 dark:text-slate-100">
       {/* Breadcrumb & Header ala ESB POSLite */}
-      <div>
-        <div className="text-[12px] text-slate-400 font-medium">
-          <Link href="/dashboard" className="hover:text-[#1E88E5]">
-            Beranda
-          </Link>{" "}
-          &gt;{" "}
-          <span className="text-slate-600 dark:text-slate-300">
-            Bahan Baku &amp; Resep (BOM)
-          </span>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="text-[12px] text-slate-400 font-medium">
+            <Link href="/dashboard" className="hover:text-[#1E88E5]">
+              Beranda
+            </Link>{" "}
+            &gt;{" "}
+            <span className="text-slate-600 dark:text-slate-300">
+              Bahan Baku &amp; Resep (BOM)
+            </span>
+          </div>
+          <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100 mt-1">
+            Bahan Baku Gudang &amp; Resep Menu (BOM)
+          </h1>
+          <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Kelola stok bahan baku, komposisi resep per porsi (auto-deduct saat pesanan dibayar), dan kartu mutasi stok.
+          </p>
         </div>
-        <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100 mt-1">
-          Bahan Baku Gudang &amp; Resep Menu (BOM)
-        </h1>
-        <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
-          Kelola stok bahan baku, komposisi resep per porsi (auto-deduct saat pesanan dibayar), dan kartu mutasi stok.
-        </p>
+
+        <Link href="/dashboard/inventory/tambah">
+          <Button
+            type="button"
+            className="min-h-11 gap-1.5 bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            Tambah Bahan Baku
+          </Button>
+        </Link>
       </div>
 
       {/* Alert Banner Bahan di Bawah Minimum */}
@@ -385,112 +365,6 @@ export function InventoryManager({
               </table>
             </div>
           </div>
-
-          {/* Form Tambah Bahan Baku Baru */}
-          <form
-            onSubmit={handleCreateIngredient}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs"
-          >
-            <h3 className="mb-3 flex items-center gap-1.5 text-base font-bold text-slate-900 dark:text-slate-100">
-              <Plus className="h-4 w-4 text-[#1E88E5]" />
-              <span>Tambah Bahan Baku Baru</span>
-            </h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Nama Bahan
-                </label>
-                <Input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Contoh: Susu UHT Full Cream"
-                  required
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Kategori
-                </label>
-                <Input
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  placeholder="Bahan Bar & Minuman"
-                  required
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Satuan
-                </label>
-                <select
-                  value={unit}
-                  onChange={(e) =>
-                    setUnit(
-                      e.target.value as
-                        | "kg"
-                        | "gram"
-                        | "liter"
-                        | "ml"
-                        | "pcs"
-                        | "porsi"
-                    )
-                  }
-                  className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
-                >
-                  <option value="kg">kg</option>
-                  <option value="gram">gram</option>
-                  <option value="liter">liter</option>
-                  <option value="ml">ml</option>
-                  <option value="pcs">pcs</option>
-                  <option value="porsi">porsi</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Stok Awal
-                </label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={currentStock}
-                  onChange={(e) => setCurrentStock(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Batas Minimum
-                </label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={minStock}
-                  onChange={(e) => setMinStock(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Harga Beli / Satuan (Rp)
-                </label>
-                <Input
-                  type="number"
-                  value={unitCost}
-                  onChange={(e) => setUnitCost(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-            <div className="mt-4">
-              <Button
-                type="submit"
-                disabled={isPending}
-                className="bg-blue-600 text-white hover:bg-blue-700"
-              >
-                {isPending ? "Menyimpan..." : "+ Simpan Bahan Baku"}
-              </Button>
-            </div>
-          </form>
         </div>
       ) : null}
 

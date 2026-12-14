@@ -30,6 +30,7 @@ describe("src/lib/auth.ts", () => {
   it("membatasi akses rute berdasarkan role sesuai Bagian 3 PRD", () => {
     // Owner bisa mengakses semua layar
     assert.equal(canRoleAccessPathname("owner", "/dashboard"), true);
+    assert.equal(canRoleAccessPathname("owner", "/dashboard/inventory/tambah"), true);
     assert.equal(canRoleAccessPathname("owner", "/dashboard/produk"), true);
     assert.equal(canRoleAccessPathname("owner", "/kasir"), true);
     assert.equal(canRoleAccessPathname("owner", "/order-manual"), true);
@@ -64,6 +65,7 @@ describe("src/lib/auth.ts", () => {
 
     // Staff Gudang hanya bisa mengakses inventory, opname, waste, supplier, dan transfer
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory/tambah"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/opname"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/waste"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/supplier"), true);

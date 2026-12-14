@@ -124,6 +124,35 @@ export interface InventoryPageData {
   >;
 }
 
+export interface AddIngredientPageData {
+  ingredients: IngredientRow[];
+  categories: string[];
+}
+
+const DEFAULT_INGREDIENT_CATEGORIES = [
+  "Sayur & Bumbu",
+  "Bahan Bar & Minuman",
+  "Protein & Telur",
+  "Biji Kopi & Susu",
+  "Kemasan & Lainnya",
+] as const;
+
+function normalizeIngredientRow(row: Record<string, unknown>): IngredientRow {
+  const base = row as unknown as IngredientRow;
+  const currentStock = Number(row.current_stock ?? 0);
+  return {
+    ...base,
+    current_stock: currentStock,
+    min_stock: Number(row.min_stock ?? 0),
+    unit_cost: Number(row.unit_cost ?? 0),
+    storage_stock: (row.storage_stock as IngredientStorageStock) ?? {
+      gudang: currentStock,
+      dapur: 0,
+      bar: 0,
+    },
+  };
+}
+
 export async function getInventoryPageData(): Promise<InventoryPageData> {
   const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
   const admin = createSupabaseAdminClient();
@@ -153,17 +182,9 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
       .eq("outlet_id", staff.outletId),
   ]);
 
-  const ingredients: IngredientRow[] = (ingRes.data ?? []).map((row) => ({
-    ...(row as IngredientRow),
-    current_stock: Number(row.current_stock),
-    min_stock: Number(row.min_stock),
-    unit_cost: Number(row.unit_cost),
-    storage_stock: (row.storage_stock as IngredientStorageStock) ?? {
-      gudang: Number(row.current_stock),
-      dapur: 0,
-      bar: 0,
-    },
-  }));
+  const ingredients: IngredientRow[] = (
+    (ingRes.data ?? []) as Array<Record<string, unknown>>
+  ).map(normalizeIngredientRow);
 
   const ingMap = new Map(ingredients.map((i) => [i.id, i]));
 
@@ -196,6 +217,33 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
     products: (prodRes.data ?? []) as ProductRow[],
     recipes,
   };
+}
+
+export async function getAddIngredientPageData(): Promise<AddIngredientPageData> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const admin = createSupabaseAdminClient();
+
+  const { data } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .order("name", { ascending: true });
+
+  const ingredients: IngredientRow[] = (
+    (data ?? []) as Array<Record<string, unknown>>
+  ).map(normalizeIngredientRow);
+
+  const categories = Array.from(
+    new Set([
+      ...DEFAULT_INGREDIENT_CATEGORIES,
+      ...ingredients
+        .map((item) => item.category.trim())
+        .filter((cat) => cat.length > 0),
+    ])
+  ).sort((a, b) => a.localeCompare(b, "id"));
+
+  return { ingredients, categories };
 }
 
 const createIngredientSchema = z.object({
@@ -269,6 +317,7 @@ export async function createIngredientAction(
   }
 
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
   revalidatePath("/dashboard");
   return {
     ok: true,
