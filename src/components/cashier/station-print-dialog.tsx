@@ -27,6 +27,8 @@ import {
   getAllStationPrinterStates,
   getBluetoothPrintCapabilities,
   getBluetoothPrinterState,
+  getKnownMemoryStationIds,
+  getManuallyDisconnectedStationIds,
   loadSavedStationPrinterMeta,
   printEscPosForStation,
   printEscPosOverBluetooth,
@@ -58,6 +60,8 @@ import {
 } from "@/lib/print-preferences";
 import {
   PRINTER_STATION_ROLE_SHORT_LABELS,
+  collectDisconnectedReconnectTargets,
+  filterFailedStationTargets,
   resolveStationsForSlipMode,
   type PrinterStationView,
 } from "@/lib/printers";
@@ -98,10 +102,20 @@ function renderSlipModeIcon(mode: ReceiptPrintMode) {
   return <Printer className="h-3.5 w-3.5" />;
 }
 
+export interface FailedPrintStationInfo {
+  id: string;
+  stationName: string;
+  btDeviceName: string | null;
+}
+
 export interface AutoPrintDispatchResult {
   attempted: boolean;
   ok: boolean;
   summaryText: string;
+  failedStations?: FailedPrintStationInfo[];
+  receipt?: OrderReceiptDetail | null;
+  trigger?: AutoPrintTrigger;
+  onlyLatestKitchenBatch?: boolean;
 }
 
 function summarizeMultiStationOutcomes(
@@ -164,6 +178,8 @@ export function useCashierPrintController(
 
   const stationsRef = useRef(printerStations);
   stationsRef.current = printerStations;
+  const isAutoPrintingRef = useRef(false);
+  isAutoPrintingRef.current = isAutoPrinting;
 
   const reconnectAll = useCallback(async (interactive = false) => {
     const active = stationsRef.current.filter(
@@ -237,8 +253,55 @@ export function useCashierPrintController(
     document.addEventListener("visibilitychange", onVisibilityOrFocus);
     window.addEventListener("focus", onVisibilityOrFocus);
 
+    const periodicReconnectTimer = window.setInterval(() => {
+      if (document.hidden || isAutoPrintingRef.current) return;
+
+      const active = stationsRef.current.filter(
+        (s) => s.deletedAt === null && s.isActive
+      );
+      const manualIds = getManuallyDisconnectedStationIds();
+
+      if (active.length > 0) {
+        const savedLocalMetaByStationId: Record<string, unknown> = {};
+        for (const st of active) {
+          const meta = loadSavedStationPrinterMeta(st.id);
+          if (meta) {
+            savedLocalMetaByStationId[st.id] = meta;
+          }
+        }
+        const candidates = collectDisconnectedReconnectTargets({
+          stations: active,
+          stationStates: getAllStationPrinterStates(),
+          manualDisconnectedIds: manualIds,
+          savedLocalMetaByStationId,
+          knownMemoryStationIds: getKnownMemoryStationIds(),
+        });
+        if (candidates.length > 0) {
+          void reconnectStationPrintersWithReport(
+            candidates.map((s) => ({
+              stationId: s.id,
+              btDeviceId: s.btDeviceId,
+              btDeviceName: s.btDeviceName,
+            }))
+          );
+        }
+        return;
+      }
+
+      const defaultState = getBluetoothPrinterState();
+      if (
+        defaultState.status === "disconnected" &&
+        !manualIds.has("__default__") &&
+        (loadSavedStationPrinterMeta("__default__") ||
+          getKnownMemoryStationIds().has("__default__"))
+      ) {
+        void tryReconnectSavedBluetoothPrinter();
+      }
+    }, 10_000);
+
     return () => {
       window.clearTimeout(delayedRetryTimer);
+      window.clearInterval(periodicReconnectTimer);
       unsubMulti();
       unsubDefault();
       document.removeEventListener("visibilitychange", onVisibilityOrFocus);
@@ -257,6 +320,72 @@ export function useCashierPrintController(
         saveCashierPrintPreferences(next);
         return next;
       });
+    },
+    []
+  );
+
+  const executeStationJobs = useCallback(
+    async (params: {
+      receipt: OrderReceiptDetail;
+      stations: ReadonlyArray<PrinterStationView>;
+      trigger: AutoPrintTrigger;
+      onlyLatestKitchenBatch?: boolean;
+      failurePrefix: string;
+    }): Promise<AutoPrintDispatchResult> => {
+      const jobs = buildStationPrintJobsForOrder({
+        receipt: params.receipt,
+        stations: params.stations,
+        onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+        trigger: params.trigger,
+      });
+
+      const res = await printOrderToStations(jobs);
+      const summary = summarizeMultiStationOutcomes(
+        res.outcomes,
+        params.failurePrefix
+      );
+      const failedList = filterFailedStationTargets(
+        params.stations,
+        res.outcomes
+      ).map((st) => ({
+        id: st.id,
+        stationName: st.stationName,
+        btDeviceName: st.btDeviceName,
+      }));
+
+      if (summary.anyOk) {
+        void recordReceiptReprintAction({
+          orderId: params.receipt.orderId,
+        }).catch(() => undefined);
+        if (summary.allOk) {
+          toast.success(summary.text);
+        } else {
+          toast.warning(summary.text);
+        }
+        return {
+          attempted: true,
+          ok: summary.allOk,
+          summaryText: summary.text,
+          failedStations: failedList,
+          receipt: params.receipt,
+          trigger: params.trigger,
+          onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+        };
+      }
+
+      toast.error(summary.text);
+      return {
+        attempted: true,
+        ok: false,
+        summaryText:
+          failedList.length > 0
+            ? summary.text
+            : "Station printer Bluetooth belum tersambung di tablet ini — gunakan tombol di bawah untuk menyambungkan atau cetak via Browser/RawBT.",
+        failedStations: failedList,
+        receipt: params.receipt,
+        trigger: params.trigger,
+        onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+      };
     },
     []
   );
@@ -313,41 +442,13 @@ export function useCashierPrintController(
             };
           }
 
-          const jobs = buildStationPrintJobsForOrder({
+          return await executeStationJobs({
             receipt,
             stations: targetStations,
-            onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
             trigger: params.trigger,
+            onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+            failurePrefix: "Auto-cetak",
           });
-
-          const res = await printOrderToStations(jobs);
-          const summary = summarizeMultiStationOutcomes(
-            res.outcomes,
-            "Auto-cetak"
-          );
-
-          if (summary.anyOk) {
-            void recordReceiptReprintAction({ orderId: receipt.orderId }).catch(
-              () => undefined
-            );
-            if (summary.allOk) {
-              toast.success(summary.text);
-            } else {
-              toast.warning(summary.text);
-            }
-            return {
-              attempted: true,
-              ok: summary.allOk,
-              summaryText: summary.text,
-            };
-          }
-
-          return {
-            attempted: true,
-            ok: false,
-            summaryText:
-              "Station printer Bluetooth belum tersambung di tablet ini — gunakan tombol Cetak Struk / Station untuk menyambungkan atau cetak via Browser/RawBT.",
-          };
         }
 
         // Mode printer tunggal (belum ada Multi-Station di Pengaturan Printer)
@@ -393,7 +494,43 @@ export function useCashierPrintController(
         setIsAutoPrinting(false);
       }
     },
-    []
+    [executeStationJobs]
+  );
+
+  const retryFailedStations = useCallback(
+    async (params: {
+      receipt: OrderReceiptDetail;
+      stationIds: ReadonlyArray<string>;
+      trigger: AutoPrintTrigger;
+      onlyLatestKitchenBatch?: boolean;
+    }): Promise<AutoPrintDispatchResult> => {
+      const activeStations = stationsRef.current.filter(
+        (s) => s.deletedAt === null && s.isActive
+      );
+      const idSet = new Set(params.stationIds);
+      const targetStations = activeStations.filter((s) => idSet.has(s.id));
+      if (targetStations.length === 0) {
+        return {
+          attempted: false,
+          ok: false,
+          summaryText: "Station tujuan cetak ulang tidak ditemukan.",
+        };
+      }
+
+      setIsAutoPrinting(true);
+      try {
+        return await executeStationJobs({
+          receipt: params.receipt,
+          stations: targetStations,
+          trigger: params.trigger,
+          onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
+          failurePrefix: "Cetak ulang",
+        });
+      } finally {
+        setIsAutoPrinting(false);
+      }
+    },
+    [executeStationJobs]
   );
 
   return {
@@ -404,6 +541,7 @@ export function useCashierPrintController(
     isAutoPrinting,
     reconnectAll,
     dispatchAutoPrint,
+    retryFailedStations,
   };
 }
 

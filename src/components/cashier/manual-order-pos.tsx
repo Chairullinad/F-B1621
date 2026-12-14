@@ -17,6 +17,7 @@ import {
   Printer,
   QrCode,
   ReceiptText,
+  RefreshCw,
   ShoppingBag,
   UserRound,
   UtensilsCrossed,
@@ -26,7 +27,11 @@ import {
   CashierPrinterToolbar,
   StationPrintDialog,
   useCashierPrintController,
+  type AutoPrintDispatchResult,
+  type FailedPrintStationInfo,
 } from "@/components/cashier/station-print-dialog";
+import type { AutoPrintTrigger } from "@/lib/print-preferences";
+import type { OrderReceiptDetail } from "@/server/cashier";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,6 +69,32 @@ import {
   type ManualOrderWorkspaceData,
 } from "@/server/manual-order-and-transactions";
 import { ProductAddonPickerModal } from "../shared/product-addon-picker-modal";
+
+interface FailedPrintRecoveryMeta {
+  receipt: OrderReceiptDetail;
+  failedStations: FailedPrintStationInfo[];
+  trigger: AutoPrintTrigger;
+  onlyLatestKitchenBatch?: boolean;
+}
+
+function buildFailedPrintMeta(
+  autoRes: AutoPrintDispatchResult
+): FailedPrintRecoveryMeta | undefined {
+  if (
+    !autoRes.receipt ||
+    !autoRes.trigger ||
+    !autoRes.failedStations ||
+    autoRes.failedStations.length === 0
+  ) {
+    return undefined;
+  }
+  return {
+    receipt: autoRes.receipt,
+    failedStations: autoRes.failedStations,
+    trigger: autoRes.trigger,
+    onlyLatestKitchenBatch: autoRes.onlyLatestKitchenBatch,
+  };
+}
 
 interface ManualCartItem {
   cartItemId: string;
@@ -134,7 +165,10 @@ export function ManualOrderPos({
     isOpenBill?: boolean;
     needsCustomerName?: boolean;
     pendingAction?: "submit_paid" | "create_open_bill";
+    failedPrintMeta?: FailedPrintRecoveryMeta;
   } | null>(null);
+  const [isRetryingFailedStations, setIsRetryingFailedStations] =
+    useState(false);
   const [modalCustomerName, setModalCustomerName] = useState<string>(
     DEFAULT_CUSTOMER_NAME_PREFIX
   );
@@ -523,6 +557,7 @@ export function ManualOrderPos({
 
       let autoPrintNote = "";
       let autoPrintFailed = false;
+      let failedPrintMeta: FailedPrintRecoveryMeta | undefined;
       if (res.orderId) {
         const autoRes = await printController.dispatchAutoPrint({
           orderId: res.orderId,
@@ -532,6 +567,7 @@ export function ManualOrderPos({
         if (autoRes.attempted && !autoRes.ok) {
           autoPrintFailed = true;
           autoPrintNote = autoRes.summaryText ? ` • ${autoRes.summaryText}` : "";
+          failedPrintMeta = buildFailedPrintMeta(autoRes);
         }
       }
 
@@ -551,6 +587,7 @@ export function ManualOrderPos({
           orderId: res.orderId ?? "",
           orderNo: res.orderNo ?? "",
           isOpenBill: false,
+          failedPrintMeta,
         });
         router.refresh();
         return;
@@ -628,7 +665,6 @@ export function ManualOrderPos({
         isOpenBill: true,
       });
       resetOrderComposer();
-      router.refresh();
 
       if (createdOrderId) {
         void printController
@@ -639,8 +675,11 @@ export function ManualOrderPos({
             receipt: res.receiptDetail,
           })
           .then((autoRes) => {
-            if (!autoRes.summaryText) return;
-            const updatedMsg = `${res.message} • ${autoRes.summaryText}`;
+            const nextFailedMeta = buildFailedPrintMeta(autoRes);
+            if (!autoRes.summaryText && !nextFailedMeta) return;
+            const updatedMsg = autoRes.summaryText
+              ? `${res.message} • ${autoRes.summaryText}`
+              : res.message;
             setCompletedOrder((prev) =>
               prev && prev.orderId === createdOrderId
                 ? { ...prev, message: updatedMsg }
@@ -650,10 +689,19 @@ export function ManualOrderPos({
               prev &&
               prev.status === "success" &&
               prev.orderId === createdOrderId
-                ? { ...prev, message: updatedMsg }
+                ? {
+                    ...prev,
+                    message: updatedMsg,
+                    failedPrintMeta: nextFailedMeta,
+                  }
                 : prev
             );
+          })
+          .finally(() => {
+            router.refresh();
           });
+      } else {
+        router.refresh();
       }
     } catch (err) {
       const fallbackMessage =
@@ -709,6 +757,7 @@ export function ManualOrderPos({
           orderId: activeOpenBill.orderId,
           orderNo: activeOpenBill.orderNo,
           isOpenBill: true,
+          failedPrintMeta: buildFailedPrintMeta(autoRes),
         });
         router.refresh();
         return;
@@ -1809,6 +1858,51 @@ export function ManualOrderPos({
             <div className="mt-5 flex flex-col gap-2">
               {paymentResultModal.status === "success" ? (
                 <>
+                  {paymentResultModal.failedPrintMeta &&
+                    paymentResultModal.failedPrintMeta.failedStations.length >
+                      0 && (
+                      <Button
+                        type="button"
+                        disabled={isRetryingFailedStations}
+                        onClick={async () => {
+                          const meta = paymentResultModal.failedPrintMeta;
+                          if (!meta) return;
+                          setIsRetryingFailedStations(true);
+                          try {
+                            const retryRes =
+                              await printController.retryFailedStations({
+                                receipt: meta.receipt,
+                                stationIds: meta.failedStations.map((s) => s.id),
+                                trigger: meta.trigger,
+                                onlyLatestKitchenBatch:
+                                  meta.onlyLatestKitchenBatch,
+                              });
+                            setPaymentResultModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    message: retryRes.summaryText || prev.message,
+                                    failedPrintMeta:
+                                      buildFailedPrintMeta(retryRes),
+                                  }
+                                : null
+                            );
+                          } finally {
+                            setIsRetryingFailedStations(false);
+                          }
+                        }}
+                        className="min-h-11 w-full bg-amber-600 font-bold text-white hover:bg-amber-700"
+                      >
+                        <RefreshCw
+                          className={`mr-1.5 h-4 w-4 ${isRetryingFailedStations ? "animate-spin" : ""}`}
+                        />
+                        {isRetryingFailedStations
+                          ? "Menyambung & Mencetak Ulang..."
+                          : `Cetak Ulang ${paymentResultModal.failedPrintMeta.failedStations
+                              .map((s) => s.stationName)
+                              .join(" + ")} Saja`}
+                      </Button>
+                    )}
                   {paymentResultModal.orderId && (
                     <Button
                       type="button"

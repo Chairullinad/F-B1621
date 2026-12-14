@@ -7,10 +7,14 @@ import {
   resolveTargetStationsForAutoPrint,
 } from "../print-preferences.ts";
 import {
+  BLUETOOTH_AUTO_RECONNECT_DELAYS_MS,
   buildSamplePrinterPreviewLines,
+  collectDisconnectedReconnectTargets,
+  filterFailedStationTargets,
   filterPrinterStations,
   inferStationRoleFromName,
   mapPrinterStationRow,
+  resolveAutoReconnectDelayMs,
   resolveStationsForSlipMode,
   selectMatchingPermittedBluetoothDevice,
 } from "../printers.ts";
@@ -397,6 +401,74 @@ describe("src/lib/printers.ts", () => {
     assert.deepEqual(
       resolveStationsForSlipMode(stations, "kitchen").map((s) => s.id),
       ["s-dapur"]
+    );
+  });
+
+  it("menentukan jeda backoff auto-reconnect, kandidat station terputus, dan filter station gagal cetak", () => {
+    assert.deepEqual(
+      [0, 1, 2, 3, -1].map((attempt) => resolveAutoReconnectDelayMs(attempt)),
+      [...BLUETOOTH_AUTO_RECONNECT_DELAYS_MS, null, null]
+    );
+
+    const candidates = [
+      {
+        id: "st-kasir",
+        stationName: "Kasir",
+        btDeviceId: "dev-k",
+        btDeviceName: "RPP02N_BLE",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "st-dapur",
+        stationName: "Dapur",
+        btDeviceId: null,
+        btDeviceName: "RPP02N-E924",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "st-manual-off",
+        stationName: "Bar",
+        btDeviceId: "dev-b",
+        btDeviceName: "RPP02N-BAR",
+        isActive: true,
+        deletedAt: null,
+      },
+      {
+        id: "st-unpaired",
+        stationName: "Cadangan",
+        btDeviceId: null,
+        btDeviceName: null,
+        isActive: true,
+        deletedAt: null,
+      },
+    ];
+
+    const toReconnect = collectDisconnectedReconnectTargets({
+      stations: candidates,
+      stationStates: {
+        "st-kasir": { status: "connected" },
+        "st-dapur": { status: "disconnected" },
+        "st-manual-off": { status: "disconnected" },
+        "st-unpaired": { status: "disconnected" },
+      },
+      manualDisconnectedIds: new Set(["st-manual-off"]),
+      savedLocalMetaByStationId: {},
+      knownMemoryStationIds: new Set<string>(),
+    });
+    assert.deepEqual(
+      toReconnect.map((s) => s.id),
+      ["st-dapur"]
+    );
+
+    const failed = filterFailedStationTargets(candidates, [
+      { stationId: "st-kasir", ok: true },
+      { stationId: "st-dapur", ok: false },
+    ]);
+    assert.deepEqual(
+      failed.map((s) => s.id),
+      ["st-dapur"]
     );
   });
 });

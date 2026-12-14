@@ -295,3 +295,69 @@ export function resolveStationsForSlipMode(
 
   return active;
 }
+
+export const BLUETOOTH_AUTO_RECONNECT_DELAYS_MS = [800, 2500, 5000] as const;
+
+/**
+ * Menghitung jeda percobaan ulang auto-reconnect Bluetooth saat koneksi terputus
+ * mendadak (`attempt` dimulai dari 0), atau `null` jika batas percobaan awal tercapai.
+ */
+export function resolveAutoReconnectDelayMs(attempt: number): number | null {
+  if (!Number.isInteger(attempt) || attempt < 0) return null;
+  return BLUETOOTH_AUTO_RECONNECT_DELAYS_MS[attempt] ?? null;
+}
+
+export interface ReconnectTargetCandidate {
+  id: string;
+  stationName?: string;
+  btDeviceId?: string | null;
+  btDeviceName?: string | null;
+  isActive: boolean;
+  deletedAt: string | null;
+}
+
+/**
+ * Menyaring daftar station aktif yang sedang terputus agar loop penjaga berkala hanya
+ * mencoba menyambungkan ulang printer yang memang memiliki target perangkat tersimpan
+ * dan tidak sedang diputus secara manual oleh staf.
+ */
+export function collectDisconnectedReconnectTargets<
+  T extends ReconnectTargetCandidate,
+>(params: {
+  stations: ReadonlyArray<T>;
+  stationStates: Record<string, { status: string } | undefined>;
+  manualDisconnectedIds: ReadonlySet<string>;
+  savedLocalMetaByStationId?: Record<string, unknown>;
+  knownMemoryStationIds?: ReadonlySet<string>;
+}): T[] {
+  return params.stations.filter((station) => {
+    if (station.deletedAt !== null || !station.isActive) return false;
+    if (params.manualDisconnectedIds.has(station.id)) return false;
+
+    const currentStatus = params.stationStates[station.id]?.status;
+    if (currentStatus === "connected" || currentStatus === "connecting" || currentStatus === "printing") {
+      return false;
+    }
+
+    const hasLocalMeta = Boolean(params.savedLocalMetaByStationId?.[station.id]);
+    const hasMemoryHandle = Boolean(params.knownMemoryStationIds?.has(station.id));
+    return Boolean(
+      station.btDeviceId || station.btDeviceName || hasLocalMeta || hasMemoryHandle
+    );
+  });
+}
+
+/**
+ * Memilih station yang gagal tercetak dari hasil `printOrderToStations`
+ * untuk tombol pemulihan cepat 1-ketukan.
+ */
+export function filterFailedStationTargets<T extends { id: string }>(
+  stations: ReadonlyArray<T>,
+  outcomes: ReadonlyArray<{ stationId: string; ok: boolean }>
+): T[] {
+  const failedIds = new Set(
+    outcomes.filter((o) => !o.ok).map((o) => o.stationId)
+  );
+  if (failedIds.size === 0) return [];
+  return stations.filter((s) => failedIds.has(s.id));
+}
