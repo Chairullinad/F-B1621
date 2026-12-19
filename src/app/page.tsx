@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { getDefaultRouteForUser } from "@/lib/auth";
-import { getCurrentStaffSession } from "@/server/auth";
+import { GroupProfileView } from "@/components/profile/group-profile-view";
+import { getPublicProfileShellContext } from "@/server/group-profile";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "1621F&B Group — Profil Grup & Cabang Kuliner",
+  description:
+    "Profil resmi 1621F&B Group beserta jaringan cabang LATTESPACE, KAITEKI RAMEN, dan SAIKO RAMEN dalam ekosistem POS modern f&b1621.",
+};
 
 export default async function HomePage({
   searchParams,
@@ -16,9 +23,6 @@ export default async function HomePage({
     );
   }
 
-  const session = await getCurrentStaffSession();
-  if (session) {
-    redirect(getDefaultRouteForUser(session.role, session.customPermissions));
-  }
-  redirect("/login");
+  const { profileData, staffAction } = await getPublicProfileShellContext();
+  return <GroupProfileView data={profileData} staffAction={staffAction} />;
 }

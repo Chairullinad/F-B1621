@@ -19,7 +19,13 @@ describe("src/lib/auth.ts", () => {
     assert.equal(getDefaultRouteForRole("waiter"), "/antar");
   });
 
-  it("mengizinkan rute publik (/m/[token], /login, /reset-password) tanpa login", () => {
+  it("mengizinkan rute publik (/, /profil, /faq, /ketentuan-refund, /syarat-ketentuan, /kontak, /m/[token], /login, /reset-password) tanpa login", () => {
+    assert.equal(isPublicPathname("/"), true);
+    assert.equal(isPublicPathname("/profil"), true);
+    assert.equal(isPublicPathname("/faq"), true);
+    assert.equal(isPublicPathname("/ketentuan-refund"), true);
+    assert.equal(isPublicPathname("/syarat-ketentuan"), true);
+    assert.equal(isPublicPathname("/kontak"), true);
     assert.equal(isPublicPathname("/m/abc123token"), true);
     assert.equal(isPublicPathname("/login"), true);
     assert.equal(isPublicPathname("/reset-password"), true);

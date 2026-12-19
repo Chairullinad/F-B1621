@@ -1,5 +1,7 @@
 import Image from "next/image";
+import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
 import { LoginForm } from "@/components/auth/login-form";
 import { getDefaultRouteForUser } from "@/lib/auth";
 import { getCurrentStaffSession } from "@/server/auth";
@@ -59,6 +61,37 @@ export default async function LoginPage() {
         {/* Bagian Kartu Putih Menyambung Tepat di Bawah Tangan Karakter */}
         <div className="relative z-10 -mt-[34%] w-[84%] rounded-b-[28px] bg-white px-5 sm:px-7 pt-1 pb-7 shadow-[0_24px_50px_-16px_rgba(27,94,134,0.24)]">
           <LoginForm />
+        </div>
+
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <Link
+            href="/"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-sky-200/80 bg-white/90 px-4 text-xs font-semibold text-[#1E88E5] shadow-2xs transition hover:bg-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Lihat Profil 1621F&amp;B Group</span>
+          </Link>
+
+          <nav
+            aria-label="Informasi Publik 1621F&B Group"
+            className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-600"
+          >
+            <Link href="/faq" className="hover:text-[#1E88E5] hover:underline py-1">
+              FAQ
+            </Link>
+            <span aria-hidden="true" className="text-slate-300">&bull;</span>
+            <Link href="/ketentuan-refund" className="hover:text-[#1E88E5] hover:underline py-1">
+              Ketentuan Refund
+            </Link>
+            <span aria-hidden="true" className="text-slate-300">&bull;</span>
+            <Link href="/syarat-ketentuan" className="hover:text-[#1E88E5] hover:underline py-1">
+              Syarat &amp; Ketentuan
+            </Link>
+            <span aria-hidden="true" className="text-slate-300">&bull;</span>
+            <Link href="/kontak" className="hover:text-[#1E88E5] hover:underline py-1">
+              Kontak
+            </Link>
+          </nav>
         </div>
       </div>
     </main>
