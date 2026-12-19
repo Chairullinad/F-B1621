@@ -52,6 +52,9 @@ export function OpnameManager({
   >({});
   const [signature, setSignature] = React.useState("Staff Gudang");
   const [notes, setNotes] = React.useState("");
+  const [opnamePhase, setOpnamePhase] = React.useState<
+    "opening" | "closing" | "general"
+  >("opening");
   const [draftSavedAt, setDraftSavedAt] = React.useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -290,6 +293,7 @@ export function OpnameManager({
       });
 
       const res = await submitBlindStockOpnameAction({
+        opnamePhase,
         counts: payload,
         notes,
         digitalSignature: signature,
@@ -633,6 +637,25 @@ export function OpnameManager({
         <div className="flex flex-wrap items-center gap-3">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Sesi Stock Opname
+            </label>
+            <select
+              aria-label="Sesi Stock Opname"
+              value={opnamePhase}
+              onChange={(e) =>
+                setOpnamePhase(
+                  e.target.value as "opening" | "closing" | "general"
+                )
+              }
+              className="min-h-11 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-semibold text-slate-900 dark:text-slate-100"
+            >
+              <option value="opening">Opname Awal Shift</option>
+              <option value="closing">Opname Akhir Shift</option>
+              <option value="general">Opname Umum</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
               TTD Digital / Nama Pemeriksa
             </label>
             <Input
@@ -728,6 +751,13 @@ export function OpnameManager({
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
                         {opn.opname_no}
+                      </span>
+                      <span className="rounded-full bg-sky-100 dark:bg-sky-950/70 px-2.5 py-0.5 text-[11px] font-bold text-[#1E88E5] dark:text-sky-300">
+                        {opn.opname_phase === "opening"
+                          ? "Opname Awal"
+                          : opn.opname_phase === "closing"
+                            ? "Opname Akhir"
+                            : "Opname Umum"}
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${

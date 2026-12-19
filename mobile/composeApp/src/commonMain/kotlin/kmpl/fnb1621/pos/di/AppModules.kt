@@ -1,0 +1,116 @@
+package kmpl.fnb1621.pos.di
+
+import kmpl.fnb1621.pos.core.network.HttpClientFactory
+import kmpl.fnb1621.pos.core.network.MobileApiClient
+import kmpl.fnb1621.pos.data.remote.api.AuthApiService
+import kmpl.fnb1621.pos.data.remote.api.DashboardApiService
+import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
+import kmpl.fnb1621.pos.data.remote.api.PosApiService
+import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
+import kmpl.fnb1621.pos.data.repository.AuthRepositoryImpl
+import kmpl.fnb1621.pos.data.repository.DashboardRepositoryImpl
+import kmpl.fnb1621.pos.data.repository.InventoryRepositoryImpl
+import kmpl.fnb1621.pos.data.repository.PosRepositoryImpl
+import kmpl.fnb1621.pos.data.repository.ShiftRepositoryImpl
+import kmpl.fnb1621.pos.domain.repository.AuthRepository
+import kmpl.fnb1621.pos.domain.repository.DashboardRepository
+import kmpl.fnb1621.pos.domain.repository.InventoryRepository
+import kmpl.fnb1621.pos.domain.repository.PosRepository
+import kmpl.fnb1621.pos.domain.repository.ShiftRepository
+import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
+import kmpl.fnb1621.pos.domain.usecase.CalculateShiftCashPreviewUseCase
+import kmpl.fnb1621.pos.domain.usecase.FinalizeShiftClosingUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetDashboardSummaryUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetPosCatalogUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetPosOrdersUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetReceiptDetailUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetShiftClosingUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetShiftHandoverUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetStockOpnameUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetWasteDataUseCase
+import kmpl.fnb1621.pos.domain.usecase.LoginUseCase
+import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
+import kmpl.fnb1621.pos.domain.usecase.PayPendingOrderUseCase
+import kmpl.fnb1621.pos.domain.usecase.RecordWasteUseCase
+import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
+import kmpl.fnb1621.pos.domain.usecase.ReviewStockOpnameUseCase
+import kmpl.fnb1621.pos.domain.usecase.SaveShiftHandoverUseCase
+import kmpl.fnb1621.pos.domain.usecase.SubmitPosOrderUseCase
+import kmpl.fnb1621.pos.domain.usecase.SubmitStockOpnameUseCase
+import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
+import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
+import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
+import kmpl.fnb1621.pos.presentation.dashboard.DashboardViewModel
+import kmpl.fnb1621.pos.presentation.handover.HandoverViewModel
+import kmpl.fnb1621.pos.presentation.login.LoginViewModel
+import kmpl.fnb1621.pos.presentation.opname.OpnameViewModel
+import kmpl.fnb1621.pos.presentation.pos.PosViewModel
+import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
+import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
+import org.koin.core.module.Module
+import org.koin.core.module.dsl.viewModel
+import org.koin.dsl.module
+
+val networkAndDataModule = module {
+    single { HttpClientFactory.create() }
+    single { MobileApiClient(get(), get()) }
+
+    single { AuthApiService(get()) }
+    single { DashboardApiService(get()) }
+    single { PosApiService(get()) }
+    single { ShiftApiService(get()) }
+    single { InventoryApiService(get()) }
+
+    single<AuthRepository> { AuthRepositoryImpl(get(), get()) }
+    single<DashboardRepository> { DashboardRepositoryImpl(get()) }
+    single<PosRepository> { PosRepositoryImpl(get()) }
+    single<ShiftRepository> { ShiftRepositoryImpl(get()) }
+    single<InventoryRepository> { InventoryRepositoryImpl(get()) }
+}
+
+val domainModule = module {
+    factory { LoginUseCase(get()) }
+    factory { RestoreSessionUseCase(get()) }
+    factory { SyncSessionUseCase(get()) }
+    factory { SwitchOutletUseCase(get()) }
+    factory { LogoutUseCase(get()) }
+
+    factory { GetDashboardSummaryUseCase(get()) }
+
+    factory { CalculateCartTotalsUseCase() }
+    factory { GetPosCatalogUseCase(get()) }
+    factory { GetPosOrdersUseCase(get()) }
+    factory { SubmitPosOrderUseCase(get()) }
+    factory { PayPendingOrderUseCase(get()) }
+    factory { GetReceiptDetailUseCase(get()) }
+
+    factory { CalculateShiftCashPreviewUseCase() }
+    factory { GetShiftHandoverUseCase(get()) }
+    factory { SaveShiftHandoverUseCase(get()) }
+    factory { GetShiftClosingUseCase(get()) }
+    factory { FinalizeShiftClosingUseCase(get()) }
+
+    factory { GetStockOpnameUseCase(get()) }
+    factory { SubmitStockOpnameUseCase(get()) }
+    factory { ReviewStockOpnameUseCase(get()) }
+    factory { GetWasteDataUseCase(get()) }
+    factory { RecordWasteUseCase(get()) }
+}
+
+val presentationModule = module {
+    viewModel { PrinterViewModel(get()) }
+    viewModel { LoginViewModel(get()) }
+    viewModel { DashboardViewModel(get(), get(), get(), get()) }
+    viewModel { PosViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { HandoverViewModel(get(), get(), get()) }
+    viewModel { OpnameViewModel(get(), get(), get(), get()) }
+    viewModel { WasteViewModel(get(), get()) }
+    viewModel { ClosingViewModel(get(), get(), get(), get(), get()) }
+}
+
+fun appModules(): List<Module> = listOf(
+    platformModule(),
+    networkAndDataModule,
+    domainModule,
+    presentationModule,
+)

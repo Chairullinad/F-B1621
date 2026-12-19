@@ -410,11 +410,14 @@ export interface StockOpnameItemJson {
   system_storage_stock?: IngredientStorageStock;
 }
 
+export type StockOpnamePhase = "opening" | "closing" | "general";
+
 export interface StockOpnameRow {
   id: string;
   outlet_id: string;
   opname_no: string;
   opname_date: string;
+  opname_phase?: StockOpnamePhase;
   status: "draft" | "waiting_approval" | "approved" | "rejected";
   items_json: StockOpnameItemJson[];
   total_variance_amount: number;
