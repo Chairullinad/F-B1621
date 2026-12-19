@@ -1,5 +1,6 @@
 # Salin file ini menjadi local.properties dan sesuaikan path Android SDK serta URL backend web Anda
 sdk.dir=C\:\\Users\\Windows\\AppData\\Local\\Android\\Sdk
+# Default testing/dev via Vercel: https://f-b1621.vercel.app
 # Untuk Android Emulator ke laptop localhost gunakan http://10.0.2.2:3000
-# Untuk perangkat fisik / tablet kasir arahkan ke domain VPS Anda, mis. https://pos.example.com
-api.base.url=http\://10.0.2.2\:3000
+# Untuk rilis produksi arahkan ke domain VPS Anda, mis. https://pos.example.com
+api.base.url=https\://f-b1621.vercel.app

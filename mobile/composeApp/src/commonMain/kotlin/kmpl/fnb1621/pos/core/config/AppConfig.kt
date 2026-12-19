@@ -1,7 +1,7 @@
 package kmpl.fnb1621.pos.core.config
 
 object AppConfig {
-    var apiBaseUrl: String = "http://10.0.2.2:3000"
+    var apiBaseUrl: String = "https://f-b1621.vercel.app"
         private set
     var appVersionName: String = "1.0.0"
         private set

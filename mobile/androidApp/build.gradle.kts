@@ -13,7 +13,7 @@ val localProps = Properties().apply {
 }
 val configuredApiBaseUrl: String =
     localProps.getProperty("api.base.url")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: "http://10.0.2.2:3000"
+        ?: "https://f-b1621.vercel.app"
 
 android {
     namespace = "kmpl.fnb1621.pos"
