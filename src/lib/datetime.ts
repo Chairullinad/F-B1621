@@ -98,10 +98,10 @@ export const FINANCIAL_PERIOD_OPTIONS: ReadonlyArray<{
   key: FinancialPeriodKey;
   label: string;
 }> = [
-  { key: "month", label: "Bulan Ini" },
   { key: "today", label: "Hari Ini (WIB)" },
   { key: "7d", label: "7 Hari Terakhir" },
   { key: "30d", label: "30 Hari Terakhir" },
+  { key: "month", label: "Bulan Ini" },
   { key: "all", label: "Semua Periode" },
 ];
 
@@ -117,7 +117,7 @@ export function normalizeFinancialPeriod(
   ) {
     return rawPeriod;
   }
-  return "month";
+  return "today";
 }
 
 function formatWibIsoDate(msWithWibOffset: number): string {

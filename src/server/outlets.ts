@@ -474,7 +474,10 @@ export async function createOutletAction(
   }
 
   revalidateTag("sidebar_outlets");
+  revalidateTag("group_profile");
   revalidateOutletCatalogCache(newOutletId);
+  revalidatePath("/");
+  revalidatePath("/profil");
   revalidatePath("/dashboard/cabang");
   revalidatePath("/dashboard");
   revalidatePath("/dashboard/pengaturan");
@@ -612,7 +615,10 @@ export async function updateOutletCustomizationAction(
   });
 
   revalidateTag("sidebar_outlets");
+  revalidateTag("group_profile");
   revalidateOutletCatalogCache(parsed.data.id);
+  revalidatePath("/");
+  revalidatePath("/profil");
   revalidatePath("/dashboard/cabang");
   revalidatePath("/dashboard");
   revalidatePath("/dashboard/pengaturan");
@@ -714,7 +720,10 @@ export async function updateOutletLandingPageAction(
     hash: "",
   });
 
+  revalidateTag("group_profile");
   revalidateOutletCatalogCache(parsed.data.outletId);
+  revalidatePath("/");
+  revalidatePath("/profil");
   revalidatePath("/dashboard/cabang");
   revalidatePath("/dashboard/landing-page");
   revalidatePath("/dashboard/pengaturan");

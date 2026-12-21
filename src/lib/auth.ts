@@ -460,6 +460,30 @@ export function getDefaultRouteForRole(role: UserRole): string {
 }
 
 export function isPublicPathname(pathname: string): boolean {
+  if (pathname === "/") {
+    return true;
+  }
+  if (pathname === "/profil" || pathname.startsWith("/profil/")) {
+    return true;
+  }
+  if (pathname === "/faq" || pathname.startsWith("/faq/")) {
+    return true;
+  }
+  if (
+    pathname === "/ketentuan-refund" ||
+    pathname.startsWith("/ketentuan-refund/")
+  ) {
+    return true;
+  }
+  if (
+    pathname === "/syarat-ketentuan" ||
+    pathname.startsWith("/syarat-ketentuan/")
+  ) {
+    return true;
+  }
+  if (pathname === "/kontak" || pathname.startsWith("/kontak/")) {
+    return true;
+  }
   if (pathname === "/login" || pathname.startsWith("/login/")) {
     return true;
   }

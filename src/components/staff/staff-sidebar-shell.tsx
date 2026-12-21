@@ -405,6 +405,10 @@ export function StaffSidebarShell({
           ...(staff.role === "owner" || staff.role === "warehouse"
             ? [
                 {
+                  href: "/dashboard/inventory/tambah",
+                  label: "Tambah Bahan Baku",
+                },
+                {
                   href: "/dashboard/opname",
                   label: "Stock Opname",
                   badgeCount: badges.pending_opnames,
@@ -878,6 +882,9 @@ export function StaffSidebarShell({
     }
     if (href === "/closing-shift") {
       return pathname === "/closing-shift";
+    }
+    if (href === "/dashboard/inventory") {
+      return pathname === "/dashboard/inventory";
     }
     if (isHoldingMode && href.startsWith("/dashboard/keuangan")) {
       return pathname === "/dashboard/keuangan";

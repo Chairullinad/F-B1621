@@ -6,7 +6,7 @@ import {
   mapOutletRowToView,
   type OutletView,
 } from "@/lib/outlets";
-import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
+import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
@@ -119,11 +119,11 @@ export async function getOwnerHoldingAnalytics(params?: {
   const admin = createSupabaseAdminClient();
   const nowWib = getWibYearMonthFromDate(new Date());
   const explicitCustomRange = parseWibDateRange(params?.startDate, params?.endDate);
-  const mtdDefault = getDefaultMonthToDateRangeWIB();
+  const todayDefault = getDefaultTodayRangeWIB();
   const customRange =
     explicitCustomRange ??
     (!params?.year
-      ? parseWibDateRange(mtdDefault.startDate, mtdDefault.endDate)
+      ? parseWibDateRange(todayDefault.startDate, todayDefault.endDate)
       : null);
 
   const requestedYear = params?.year;

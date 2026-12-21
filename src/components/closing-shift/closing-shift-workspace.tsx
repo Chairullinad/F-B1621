@@ -70,9 +70,13 @@ import {
   buildShiftClosingEscPosInputData,
   calculateShiftCashSummary,
   getDefaultMonthToDateRangeWIB,
+  getDefaultTodayRangeWIB,
+  groupShiftCashAdjustmentsByDate,
   isValidExpenseCategoryName,
   pickCashierPrinterStation,
   summarizeShiftExpensesByCategory,
+  type ClosedShiftAdjustmentSource,
+  type ShiftCashAdjustmentKind,
   type ShiftClosingPrintableSource,
   type ShiftExpenseCategory,
   type ShiftExpenseCategoryOption,
@@ -83,6 +87,7 @@ import {
   createShiftExpenseCategoryAction,
   deleteBookkeepingEntryAction,
   deleteShiftExpenseCategoryAction,
+  getShiftCashAdjustmentsByRangeAction,
   getShiftClosingPreviewAction,
   getTransferBookkeepingByRangeAction,
   saveShiftClosingReportAction,
@@ -253,6 +258,18 @@ export function ClosingShiftWorkspace({
     React.useState<BookkeepingDirection>("expense");
   const [newBkMethod, setNewBkMethod] =
     React.useState<BookkeepingMethod>("transfer");
+
+  // Riwayat Pemasukan & Pengeluaran Kas Shift dengan filter tanggal WIB (default: Hari Ini)
+  const [closedAdjustmentShifts, setClosedAdjustmentShifts] = React.useState<
+    ClosedShiftAdjustmentSource[]
+  >(initialData.cashAdjustmentClosedShifts);
+  const [adjRangeStart, setAdjRangeStart] = React.useState<string>(
+    initialData.cashAdjustmentRange.startDate
+  );
+  const [adjRangeEnd, setAdjRangeEnd] = React.useState<string>(
+    initialData.cashAdjustmentRange.endDate
+  );
+  const [isLoadingAdjRange, setIsLoadingAdjRange] = React.useState(false);
   const [newTfDate, setNewTfDate] = React.useState<string>(() => toWibYmd());
   const [newTfCategory, setNewTfCategory] = React.useState<string>("");
   const [newTfDesc, setNewTfDesc] = React.useState<string>("");
@@ -347,6 +364,9 @@ export function ClosingShiftWorkspace({
     setBookkeepingEntries(initialData.bookkeepingEntries);
     setTfRangeStart(initialData.bookkeepingRange.startDate);
     setTfRangeEnd(initialData.bookkeepingRange.endDate);
+    setClosedAdjustmentShifts(initialData.cashAdjustmentClosedShifts);
+    setAdjRangeStart(initialData.cashAdjustmentRange.startDate);
+    setAdjRangeEnd(initialData.cashAdjustmentRange.endDate);
     setLoadedReportTransferEntries(null);
     setExpenseCategories(initialData.expenseCategories);
   }, [initialData]);
@@ -413,6 +433,77 @@ export function ClosingShiftWorkspace({
     }
     return base;
   }, [expenseCategories]);
+
+  const activeDraftAdjustmentSource = React.useMemo(
+    () =>
+      activeReportNo === "DRAFT"
+        ? {
+            shiftStartIso: fromLocalDatetimeInputWIB(shiftStartLocal),
+            shiftEndIso: hasExplicitEndTime
+              ? fromLocalDatetimeInputWIB(shiftEndLocal)
+              : null,
+            updatedAt: draftUpdatedAt,
+            shiftInCashierName,
+            shiftOutCashierName,
+            incomes,
+            expenses,
+          }
+        : {
+            shiftStartIso: initialData.activeDraft.shiftStartIso,
+            shiftEndIso: initialData.activeDraft.shiftEndIso,
+            updatedAt: initialData.activeDraft.updatedAt,
+            shiftInCashierName: initialData.activeDraft.shiftInCashierName,
+            shiftOutCashierName: initialData.activeDraft.shiftOutCashierName,
+            incomes: initialData.activeDraft.incomes,
+            expenses: initialData.activeDraft.expenses,
+          },
+    [
+      activeReportNo,
+      shiftStartLocal,
+      shiftEndLocal,
+      hasExplicitEndTime,
+      draftUpdatedAt,
+      shiftInCashierName,
+      shiftOutCashierName,
+      incomes,
+      expenses,
+      initialData.activeDraft,
+    ]
+  );
+
+  const incomeHistorySummary = React.useMemo(
+    () =>
+      groupShiftCashAdjustmentsByDate({
+        kind: "income",
+        closedShifts: closedAdjustmentShifts,
+        activeDraft: activeDraftAdjustmentSource,
+        startDate: adjRangeStart,
+        endDate: adjRangeEnd,
+      }),
+    [
+      closedAdjustmentShifts,
+      activeDraftAdjustmentSource,
+      adjRangeStart,
+      adjRangeEnd,
+    ]
+  );
+
+  const expenseHistorySummary = React.useMemo(
+    () =>
+      groupShiftCashAdjustmentsByDate({
+        kind: "expense",
+        closedShifts: closedAdjustmentShifts,
+        activeDraft: activeDraftAdjustmentSource,
+        startDate: adjRangeStart,
+        endDate: adjRangeEnd,
+      }),
+    [
+      closedAdjustmentShifts,
+      activeDraftAdjustmentSource,
+      adjRangeStart,
+      adjRangeEnd,
+    ]
+  );
 
   const shiftTransferEntries = React.useMemo(() => {
     if (loadedReportTransferEntries !== null) {
@@ -721,6 +812,31 @@ export function ClosingShiftWorkspace({
       if (res.bookkeepingEntries) setBookkeepingEntries(res.bookkeepingEntries);
     } finally {
       setIsLoadingTfRange(false);
+    }
+  }
+
+  async function handleApplyCashAdjustmentDateRange(
+    start: string,
+    end: string
+  ) {
+    if (!start || !end) return;
+    const [resolvedStart, resolvedEnd] =
+      start <= end ? [start, end] : [end, start];
+    setAdjRangeStart(resolvedStart);
+    setAdjRangeEnd(resolvedEnd);
+    setIsLoadingAdjRange(true);
+    try {
+      const res = await getShiftCashAdjustmentsByRangeAction({
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+      });
+      if (!res.ok || !res.closedShifts) {
+        toast.error(res.message);
+        return;
+      }
+      setClosedAdjustmentShifts(res.closedShifts);
+    } finally {
+      setIsLoadingAdjRange(false);
     }
   }
 
@@ -1540,6 +1656,8 @@ export function ClosingShiftWorkspace({
             </table>
           </div>
         )}
+
+        {renderShiftCashAdjustmentHistorySection("income")}
       </CardContent>
     </Card>
   );
@@ -1755,9 +1873,277 @@ export function ClosingShiftWorkspace({
             )}
           </div>
         )}
+
+        {renderShiftCashAdjustmentHistorySection("expense")}
       </CardContent>
     </Card>
   );
+
+  const renderShiftCashAdjustmentHistorySection = (
+    kind: ShiftCashAdjustmentKind
+  ) => {
+    const isIncome = kind === "income";
+    const summary = isIncome ? incomeHistorySummary : expenseHistorySummary;
+    const todayRange = getDefaultTodayRangeWIB();
+    const todayYmd = todayRange.startDate;
+    const sevenDaysStart = toWibYmd(
+      new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
+    );
+    const monthRange = getDefaultMonthToDateRangeWIB();
+    const isDefaultToday =
+      adjRangeStart === todayYmd && adjRangeEnd === todayYmd;
+
+    return (
+      <div className="space-y-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+              <History
+                className={`h-4 w-4 ${isIncome ? "text-emerald-600" : "text-rose-600"}`}
+              />
+              {isIncome
+                ? "Riwayat & Filter Tanggal Pemasukan Kas Shift"
+                : "Riwayat & Filter Tanggal Pengeluaran Kas Shift"}
+            </h4>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Menampilkan gabungan catatan draft shift aktif dan laporan closing
+              shift pada rentang tanggal WIB terpilih.
+            </p>
+          </div>
+          <div
+            className={`rounded-xl border px-3.5 py-2 text-right ${
+              isIncome
+                ? "border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40"
+                : "border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40"
+            }`}
+          >
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              Total Periode ({adjRangeStart} s/d {adjRangeEnd})
+            </div>
+            <div
+              className={`text-base font-extrabold tabular-nums ${
+                isIncome
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-rose-700 dark:text-rose-300"
+              }`}
+            >
+              {isIncome ? "+ " : "- "}
+              {formatRupiah(summary.grandTotal)}
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {summary.totalCount} item • {summary.daysCount} hari tercatat
+            </div>
+          </div>
+        </div>
+
+        {/* Preset & Custom Rentang Tanggal */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <CalendarRange className="h-3.5 w-3.5 text-[#1E88E5]" />
+              Periode:
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isLoadingAdjRange}
+              variant={isDefaultToday ? "default" : "outline"}
+              onClick={() =>
+                void handleApplyCashAdjustmentDateRange(todayYmd, todayYmd)
+              }
+              className="min-h-11 text-xs"
+            >
+              Hari Ini
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isLoadingAdjRange}
+              variant={
+                adjRangeStart === sevenDaysStart && adjRangeEnd === todayYmd
+                  ? "default"
+                  : "outline"
+              }
+              onClick={() =>
+                void handleApplyCashAdjustmentDateRange(sevenDaysStart, todayYmd)
+              }
+              className="min-h-11 text-xs"
+            >
+              7 Hari
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isLoadingAdjRange}
+              variant={
+                adjRangeStart === monthRange.startDate &&
+                adjRangeEnd === monthRange.endDate &&
+                monthRange.startDate !== todayYmd
+                  ? "default"
+                  : "outline"
+              }
+              onClick={() =>
+                void handleApplyCashAdjustmentDateRange(
+                  monthRange.startDate,
+                  monthRange.endDate
+                )
+              }
+              className="min-h-11 text-xs"
+            >
+              Bulan Ini (Tgl 1–Hari Ini)
+            </Button>
+          </div>
+
+          <DateRangeFilter
+            startDate={adjRangeStart}
+            endDate={adjRangeEnd}
+            hasActiveCustomRange={!isDefaultToday}
+            disabled={isLoadingAdjRange}
+            onApply={(range) =>
+              void handleApplyCashAdjustmentDateRange(
+                range.startDate,
+                range.endDate
+              )
+            }
+            onReset={() =>
+              void handleApplyCashAdjustmentDateRange(todayYmd, todayYmd)
+            }
+          />
+        </div>
+
+        {!isIncome && summary.categorySummary.length > 0 && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+            <p className="mb-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+              Rekap Pengeluaran Periode Ini per Kategori
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {summary.categorySummary.map((item) => (
+                <span
+                  key={item.category}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1 text-xs"
+                >
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    {item.category} ({item.count}x)
+                  </span>
+                  <span className="font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                    {formatRupiah(item.totalAmount)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {summary.dailyGroups.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            {isIncome
+              ? `Belum ada pemasukan kas shift pada rentang ${adjRangeStart} s/d ${adjRangeEnd}.`
+              : `Belum ada pengeluaran kas shift pada rentang ${adjRangeStart} s/d ${adjRangeEnd}.`}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {summary.dailyGroups.map((group) => (
+              <div
+                key={group.entryDate}
+                className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/80 px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {formatDateHeadingWIB(group.entryDate)}
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {group.itemCount} item
+                    </Badge>
+                  </div>
+                  <div
+                    className={`text-xs sm:text-sm font-extrabold tabular-nums ${
+                      isIncome
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-rose-600 dark:text-rose-400"
+                    }`}
+                  >
+                    Subtotal Harian: {isIncome ? "+ " : "- "}
+                    {formatRupiah(group.dailySubtotal)}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2 text-left font-semibold">
+                          Shift / Petugas
+                        </th>
+                        {!isIncome && (
+                          <th className="px-4 py-2 text-left font-semibold">
+                            Kategori
+                          </th>
+                        )}
+                        <th className="px-4 py-2 text-left font-semibold">
+                          Keterangan &amp; Qty
+                        </th>
+                        <th className="px-4 py-2 text-right font-semibold">
+                          Nominal
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {group.entries.map((entry) => (
+                        <tr key={entry.key}>
+                          <td className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {entry.sourceStatus === "draft" ? (
+                                <Badge variant="success" className="text-[10px]">
+                                  Shift Aktif (Draft)
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px] font-mono">
+                                  #{entry.reportNo || "SHIFT"}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              {entry.cashierLabel} •{" "}
+                              {formatDateTimeWIB(entry.timestampIso)}
+                            </div>
+                          </td>
+                          {!isIncome && (
+                            <td className="px-4 py-2.5">
+                              <span className="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+                                {entry.category ?? "Operasional"}
+                              </span>
+                            </td>
+                          )}
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {entry.itemName}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              {entry.qtyLabel}
+                            </div>
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right font-bold tabular-nums ${
+                              isIncome
+                                ? "text-emerald-700 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {isIncome ? "+ " : "- "}
+                            {formatRupiah(entry.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderKasReconciliationCard = () => (
     <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
@@ -2086,20 +2472,14 @@ export function ClosingShiftWorkspace({
                 size="sm"
                 disabled={isLoadingTfRange}
                 variant={
-                  tfRangeStart === monthRange.startDate &&
-                  tfRangeEnd === monthRange.endDate
+                  tfRangeStart === todayYmd && tfRangeEnd === todayYmd
                     ? "default"
                     : "outline"
                 }
-                onClick={() =>
-                  void handleApplyTfDateRange(
-                    monthRange.startDate,
-                    monthRange.endDate
-                  )
-                }
-                className="min-h-9 text-xs"
+                onClick={() => void handleApplyTfDateRange(todayYmd, todayYmd)}
+                className="min-h-11 text-xs"
               >
-                Bulan Ini (Tgl 1 – Hari Ini)
+                Hari Ini
               </Button>
               <Button
                 type="button"
@@ -2113,7 +2493,7 @@ export function ClosingShiftWorkspace({
                 onClick={() =>
                   void handleApplyTfDateRange(sevenDaysStart, todayYmd)
                 }
-                className="min-h-9 text-xs"
+                className="min-h-11 text-xs"
               >
                 7 Hari
               </Button>
@@ -2122,14 +2502,21 @@ export function ClosingShiftWorkspace({
                 size="sm"
                 disabled={isLoadingTfRange}
                 variant={
-                  tfRangeStart === todayYmd && tfRangeEnd === todayYmd
+                  tfRangeStart === monthRange.startDate &&
+                  tfRangeEnd === monthRange.endDate &&
+                  monthRange.startDate !== todayYmd
                     ? "default"
                     : "outline"
                 }
-                onClick={() => void handleApplyTfDateRange(todayYmd, todayYmd)}
-                className="min-h-9 text-xs"
+                onClick={() =>
+                  void handleApplyTfDateRange(
+                    monthRange.startDate,
+                    monthRange.endDate
+                  )
+                }
+                className="min-h-11 text-xs"
               >
-                Hari Ini
+                Bulan Ini (Tgl 1 – Hari Ini)
               </Button>
             </div>
 

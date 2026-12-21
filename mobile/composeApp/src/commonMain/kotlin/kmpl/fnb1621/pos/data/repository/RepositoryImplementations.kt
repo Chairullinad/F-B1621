@@ -1,0 +1,384 @@
+package kmpl.fnb1621.pos.data.repository
+
+import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.core.network.map
+import kmpl.fnb1621.pos.core.storage.SessionStorage
+import kmpl.fnb1621.pos.data.mapper.mergeIntoSession
+import kmpl.fnb1621.pos.data.mapper.toDomain
+import kmpl.fnb1621.pos.data.mapper.toStoredSession
+import kmpl.fnb1621.pos.data.remote.api.AuthApiService
+import kmpl.fnb1621.pos.data.remote.api.DashboardApiService
+import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
+import kmpl.fnb1621.pos.data.remote.api.PosApiService
+import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
+import kmpl.fnb1621.pos.data.remote.dto.CreateOrderItemRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.FinalizeClosingRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.LoginRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.OpnameCountPayloadDto
+import kmpl.fnb1621.pos.data.remote.dto.PayPendingOrderRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.RecordWasteRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
+import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
+import kmpl.fnb1621.pos.domain.model.DashboardSummary
+import kmpl.fnb1621.pos.domain.model.DiningTable
+import kmpl.fnb1621.pos.domain.model.DiscountType
+import kmpl.fnb1621.pos.domain.model.OpnameCountInput
+import kmpl.fnb1621.pos.domain.model.OpnamePhase
+import kmpl.fnb1621.pos.domain.model.OrderType
+import kmpl.fnb1621.pos.domain.model.PaymentMethod
+import kmpl.fnb1621.pos.domain.model.PendingOrder
+import kmpl.fnb1621.pos.domain.model.PosCatalog
+import kmpl.fnb1621.pos.domain.model.ReceiptDetail
+import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
+import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
+import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
+import kmpl.fnb1621.pos.domain.model.ShiftClosingWorkspace
+import kmpl.fnb1621.pos.domain.model.ShiftDraft
+import kmpl.fnb1621.pos.domain.model.ShiftHandoverWorkspace
+import kmpl.fnb1621.pos.domain.model.StockOpnamePageData
+import kmpl.fnb1621.pos.domain.model.StoredSession
+import kmpl.fnb1621.pos.domain.model.SubmitOrderOutcome
+import kmpl.fnb1621.pos.domain.model.WastePageData
+import kmpl.fnb1621.pos.domain.model.WasteReason
+import kmpl.fnb1621.pos.domain.repository.AuthRepository
+import kmpl.fnb1621.pos.domain.repository.DashboardRepository
+import kmpl.fnb1621.pos.domain.repository.InventoryRepository
+import kmpl.fnb1621.pos.domain.repository.PosRepository
+import kmpl.fnb1621.pos.domain.repository.ShiftRepository
+import kmpl.fnb1621.pos.domain.repository.SubmitOrderItemParam
+
+class AuthRepositoryImpl(
+    private val authApi: AuthApiService,
+    private val sessionStorage: SessionStorage,
+) : AuthRepository {
+    override suspend fun getSavedSession(): StoredSession? = sessionStorage.readSession()
+
+    override suspend fun login(email: String, password: String): ApiResult<StoredSession> {
+        return when (val res = authApi.login(LoginRequestDto(email, password))) {
+            is ApiResult.Success -> {
+                val session = res.data.toStoredSession()
+                if (!res.data.ok || session == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Login gagal." })
+                } else {
+                    sessionStorage.saveSession(session)
+                    ApiResult.Success(session)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun syncCurrentSession(): ApiResult<StoredSession> {
+        val current = sessionStorage.readSession()
+            ?: return ApiResult.Error("Belum login.", 401)
+        return when (val res = authApi.getMe()) {
+            is ApiResult.Success -> {
+                val updated = res.data.mergeIntoSession(current)
+                sessionStorage.saveSession(updated)
+                ApiResult.Success(updated)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun switchOutlet(outletId: String, outletName: String) {
+        sessionStorage.updateActiveOutlet(outletId, outletName)
+    }
+
+    override suspend fun logout() {
+        sessionStorage.clearSession()
+    }
+}
+
+class DashboardRepositoryImpl(
+    private val dashboardApi: DashboardApiService,
+) : DashboardRepository {
+    override suspend fun getSummary(
+        startDateWib: String?,
+        endDateWib: String?,
+    ): ApiResult<DashboardSummary> =
+        dashboardApi.getSummary(startDateWib, endDateWib).map { it.toDomain() }
+}
+
+class PosRepositoryImpl(
+    private val posApi: PosApiService,
+) : PosRepository {
+    override suspend fun getCatalog(): ApiResult<PosCatalog> =
+        posApi.getCatalog().map { it.toDomain() }
+
+    override suspend fun getOrders(): ApiResult<Pair<List<PendingOrder>, List<PendingOrder>>> =
+        posApi.getOrders().map { dto ->
+            dto.pendingOrders.map { it.toDomain() } to dto.recentOrders.map { it.toDomain() }
+        }
+
+    override suspend fun submitOrder(
+        mode: String,
+        orderType: OrderType,
+        customerName: String,
+        table: DiningTable?,
+        items: List<SubmitOrderItemParam>,
+        discountType: DiscountType,
+        discountValue: Long,
+        discountReason: String,
+        paymentMethod: PaymentMethod,
+        amountReceived: Long,
+        idempotencyKey: String,
+    ): ApiResult<SubmitOrderOutcome> {
+        val req = CreateOrderRequestDto(
+            mode = mode,
+            orderType = orderType.apiValue,
+            customerName = customerName,
+            tableId = table?.id,
+            items = items.map {
+                CreateOrderItemRequestDto(
+                    productId = it.productId,
+                    qty = it.qty,
+                    note = it.note,
+                    addonOptionIds = it.addonOptionIds,
+                )
+            },
+            discountType = discountType.apiValue,
+            discountValue = discountValue,
+            discountReason = discountReason,
+            paymentMethod = paymentMethod.apiValue,
+            amountReceived = amountReceived,
+            idempotencyKey = idempotencyKey,
+        )
+        return when (val res = posApi.submitOrder(req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok || res.data.orderId == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal memproses pesanan." })
+                } else {
+                    ApiResult.Success(
+                        SubmitOrderOutcome(
+                            orderId = res.data.orderId,
+                            orderNo = res.data.orderNo.orEmpty(),
+                            changeAmount = res.data.changeAmount,
+                            receiptDetail = res.data.receiptDetail?.toDomain(),
+                            message = res.data.message,
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun payPendingOrder(
+        orderId: String,
+        expectedVersion: Int,
+        method: PaymentMethod,
+        amountReceived: Long,
+    ): ApiResult<ReceiptDetail> {
+        val req = PayPendingOrderRequestDto(
+            expectedVersion = expectedVersion,
+            method = method.apiValue,
+            amountReceived = amountReceived,
+        )
+        return when (val res = posApi.payOrder(orderId, req)) {
+            is ApiResult.Success -> {
+                val receipt = res.data.receiptDetail?.toDomain()
+                if (!res.data.ok || receipt == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Pembayaran gagal." })
+                } else {
+                    ApiResult.Success(receipt)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getReceiptDetail(orderId: String): ApiResult<ReceiptDetail> {
+        return when (val res = posApi.getReceiptDetail(orderId)) {
+            is ApiResult.Success -> {
+                val receipt = res.data.receiptDetail?.toDomain()
+                if (!res.data.ok || receipt == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Struk tidak ditemukan." })
+                } else {
+                    ApiResult.Success(receipt)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+}
+
+class ShiftRepositoryImpl(
+    private val shiftApi: ShiftApiService,
+) : ShiftRepository {
+    override suspend fun getHandoverWorkspace(): ApiResult<ShiftHandoverWorkspace> =
+        shiftApi.getHandover().map { it.toDomain() }
+
+    override suspend fun saveHandoverDraft(
+        shiftInCashierName: String,
+        shiftOutCashierName: String,
+        shiftStartIso: String?,
+        shiftEndIso: String?,
+        openingCash: Long,
+        actualClosingCash: Long?,
+        closingNotes: String,
+        incomes: List<ShiftCashIncome>,
+        expenses: List<ShiftCashExpense>,
+    ): ApiResult<ShiftDraft> {
+        val req = SaveHandoverRequestDto(
+            shiftInCashierName = shiftInCashierName,
+            shiftOutCashierName = shiftOutCashierName,
+            shiftStartIso = shiftStartIso,
+            shiftEndIso = shiftEndIso,
+            openingCash = openingCash,
+            actualClosingCash = actualClosingCash,
+            closingNotes = closingNotes,
+            incomes = incomes.map {
+                ShiftCashAdjustmentDto(
+                    id = it.id,
+                    itemName = it.itemName,
+                    qtyLabel = it.qtyLabel,
+                    amount = it.amount,
+                )
+            },
+            expenses = expenses.map {
+                ShiftCashAdjustmentDto(
+                    id = it.id,
+                    category = it.category,
+                    itemName = it.itemName,
+                    qtyLabel = it.qtyLabel,
+                    amount = it.amount,
+                )
+            },
+        )
+        return when (val res = shiftApi.saveHandover(req)) {
+            is ApiResult.Success -> {
+                val draft = res.data.draft?.toDomain()
+                if (!res.data.ok || draft == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal menyimpan draft operan kasir." })
+                } else {
+                    ApiResult.Success(draft)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getClosingWorkspace(
+        shiftStartIso: String?,
+        shiftEndIso: String?,
+    ): ApiResult<ShiftClosingWorkspace> =
+        shiftApi.getClosing(shiftStartIso, shiftEndIso).map { it.toDomain() }
+
+    override suspend fun finalizeClosing(
+        shiftInCashierName: String,
+        shiftOutCashierName: String,
+        shiftStartIso: String,
+        shiftEndIso: String,
+        openingCash: Long,
+        actualClosingCash: Long,
+        closingNotes: String,
+        incomes: List<ShiftCashIncome>,
+        expenses: List<ShiftCashExpense>,
+    ): ApiResult<ShiftClosingReport> {
+        val req = FinalizeClosingRequestDto(
+            shiftInCashierName = shiftInCashierName,
+            shiftOutCashierName = shiftOutCashierName,
+            shiftStartIso = shiftStartIso,
+            shiftEndIso = shiftEndIso,
+            openingCash = openingCash,
+            actualClosingCash = actualClosingCash,
+            closingNotes = closingNotes,
+            incomes = incomes.map {
+                ShiftCashAdjustmentDto(
+                    id = it.id,
+                    itemName = it.itemName,
+                    qtyLabel = it.qtyLabel,
+                    amount = it.amount,
+                )
+            },
+            expenses = expenses.map {
+                ShiftCashAdjustmentDto(
+                    id = it.id,
+                    category = it.category,
+                    itemName = it.itemName,
+                    qtyLabel = it.qtyLabel,
+                    amount = it.amount,
+                )
+            },
+        )
+        return when (val res = shiftApi.finalizeClosing(req)) {
+            is ApiResult.Success -> {
+                val report = res.data.report?.toDomain()
+                if (!res.data.ok || report == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal memfinalisasi closing shift." })
+                } else {
+                    ApiResult.Success(report)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+}
+
+class InventoryRepositoryImpl(
+    private val inventoryApi: InventoryApiService,
+) : InventoryRepository {
+    override suspend fun getOpnameData(phaseFilter: OpnamePhase?): ApiResult<StockOpnamePageData> =
+        inventoryApi.getOpname(phaseFilter?.apiValue).map { it.toDomain() }
+
+    override suspend fun submitOpname(
+        phase: OpnamePhase,
+        counts: List<OpnameCountInput>,
+        notes: String?,
+        digitalSignature: String,
+        autoApprove: Boolean,
+    ): ApiResult<String> {
+        val req = SubmitOpnameRequestDto(
+            opnamePhase = phase.apiValue,
+            counts = counts.map { OpnameCountPayloadDto(it.ingredientId, it.physicalQty) },
+            notes = notes,
+            digitalSignature = digitalSignature,
+            autoApprove = autoApprove,
+        )
+        return when (val res = inventoryApi.submitOpname(req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun reviewOpname(opnameId: String, decision: String): ApiResult<String> {
+        return when (val res = inventoryApi.reviewOpname(opnameId, ReviewOpnameRequestDto(decision))) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getWasteData(): ApiResult<WastePageData> =
+        inventoryApi.getWaste().map { it.toDomain() }
+
+    override suspend fun recordWaste(
+        ingredientId: String,
+        qty: Double,
+        reason: WasteReason,
+        notes: String?,
+    ): ApiResult<String> {
+        val req = RecordWasteRequestDto(
+            ingredientId = ingredientId,
+            qty = qty,
+            reason = reason.label,
+            notes = notes,
+        )
+        return when (val res = inventoryApi.recordWaste(req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+}

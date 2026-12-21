@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { WAREHOUSE_LOCATIONS } from "@/lib/inventory-sync";
 import { formatRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
-import { getDefaultMonthToDateRangeWIB } from "@/lib/shift-closing";
+import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
 import type { WarehouseLocation } from "@/lib/types/database";
 import { recordWasteAction, type WastePageData } from "@/server/inventory";
 
@@ -31,7 +31,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
   const [dateFilter, setDateFilter] = React.useState<{
     startDate: string;
     endDate: string;
-  } | null>(() => getDefaultMonthToDateRangeWIB());
+  } | null>(() => getDefaultTodayRangeWIB());
 
   const filteredWasteLogs = React.useMemo(() => {
     if (!dateFilter) return initialData.wasteLogs;
@@ -232,7 +232,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
             endDate={dateFilter?.endDate ?? ""}
             hasActiveCustomRange={Boolean(dateFilter)}
             onApply={(range) => setDateFilter(range)}
-            onReset={() => setDateFilter(getDefaultMonthToDateRangeWIB())}
+            onReset={() => setDateFilter(getDefaultTodayRangeWIB())}
           />
         </div>
         <div className="overflow-x-auto">

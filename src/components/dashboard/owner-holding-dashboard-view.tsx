@@ -136,7 +136,7 @@ export function OwnerHoldingDashboardView({
   };
 
   const handleDateRangeReset = () => {
-    router.push(`/dashboard?year=${encodeURIComponent(String(initialData.selectedYear))}`);
+    router.push("/dashboard");
   };
 
   // Skala sumbu Y untuk grafik bulanan
@@ -376,7 +376,9 @@ export function OwnerHoldingDashboardView({
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             {initialData.rangeLabel
-              ? "Rata-Rata Omset / Hari"
+              ? initialData.rangeDayCount === 1
+                ? "Omset Hari Terpilih"
+                : "Rata-Rata Omset / Hari"
               : `Omset ${currentMonthLabel} ${initialData.selectedYear}`}
           </div>
           <div className="mt-1.5 text-2xl font-bold text-[#1E88E5] dark:text-sky-400">
@@ -384,7 +386,9 @@ export function OwnerHoldingDashboardView({
           </div>
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {initialData.rangeLabel
-              ? `${initialData.totalCurrentMonthBills.toLocaleString("id-ID")} bill dalam ${initialData.rangeDayCount} hari`
+              ? initialData.rangeDayCount === 1
+                ? `${initialData.totalCurrentMonthBills.toLocaleString("id-ID")} bill pada tanggal terpilih`
+                : `${initialData.totalCurrentMonthBills.toLocaleString("id-ID")} bill dalam ${initialData.rangeDayCount} hari`
               : `${initialData.totalCurrentMonthBills.toLocaleString("id-ID")} bill pada bulan ini`}
           </div>
         </div>

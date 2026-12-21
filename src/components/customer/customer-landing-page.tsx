@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   CalendarCheck,
   Clock,
@@ -292,6 +293,48 @@ export function CustomerLandingPage({
               )}
             </section>
           )}
+
+          {/* 5. Footer Informasi Publik 1621F&B Group */}
+          <footer className="rounded-2xl border border-slate-200/80 bg-white p-4 text-center shadow-2xs space-y-2.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Informasi 1621F&amp;B Group
+            </p>
+            <nav
+              aria-label="Informasi Pelanggan 1621F&B Group"
+              className="flex flex-wrap items-center justify-center gap-2"
+            >
+              <Link
+                href="/"
+                className="inline-flex min-h-11 items-center rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-[#EBF5FF] hover:text-[#1E88E5]"
+              >
+                Profil Grup
+              </Link>
+              <Link
+                href="/faq"
+                className="inline-flex min-h-11 items-center rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-[#EBF5FF] hover:text-[#1E88E5]"
+              >
+                FAQ
+              </Link>
+              <Link
+                href="/ketentuan-refund"
+                className="inline-flex min-h-11 items-center rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-[#EBF5FF] hover:text-[#1E88E5]"
+              >
+                Ketentuan Refund
+              </Link>
+              <Link
+                href="/syarat-ketentuan"
+                className="inline-flex min-h-11 items-center rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-[#EBF5FF] hover:text-[#1E88E5]"
+              >
+                Syarat &amp; Ketentuan
+              </Link>
+              <Link
+                href="/kontak"
+                className="inline-flex min-h-11 items-center rounded-xl bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-[#EBF5FF] hover:text-[#1E88E5]"
+              >
+                Kontak
+              </Link>
+            </nav>
+          </footer>
         </div>
       </div>
     </div>

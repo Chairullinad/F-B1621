@@ -31,6 +31,7 @@ import type {
   PurchaseOrderRow,
   StockMovementRow,
   StockOpnameItemJson,
+  StockOpnamePhase,
   StockOpnameRow,
   StockTransferRow,
   SupplierRow,
@@ -38,7 +39,7 @@ import type {
   WarehouseLocation,
   WasteLogRow,
 } from "@/lib/types/database";
-import { requireStaffRole, type ActionResult } from "./auth";
+import { requireStaffRole, type ActionResult, type AuthenticatedStaff } from "./auth";
 
 function makeRefCode(prefix: string, dateYmd?: string): string {
   const ymd = (dateYmd ?? toWibDateString()).slice(2, 10).replace(/-/g, "");
@@ -217,6 +218,11 @@ export interface InventoryPageData {
   >;
 }
 
+export interface AddIngredientPageData {
+  ingredients: IngredientRow[];
+  categories: string[];
+}
+
 const DEFAULT_INGREDIENT_CATEGORIES = [
   "Sayur & Bumbu",
   "Daging & Ayam",
@@ -233,6 +239,22 @@ const DEFAULT_SUPPLIER_CATEGORIES = [
   "Sembako & Bumbu",
   "Packaging & Kemasan",
 ] as const;
+
+function normalizeIngredientRow(row: Record<string, unknown>): IngredientRow {
+  const base = row as unknown as IngredientRow;
+  const currentStock = Number(row.current_stock ?? 0);
+  return {
+    ...base,
+    current_stock: currentStock,
+    min_stock: Number(row.min_stock ?? 0),
+    unit_cost: Number(row.unit_cost ?? 0),
+    storage_stock: (row.storage_stock as IngredientStorageStock) ?? {
+      gudang: currentStock,
+      dapur: 0,
+      bar: 0,
+    },
+  };
+}
 
 async function fetchInventoryCategoriesForOutlet(params: {
   admin: ReturnType<typeof createSupabaseAdminClient>;
@@ -307,17 +329,9 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
       .eq("outlet_id", staff.outletId),
   ]);
 
-  const ingredients: IngredientRow[] = (ingRes.data ?? []).map((row) => ({
-    ...(row as IngredientRow),
-    current_stock: Number(row.current_stock),
-    min_stock: Number(row.min_stock),
-    unit_cost: Number(row.unit_cost),
-    storage_stock: (row.storage_stock as IngredientStorageStock) ?? {
-      gudang: Number(row.current_stock),
-      dapur: 0,
-      bar: 0,
-    },
-  }));
+  const ingredients: IngredientRow[] = (
+    (ingRes.data ?? []) as Array<Record<string, unknown>>
+  ).map(normalizeIngredientRow);
 
   const categories = await fetchInventoryCategoriesForOutlet({
     admin,
@@ -600,6 +614,33 @@ export async function deleteInventoryCategoryAction(
   };
 }
 
+export async function getAddIngredientPageData(): Promise<AddIngredientPageData> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const admin = createSupabaseAdminClient();
+
+  const { data } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .order("name", { ascending: true });
+
+  const ingredients: IngredientRow[] = (
+    (data ?? []) as Array<Record<string, unknown>>
+  ).map(normalizeIngredientRow);
+
+  const categories = Array.from(
+    new Set([
+      ...DEFAULT_INGREDIENT_CATEGORIES,
+      ...ingredients
+        .map((item) => item.category.trim())
+        .filter((cat) => cat.length > 0),
+    ])
+  ).sort((a, b) => a.localeCompare(b, "id"));
+
+  return { ingredients, categories };
+}
+
 const createIngredientSchema = z.object({
   name: z.string().trim().min(2, "Nama bahan minimal 2 karakter.").max(80),
   category: z.string().trim().min(2).max(50),
@@ -723,6 +764,7 @@ export async function createIngredientAction(
   }
 
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
   revalidatePath("/dashboard");
   return {
     ok: true,
@@ -1951,8 +1993,9 @@ export interface StockOpnamePageData {
   currentRole: string;
 }
 
-export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+export async function getStockOpnamePageDataForStaff(
+  staff: Pick<AuthenticatedStaff, "outletId" | "role">
+): Promise<StockOpnamePageData> {
   const admin = createSupabaseAdminClient();
 
   const [ingRes, opnRes] = await Promise.all([
@@ -1994,12 +2037,21 @@ export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
     outletId: staff.outletId,
     ingredients,
     unsyncedCount: ingredients.filter((i) => !i.is_synced).length,
-    opnames: (opnRes.data ?? []) as StockOpnameRow[],
+    opnames: ((opnRes.data ?? []) as StockOpnameRow[]).map((opn) => ({
+      ...opn,
+      opname_phase: opn.opname_phase ?? "general",
+    })),
     currentRole: staff.role,
   };
 }
 
+export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  return getStockOpnamePageDataForStaff(staff);
+}
+
 const submitOpnameSchema = z.object({
+  opnamePhase: z.enum(["opening", "closing", "general"]).optional(),
   counts: z
     .array(
       z.object({
@@ -2115,10 +2167,10 @@ async function applyApprovedOpnameToIngredients(params: {
   return updatedCount;
 }
 
-export async function submitBlindStockOpnameAction(
+export async function submitBlindStockOpnameForStaff(
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role" | "fullName">,
   input: z.infer<typeof submitOpnameSchema>
-): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+): Promise<ActionResult & { opnameId?: string; opnameNo?: string }> {
   const parsed = submitOpnameSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -2194,24 +2246,36 @@ export async function submitBlindStockOpnameAction(
   const shouldAutoApprove =
     Boolean(parsed.data.autoApprove) && staff.role === "owner";
 
-  const opnameNo = makeRefCode("OPN");
+  const opnamePhase: StockOpnamePhase = parsed.data.opnamePhase ?? "general";
+  const opnamePrefix =
+    opnamePhase === "opening"
+      ? "OPN-AWL"
+      : opnamePhase === "closing"
+        ? "OPN-AKH"
+        : "OPN";
+  const opnameNo = makeRefCode(opnamePrefix);
   const nowIso = new Date().toISOString();
-  const { error } = await admin.from("stock_opnames").insert({
-    outlet_id: staff.outletId,
-    opname_no: opnameNo,
-    opname_date: nowIso.slice(0, 10),
-    status: shouldAutoApprove ? "approved" : "waiting_approval",
-    items_json: itemsJson,
-    total_variance_amount: totalVarianceAmount,
-    notes: parsed.data.notes ?? null,
-    photo_evidence_note: parsed.data.photoEvidenceNote ?? "Foto bukti opname terlampir",
-    digital_signature: parsed.data.digitalSignature,
-    submitted_by_name: staff.fullName,
-    created_by: staff.userId,
-    ...(shouldAutoApprove
-      ? { approved_by: staff.userId, approved_at: nowIso }
-      : {}),
-  });
+  const { data: insertedRow, error } = await admin
+    .from("stock_opnames")
+    .insert({
+      outlet_id: staff.outletId,
+      opname_no: opnameNo,
+      opname_date: nowIso.slice(0, 10),
+      opname_phase: opnamePhase,
+      status: shouldAutoApprove ? "approved" : "waiting_approval",
+      items_json: itemsJson,
+      total_variance_amount: totalVarianceAmount,
+      notes: parsed.data.notes ?? null,
+      photo_evidence_note: parsed.data.photoEvidenceNote ?? "Foto bukti opname terlampir",
+      digital_signature: parsed.data.digitalSignature,
+      submitted_by_name: staff.fullName,
+      created_by: staff.userId,
+      ...(shouldAutoApprove
+        ? { approved_by: staff.userId, approved_at: nowIso }
+        : {}),
+    })
+    .select("id")
+    .single();
 
   if (error) {
     return {
@@ -2239,17 +2303,34 @@ export async function submitBlindStockOpnameAction(
   revalidatePath("/dashboard");
   return {
     ok: true,
+    opnameId: insertedRow ? String(insertedRow.id) : undefined,
+    opnameNo,
     message: shouldAutoApprove
       ? `Stock Opname ${opnameNo} disubmit & stok bahan baku (Total + Gudang/Dapur/Bar) langsung disinkronkan!`
       : `Stock Opname ${opnameNo} berhasil disubmit dan menunggu approval Owner.`,
   };
 }
 
-export async function approveOrRejectStockOpnameAction(input: {
-  opnameId: string;
-  decision: "approved" | "rejected";
-}): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner"]);
+export async function submitBlindStockOpnameAction(
+  input: z.infer<typeof submitOpnameSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  return submitBlindStockOpnameForStaff(staff, input);
+}
+
+export async function reviewStockOpnameForStaff(
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role">,
+  input: {
+    opnameId: string;
+    decision: "approved" | "rejected";
+  }
+): Promise<ActionResult> {
+  if (staff.role !== "owner") {
+    return {
+      ok: false,
+      message: "Hanya Owner yang dapat menyetujui atau menolak Stock Opname.",
+    };
+  }
   const admin = createSupabaseAdminClient();
 
   const { data: opname, error: fetchErr } = await admin
@@ -2317,6 +2398,14 @@ export async function approveOrRejectStockOpnameAction(input: {
     ok: true,
     message: `Stock Opname ${opname.opname_no} di-approve! Stok total, rincian Gudang/Dapur/Bar, Stok Menu & jurnal akuntansi telah disinkronkan otomatis.`,
   };
+}
+
+export async function approveOrRejectStockOpnameAction(input: {
+  opnameId: string;
+  decision: "approved" | "rejected";
+}): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner"]);
+  return reviewStockOpnameForStaff(staff, input);
 }
 
 /**
@@ -2431,8 +2520,9 @@ export interface WastePageData {
   totalRevenueMonth: number;
 }
 
-export async function getWastePageData(): Promise<WastePageData> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+export async function getWastePageDataForStaff(
+  staff: Pick<AuthenticatedStaff, "outletId">
+): Promise<WastePageData> {
   const admin = createSupabaseAdminClient();
 
   const [ingRes, wasteRes, journalsRes] = await Promise.all([
@@ -2477,6 +2567,11 @@ export async function getWastePageData(): Promise<WastePageData> {
   };
 }
 
+export async function getWastePageData(): Promise<WastePageData> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  return getWastePageDataForStaff(staff);
+}
+
 const recordWasteSchema = z.object({
   ingredientId: z.string().uuid(),
   location: warehouseLocationSchema.default("Gudang Utama"),
@@ -2485,10 +2580,10 @@ const recordWasteSchema = z.object({
   notes: z.string().trim().max(200).optional(),
 });
 
-export async function recordWasteAction(
-  input: z.infer<typeof recordWasteSchema>
+export async function recordWasteForStaff(
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "fullName">,
+  input: z.input<typeof recordWasteSchema>
 ): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
   const parsed = recordWasteSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -2589,6 +2684,13 @@ export async function recordWasteAction(
     ok: true,
     message: `Waste ${ing.name} (${qty} ${ing.unit}) tercatat. Stok berkurang & Jurnal Beban Waste Rp ${costAmount.toLocaleString("id-ID")} tercatat otomatis.`,
   };
+}
+
+export async function recordWasteAction(
+  input: z.input<typeof recordWasteSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  return recordWasteForStaff(staff, input);
 }
 
 // ============================================================================

@@ -15,6 +15,7 @@ import {
   validateStaffDeletion,
 } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { getApiStaffContext } from "@/lib/supabase/api-staff-context";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type {
   PermissionKey,
@@ -276,6 +277,10 @@ const loadCurrentStaffSessionCached = cache(
 );
 
 export async function getCurrentStaffSession(): Promise<AuthenticatedStaff | null> {
+  const apiStaff = getApiStaffContext();
+  if (apiStaff) {
+    return apiStaff;
+  }
   return loadCurrentStaffSessionCached();
 }
 

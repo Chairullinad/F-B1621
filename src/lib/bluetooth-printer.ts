@@ -1,7 +1,10 @@
 "use client";
 
 import { encodeEscPosBytesToBase64 } from "./escpos";
-import { selectMatchingPermittedBluetoothDevice } from "./printers";
+import {
+  resolveAutoReconnectDelayMs,
+  selectMatchingPermittedBluetoothDevice,
+} from "./printers";
 
 interface BluetoothCharacteristicPropertiesLike {
   write?: boolean;
@@ -143,12 +146,38 @@ interface ActivePrinterConnection {
 const stationConnections = new Map<string, ActivePrinterConnection>();
 const stationDevices = new Map<string, BluetoothDeviceLike>();
 const knownDevicesById = new Map<string, BluetoothDeviceLike>();
+const knownReconnectTargetsByStationId = new Map<string, StationReconnectTarget>();
 const manualDisconnectedStations = new Set<string>();
 const disconnectListenerCleanupByDeviceId = new Map<string, () => void>();
 const stationStates = new Map<string, BluetoothPrinterState>();
+const autoReconnectTimersByStationId = new Map<
+  string,
+  ReturnType<typeof setTimeout>
+>();
+const suppressAutoReconnectDeviceIds = new Set<string>();
 
 let lastActivePhysicalDeviceId: string | null = null;
 let gattOperationQueue: Promise<unknown> = Promise.resolve();
+
+function clearAutoReconnectTimer(stationId: string): void {
+  const existingTimer = autoReconnectTimersByStationId.get(stationId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    autoReconnectTimersByStationId.delete(stationId);
+  }
+}
+
+export function getManuallyDisconnectedStationIds(): ReadonlySet<string> {
+  return new Set(manualDisconnectedStations);
+}
+
+export function getKnownMemoryStationIds(): ReadonlySet<string> {
+  const ids = new Set<string>(stationDevices.keys());
+  for (const stationId of knownReconnectTargetsByStationId.keys()) {
+    ids.add(stationId);
+  }
+  return ids;
+}
 
 const defaultStateListeners = new Set<(state: BluetoothPrinterState) => void>();
 const multiStateListeners = new Set<
@@ -389,21 +418,84 @@ async function resolveWritableCharacteristic(
   );
 }
 
+function scheduleStationAutoReconnect(
+  stationId: string,
+  device: BluetoothDeviceLike,
+  attempt = 0
+): void {
+  clearAutoReconnectTimer(stationId);
+  if (manualDisconnectedStations.has(stationId)) {
+    return;
+  }
+
+  const delayMs = resolveAutoReconnectDelayMs(attempt);
+  if (delayMs === null) {
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    autoReconnectTimersByStationId.delete(stationId);
+    if (manualDisconnectedStations.has(stationId)) return;
+    if (stationConnections.get(stationId)?.device.gatt?.connected) return;
+
+    void enqueueBluetoothOperation(async () => {
+      if (manualDisconnectedStations.has(stationId)) return;
+      if (stationConnections.get(stationId)?.device.gatt?.connected) return;
+
+      try {
+        await attachStationDeviceConnection(stationId, device, {
+          allowSwapOtherGatt: false,
+          maxConnectAttempts: 2,
+        });
+      } catch {
+        if (typeof device.watchAdvertisements === "function") {
+          try {
+            await wakeDeviceViaAdvertisementIfSupported(device, 1200);
+            await delay(120);
+            await attachStationDeviceConnection(stationId, device, {
+              allowSwapOtherGatt: false,
+              maxConnectAttempts: 1,
+            });
+            return;
+          } catch {
+            // Jadwalkan percobaan backoff berikutnya
+          }
+        }
+        scheduleStationAutoReconnect(stationId, device, attempt + 1);
+      }
+    });
+  }, delayMs);
+
+  autoReconnectTimersByStationId.set(stationId, timer);
+}
+
 function registerDeviceDisconnectListener(device: BluetoothDeviceLike): void {
   if (disconnectListenerCleanupByDeviceId.has(device.id)) {
     return;
   }
 
   const onDisconnect = () => {
+    const affectedSlots: string[] = [];
     for (const [slotId, activeConn] of stationConnections.entries()) {
       if (activeConn.device.id === device.id) {
         stationConnections.delete(slotId);
+        affectedSlots.push(slotId);
         // Pertahankan info deviceId/deviceName untuk reconnect otomatis berikutnya
         notifyStationState(slotId, {
           status: "disconnected",
           deviceId: device.id,
           deviceName: activeConn.deviceName,
         });
+      }
+    }
+
+    if (suppressAutoReconnectDeviceIds.has(device.id)) {
+      return;
+    }
+
+    for (const slotId of affectedSlots) {
+      if (!manualDisconnectedStations.has(slotId)) {
+        scheduleStationAutoReconnect(slotId, device, 0);
       }
     }
   };
@@ -435,7 +527,7 @@ async function connectGattWithRetry(
     } catch (err) {
       lastError = err;
       if (attempt < maxAttempts) {
-        await delay(attempt === 1 ? 260 : 600);
+        await delay(attempt === 1 ? 300 : attempt === 2 ? 700 : 1000);
       }
     }
   }
@@ -445,13 +537,25 @@ async function connectGattWithRetry(
     : new Error("Gagal menyambungkan kembali ke printer Bluetooth.");
 }
 
+interface EvictedGattSession {
+  stationId: string;
+  device: BluetoothDeviceLike;
+}
+
 async function attachStationDeviceConnection(
   stationId: string,
-  device: BluetoothDeviceLike
+  device: BluetoothDeviceLike,
+  options?: {
+    allowSwapOtherGatt?: boolean;
+    maxConnectAttempts?: number;
+    onEvictOtherConnections?: (evicted: EvictedGattSession[]) => void;
+  }
 ): Promise<ActivePrinterConnection> {
   if (!device.gatt) {
     throw new Error("Perangkat Bluetooth ini tidak mendukung koneksi GATT BLE.");
   }
+
+  clearAutoReconnectTimer(stationId);
 
   // Jika sudah ada station lain yang tersambung aktif ke device fisik yang sama, gunakan koneksi GATT tersebut
   for (const active of stationConnections.values()) {
@@ -475,28 +579,45 @@ async function attachStationDeviceConnection(
     }
   }
 
+  const maxConnectAttempts = options?.maxConnectAttempts ?? 2;
   let server: BluetoothRemoteGATTServerLike;
   try {
-    server = await connectGattWithRetry(device, 2);
+    server = await connectGattWithRetry(device, maxConnectAttempts);
   } catch (initialErr) {
-    // Sebagian tablet Android / chip BLE hanya stabil 1 koneksi GATT aktif sekaligus.
-    // Jika gagal membuka GATT ke printer ini sementara printer fisik lain masih memegang GATT,
-    // bebaskan GATT printer lain yang sedang idle lalu coba sambungkan ulang sekali lagi.
-    const otherActivePhysical = Array.from(stationConnections.values()).filter(
-      (conn) => conn.device.id !== device.id && conn.device.gatt?.connected
-    );
-    if (otherActivePhysical.length === 0) {
+    // Hanya lepas sementara GATT printer lain saat sedang mencetak aktif (bukan saat auto-reconnect background)
+    if (!options?.allowSwapOtherGatt) {
       throw initialErr;
     }
-    for (const other of otherActivePhysical) {
+
+    const otherEntries = Array.from(stationConnections.entries()).filter(
+      ([, conn]) => conn.device.id !== device.id && conn.device.gatt?.connected
+    );
+    if (otherEntries.length === 0) {
+      throw initialErr;
+    }
+
+    const evictedSessions: EvictedGattSession[] = otherEntries.map(
+      ([evictedSlotId, conn]) => ({
+        stationId: evictedSlotId,
+        device: conn.device,
+      })
+    );
+    options.onEvictOtherConnections?.(evictedSessions);
+
+    for (const [, other] of otherEntries) {
+      suppressAutoReconnectDeviceIds.add(other.device.id);
       try {
         other.device.gatt?.disconnect();
       } catch {
         // Abaikan error pemutusan GATT sebelumnya
+      } finally {
+        setTimeout(() => {
+          suppressAutoReconnectDeviceIds.delete(other.device.id);
+        }, 400);
       }
     }
-    await delay(240);
-    server = await connectGattWithRetry(device, 2);
+    await delay(280);
+    server = await connectGattWithRetry(device, maxConnectAttempts);
   }
   const characteristic = await resolveWritableCharacteristic(server);
   const deviceName = device.name?.trim() || "Printer Thermal Bluetooth";
@@ -699,6 +820,7 @@ export async function reconnectStationPrintersWithReport(
     let savedTargetCount = 0;
 
     for (const target of targets) {
+      knownReconnectTargetsByStationId.set(target.stationId, target);
       if (manualDisconnectedStations.has(target.stationId)) {
         continue;
       }
@@ -748,14 +870,20 @@ export async function reconnectStationPrintersWithReport(
       });
 
       try {
-        await attachStationDeviceConnection(target.stationId, matched);
+        await attachStationDeviceConnection(target.stationId, matched, {
+          allowSwapOtherGatt: false,
+          maxConnectAttempts: 2,
+        });
         connectedCount += 1;
       } catch {
         if (typeof matched.watchAdvertisements === "function") {
           try {
             await wakeDeviceViaAdvertisementIfSupported(matched, 1500);
-            await delay(80);
-            await attachStationDeviceConnection(target.stationId, matched);
+            await delay(140);
+            await attachStationDeviceConnection(target.stationId, matched, {
+              allowSwapOtherGatt: false,
+              maxConnectAttempts: 1,
+            });
             connectedCount += 1;
             continue;
           } catch {
@@ -853,6 +981,7 @@ export async function connectBluetoothPrinter(): Promise<BluetoothPrinterState> 
 }
 
 export function disconnectBluetoothPrinterForStation(stationId: string): void {
+  clearAutoReconnectTimer(stationId);
   manualDisconnectedStations.add(stationId);
   const targetConn = stationConnections.get(stationId);
   stationConnections.delete(stationId);
@@ -869,10 +998,15 @@ export function disconnectBluetoothPrinterForStation(stationId: string): void {
     (conn) => conn.device.id === deviceId
   );
   if (!stillUsedElsewhere && targetConn.device.gatt?.connected) {
+    suppressAutoReconnectDeviceIds.add(deviceId);
     try {
       targetConn.device.gatt.disconnect();
     } catch {
       // Abaikan error saat memutus GATT
+    } finally {
+      setTimeout(() => {
+        suppressAutoReconnectDeviceIds.delete(deviceId);
+      }, 400);
     }
   }
 }
@@ -958,9 +1092,12 @@ async function ensureStationReadyForPrint(
     promptIfDisconnected?: boolean;
     btDeviceId?: string | null;
     btDeviceName?: string | null;
+    allowSwapOtherGatt?: boolean;
+    onEvictOtherConnections?: (evicted: EvictedGattSession[]) => void;
   }
 ): Promise<ActivePrinterConnection> {
   manualDisconnectedStations.delete(stationId);
+  clearAutoReconnectTimer(stationId);
 
   let connection = stationConnections.get(stationId);
   if (connection?.device.gatt?.connected) {
@@ -978,10 +1115,33 @@ async function ensureStationReadyForPrint(
 
   if (targetDevice) {
     try {
-      connection = await attachStationDeviceConnection(stationId, targetDevice);
+      connection = await attachStationDeviceConnection(stationId, targetDevice, {
+        allowSwapOtherGatt: options?.allowSwapOtherGatt ?? false,
+        maxConnectAttempts: 3,
+        onEvictOtherConnections: options?.onEvictOtherConnections,
+      });
       return connection;
     } catch {
-      connection = undefined;
+      if (typeof targetDevice.watchAdvertisements === "function") {
+        try {
+          await wakeDeviceViaAdvertisementIfSupported(targetDevice, 1400);
+          await delay(120);
+          connection = await attachStationDeviceConnection(
+            stationId,
+            targetDevice,
+            {
+              allowSwapOtherGatt: options?.allowSwapOtherGatt ?? false,
+              maxConnectAttempts: 2,
+              onEvictOtherConnections: options?.onEvictOtherConnections,
+            }
+          );
+          return connection;
+        } catch {
+          connection = undefined;
+        }
+      } else {
+        connection = undefined;
+      }
     }
   }
 
@@ -998,7 +1158,11 @@ async function ensureStationReadyForPrint(
       acceptAllDevices: true,
       optionalServices: KNOWN_THERMAL_SERVICE_UUIDS,
     });
-    connection = await attachStationDeviceConnection(stationId, picked);
+    connection = await attachStationDeviceConnection(stationId, picked, {
+      allowSwapOtherGatt: options?.allowSwapOtherGatt ?? false,
+      maxConnectAttempts: 2,
+      onEvictOtherConnections: options?.onEvictOtherConnections,
+    });
     return connection;
   }
 
@@ -1014,6 +1178,8 @@ async function executeStationPrintInternal(
     promptIfDisconnected?: boolean;
     btDeviceId?: string | null;
     btDeviceName?: string | null;
+    allowSwapOtherGatt?: boolean;
+    onEvictOtherConnections?: (evicted: EvictedGattSession[]) => void;
   }
 ): Promise<{ deviceName: string }> {
   let connection = await ensureStationReadyForPrint(stationId, options);
@@ -1023,7 +1189,7 @@ async function executeStationPrintInternal(
     lastActivePhysicalDeviceId &&
     lastActivePhysicalDeviceId !== connection.device.id
   ) {
-    await delay(140);
+    await delay(180);
   }
 
   notifyStationState(stationId, {
@@ -1034,24 +1200,39 @@ async function executeStationPrintInternal(
 
   try {
     try {
-      // Chunk konservatif 48 byte + jeda 24ms agar buffer RX printer BLE tidak overflow
-      await sendChunkedPayload(connection.characteristic, bytes, 48, 24);
+      // Chunk 20 byte (MTU standar BLE Android/RPP02N) + jeda 28ms agar tahan sinyal dapur & tidak overflow
+      await sendChunkedPayload(connection.characteristic, bytes, 20, 28);
     } catch {
-      // Bila terputus di tengah atau MTU lebih kecil (20 byte), sambung ulang GATT & ulangi secara aman
-      if (connection.device.gatt && !connection.device.gatt.connected) {
-        await delay(260);
+      // Bila terputus di tengah (atau GATT nyangkut), lepas bersih lalu sambung ulang GATT sebelum mengulang
+      if (connection.device.gatt?.connected) {
+        suppressAutoReconnectDeviceIds.add(connection.device.id);
+        try {
+          connection.device.gatt.disconnect();
+        } catch {
+          // Abaikan error saat melepas GATT lama
+        } finally {
+          setTimeout(() => {
+            suppressAutoReconnectDeviceIds.delete(connection.device.id);
+          }, 400);
+        }
       }
+      await delay(350);
       connection = await attachStationDeviceConnection(
         stationId,
-        connection.device
+        connection.device,
+        {
+          allowSwapOtherGatt: options?.allowSwapOtherGatt ?? false,
+          maxConnectAttempts: 3,
+          onEvictOtherConnections: options?.onEvictOtherConnections,
+        }
       );
-      await delay(120);
-      await sendChunkedPayload(connection.characteristic, bytes, 20, 36);
+      await delay(150);
+      await sendChunkedPayload(connection.characteristic, bytes, 20, 40);
     }
 
     lastActivePhysicalDeviceId = connection.device.id;
     // Biarkan buffer printer selesai menarik data sebelum melepas antrean ke station lain
-    await delay(150);
+    await delay(220);
 
     return { deviceName: connection.deviceName };
   } finally {
@@ -1102,15 +1283,29 @@ export async function printOrderToStations(
 
   return enqueueBluetoothOperation(async () => {
     const outcomes: StationPrintOutcome[] = [];
+    const evictedSessions = new Map<string, BluetoothDeviceLike>();
+
     for (let i = 0; i < jobs.length; i += 1) {
       const job = jobs[i];
       if (!job) continue;
+
+      knownReconnectTargetsByStationId.set(job.stationId, {
+        stationId: job.stationId,
+        btDeviceId: job.btDeviceId,
+        btDeviceName: job.btDeviceName,
+      });
 
       try {
         const res = await executeStationPrintInternal(job.stationId, job.bytes, {
           promptIfDisconnected: jobs.length === 1,
           btDeviceId: job.btDeviceId,
           btDeviceName: job.btDeviceName,
+          allowSwapOtherGatt: jobs.length > 1,
+          onEvictOtherConnections: (evictedList) => {
+            for (const item of evictedList) {
+              evictedSessions.set(item.stationId, item.device);
+            }
+          },
         });
         outcomes.push({
           stationId: job.stationId,
@@ -1131,7 +1326,26 @@ export async function printOrderToStations(
       }
 
       if (i + 1 < jobs.length) {
-        await delay(240);
+        await delay(300);
+      }
+    }
+
+    // Jika printer sebelumnya dilepas sementara demi single-GATT swap, sambungkan kembali otomatis
+    if (evictedSessions.size > 0) {
+      await delay(280);
+      for (const [evictedStationId, evictedDevice] of evictedSessions.entries()) {
+        if (manualDisconnectedStations.has(evictedStationId)) continue;
+        if (stationConnections.get(evictedStationId)?.device.gatt?.connected) {
+          continue;
+        }
+        try {
+          await attachStationDeviceConnection(evictedStationId, evictedDevice, {
+            allowSwapOtherGatt: false,
+            maxConnectAttempts: 2,
+          });
+        } catch {
+          scheduleStationAutoReconnect(evictedStationId, evictedDevice, 0);
+        }
       }
     }
 

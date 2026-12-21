@@ -436,22 +436,34 @@ export function InventoryManager({
   return (
     <div className="space-y-5 bg-[#F4F7FA] dark:bg-slate-950 -m-4 md:-m-6 p-4 md:p-6 min-h-screen font-sans text-slate-800 dark:text-slate-100">
       {/* Breadcrumb & Header ala ESB POSLite */}
-      <div>
-        <div className="text-[12px] text-slate-400 font-medium">
-          <Link href="/dashboard" className="hover:text-[#1E88E5]">
-            Beranda
-          </Link>{" "}
-          &gt;{" "}
-          <span className="text-slate-600 dark:text-slate-300">
-            Bahan Baku &amp; Resep (BOM)
-          </span>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="text-[12px] text-slate-400 font-medium">
+            <Link href="/dashboard" className="hover:text-[#1E88E5]">
+              Beranda
+            </Link>{" "}
+            &gt;{" "}
+            <span className="text-slate-600 dark:text-slate-300">
+              Bahan Baku &amp; Resep (BOM)
+            </span>
+          </div>
+          <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100 mt-1">
+            Bahan Baku Gudang &amp; Resep Menu (BOM)
+          </h1>
+          <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Kelola stok bahan baku, komposisi resep per porsi (auto-deduct saat pesanan dibayar), dan kartu mutasi stok.
+          </p>
         </div>
-        <h1 className="text-[20px] font-bold text-slate-800 dark:text-slate-100 mt-1">
-          Bahan Baku Gudang &amp; Resep Menu (BOM)
-        </h1>
-        <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
-          Kelola stok bahan baku, komposisi resep per porsi (auto-deduct saat pesanan dibayar), dan kartu mutasi stok.
-        </p>
+
+        <Link href="/dashboard/inventory/tambah">
+          <Button
+            type="button"
+            className="min-h-11 gap-1.5 bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            Tambah Bahan Baku
+          </Button>
+        </Link>
       </div>
 
       {/* Alert Banner Bahan di Bawah Minimum */}

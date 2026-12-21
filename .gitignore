@@ -47,3 +47,13 @@ supabase/.temp
 # local-only agent changelog (tidak di-push ke GitHub)
 LOCAL_CHANGELOG.md
 
+# Kotlin Multiplatform / Android mobile build & local config
+mobile/.gradle/
+mobile/.kotlin/
+mobile/.idea/
+mobile/local.properties
+mobile/**/build/
+mobile/**/*.iml
+mobile/**/*.jks
+mobile/**/*.keystore
+
