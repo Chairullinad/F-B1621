@@ -533,7 +533,8 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
     normalized === "/dashboard/audit" ||
     normalized.startsWith("/dashboard/audit/") ||
     normalized === "/dashboard/gudang-umum" ||
-    normalized.startsWith("/dashboard/gudang-umum/")
+    normalized.startsWith("/dashboard/gudang-umum/") ||
+    normalized === "/dashboard/inventory/tambah"
   );
 }
 

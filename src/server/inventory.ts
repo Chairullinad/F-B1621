@@ -2,7 +2,13 @@
 
 import { revalidatePath, unstable_cache } from "next/cache";
 import { z } from "zod";
-import { calculateEffectiveUnitHpp } from "@/lib/central-warehouse";
+import {
+  calculateEffectiveUnitHpp,
+  calculateWeightedAverageUnitCost,
+  computeStockAfterDelta,
+  roundStockQty,
+  WAREHOUSE_UNITS,
+} from "@/lib/central-warehouse";
 import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import {
   applyLocationStockDelta,
@@ -12,6 +18,7 @@ import {
   sumStorageStock,
 } from "@/lib/inventory-sync";
 import { roundRupiah } from "@/lib/money";
+import { resolveWritableOutletId } from "@/lib/outlets";
 import {
   computeDefaultDueDateWib,
   formatSupplierPaymentTermLabel,
@@ -21,8 +28,11 @@ import {
 } from "@/lib/supplier-po";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
+  CentralIngredientRow,
+  CentralInventoryCategoryRow,
   IngredientRow,
   IngredientStorageStock,
+  IngredientUnit,
   InventoryCategoryRow,
   InventoryCategoryScope,
   ProductRecipeRow,
@@ -220,6 +230,15 @@ export interface InventoryPageData {
 }
 
 export interface AddIngredientPageData {
+  pricingSchemaReady: boolean;
+  canManageCentral: boolean;
+  activeOutletId: string | null;
+  activeOutletName: string;
+  outlets: Array<{ id: string; name: string }>;
+  centralCategories: CentralInventoryCategoryRow[];
+  centralIngredients: CentralIngredientRow[];
+  outletCategories: InventoryCategoryRow[];
+  outletIngredients: IngredientRow[];
   ingredients: IngredientRow[];
   categories: string[];
 }
@@ -244,11 +263,20 @@ const DEFAULT_SUPPLIER_CATEGORIES = [
 function normalizeIngredientRow(row: Record<string, unknown>): IngredientRow {
   const base = row as unknown as IngredientRow;
   const currentStock = Number(row.current_stock ?? 0);
+  const unitCost = Number(row.unit_cost ?? 0);
   return {
     ...base,
     current_stock: currentStock,
     min_stock: Number(row.min_stock ?? 0),
-    unit_cost: Number(row.unit_cost ?? 0),
+    unit_cost: unitCost,
+    purchase_price:
+      row.purchase_price !== undefined && row.purchase_price !== null
+        ? Number(row.purchase_price)
+        : unitCost,
+    purchase_discount: Number(row.purchase_discount ?? 0),
+    shipping_cost: Number(row.shipping_cost ?? 0),
+    ppn_amount: Number(row.ppn_amount ?? 0),
+    selling_price: Number(row.selling_price ?? 0),
     storage_stock: (row.storage_stock as IngredientStorageStock) ?? {
       gudang: currentStock,
       dapur: 0,
@@ -405,8 +433,28 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
   };
 }
 
+function canStaffManageOutletTarget(
+  staff: Pick<AuthenticatedStaff, "role" | "outletId" | "selectedOutletId" | "customPermissions">,
+  requestedOutletId?: string | null
+): string | null {
+  const canManageCentral =
+    staff.role === "owner" ||
+    Boolean(staff.customPermissions?.gudang_umum ?? staff.role === "warehouse");
+  const requested = requestedOutletId?.trim() || null;
+  if (canManageCentral && requested) {
+    return requested;
+  }
+  return resolveWritableOutletId({
+    role: staff.role,
+    assignedOutletId: staff.outletId,
+    selectedOutletId: staff.selectedOutletId,
+    requestedOutletId,
+  });
+}
+
 const createInventoryCategorySchema = z.object({
   scope: z.enum(["ingredient", "supplier"]),
+  outletId: z.string().uuid().optional().nullable(),
   name: z
     .string()
     .trim()
@@ -427,13 +475,18 @@ export async function createInventoryCategoryAction(
     };
   }
 
+  const targetOutletId = canStaffManageOutletTarget(staff, parsed.data.outletId);
+  if (!targetOutletId) {
+    return { ok: false, message: "Anda tidak memiliki izin mengubah kategori outlet lain." };
+  }
+
   const admin = createSupabaseAdminClient();
   const cleanName = parsed.data.name;
 
   const { data: existingRows, error: checkErr } = await admin
     .from("inventory_categories")
     .select("id, name")
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .eq("scope", parsed.data.scope)
     .is("deleted_at", null);
 
@@ -462,7 +515,7 @@ export async function createInventoryCategoryAction(
   const { data: created, error } = await admin
     .from("inventory_categories")
     .insert({
-      outlet_id: staff.outletId,
+      outlet_id: targetOutletId,
       scope: parsed.data.scope,
       name: cleanName,
       sort_order: (existingRows?.length ?? 0) + 1,
@@ -479,6 +532,7 @@ export async function createInventoryCategoryAction(
   }
 
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
   revalidatePath("/dashboard/supplier");
   revalidatePath("/dashboard/opname");
   return {
@@ -490,6 +544,7 @@ export async function createInventoryCategoryAction(
 
 const updateInventoryCategorySchema = z.object({
   id: z.string().uuid("ID kategori tidak valid."),
+  outletId: z.string().uuid().optional().nullable(),
   name: z
     .string()
     .trim()
@@ -510,6 +565,11 @@ export async function updateInventoryCategoryAction(
     };
   }
 
+  const targetOutletId = canStaffManageOutletTarget(staff, parsed.data.outletId);
+  if (!targetOutletId) {
+    return { ok: false, message: "Anda tidak memiliki izin mengubah kategori outlet lain." };
+  }
+
   const admin = createSupabaseAdminClient();
   const cleanName = parsed.data.name;
 
@@ -517,7 +577,7 @@ export async function updateInventoryCategoryAction(
     .from("inventory_categories")
     .select("*")
     .eq("id", parsed.data.id)
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .is("deleted_at", null)
     .maybeSingle();
 
@@ -528,7 +588,7 @@ export async function updateInventoryCategoryAction(
   const { data: siblings } = await admin
     .from("inventory_categories")
     .select("id, name")
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .eq("scope", current.scope)
     .is("deleted_at", null);
 
@@ -549,7 +609,7 @@ export async function updateInventoryCategoryAction(
     .from("inventory_categories")
     .update({ name: cleanName, updated_at: nowIso })
     .eq("id", parsed.data.id)
-    .eq("outlet_id", staff.outletId);
+    .eq("outlet_id", targetOutletId);
 
   if (error) {
     return { ok: false, message: `Gagal memperbarui kategori: ${error.message}` };
@@ -561,11 +621,12 @@ export async function updateInventoryCategoryAction(
   await admin
     .from(targetTable)
     .update({ category: cleanName, updated_at: nowIso })
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .eq("category", String(current.name))
     .is("deleted_at", null);
 
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
   revalidatePath("/dashboard/supplier");
   revalidatePath("/dashboard/opname");
   return {
@@ -576,6 +637,7 @@ export async function updateInventoryCategoryAction(
 
 const deleteInventoryCategorySchema = z.object({
   id: z.string().uuid("ID kategori tidak valid."),
+  outletId: z.string().uuid().optional().nullable(),
 });
 
 export async function deleteInventoryCategoryAction(
@@ -587,12 +649,17 @@ export async function deleteInventoryCategoryAction(
     return { ok: false, message: "ID kategori tidak valid." };
   }
 
+  const targetOutletId = canStaffManageOutletTarget(staff, parsed.data.outletId);
+  if (!targetOutletId) {
+    return { ok: false, message: "Anda tidak memiliki izin menghapus kategori outlet lain." };
+  }
+
   const admin = createSupabaseAdminClient();
   const { data: current } = await admin
     .from("inventory_categories")
     .select("*")
     .eq("id", parsed.data.id)
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .is("deleted_at", null)
     .maybeSingle();
 
@@ -607,13 +674,14 @@ export async function deleteInventoryCategoryAction(
       is_active: false,
     })
     .eq("id", parsed.data.id)
-    .eq("outlet_id", staff.outletId);
+    .eq("outlet_id", targetOutletId);
 
   if (error) {
     return { ok: false, message: `Gagal menghapus kategori: ${error.message}` };
   }
 
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
   revalidatePath("/dashboard/supplier");
   revalidatePath("/dashboard/opname");
   return {
@@ -623,30 +691,797 @@ export async function deleteInventoryCategoryAction(
 }
 
 export async function getAddIngredientPageData(): Promise<AddIngredientPageData> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(["owner", "warehouse"], "inventory");
   const admin = createSupabaseAdminClient();
 
-  const { data } = await admin
-    .from("ingredients")
-    .select("*")
-    .eq("outlet_id", staff.outletId)
-    .is("deleted_at", null)
-    .order("name", { ascending: true });
+  const canManageCentral =
+    staff.role === "owner" ||
+    Boolean(staff.customPermissions?.gudang_umum ?? staff.role === "warehouse");
+  const activeOutletId =
+    staff.role === "owner" ? staff.selectedOutletId : staff.outletId;
 
-  const ingredients: IngredientRow[] = (
-    (data ?? []) as Array<Record<string, unknown>>
+  const [
+    outletsRes,
+    centralCatRes,
+    centralIngRes,
+    outletCatRes,
+    outletIngRes,
+    pricingCheckRes,
+  ] = await Promise.all([
+    admin
+      .from("outlets")
+      .select("id, name")
+      .is("deleted_at", null)
+      .order("created_at", { ascending: true }),
+    canManageCentral
+      ? admin
+          .from("central_inventory_categories")
+          .select("*")
+          .is("deleted_at", null)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    canManageCentral
+      ? admin
+          .from("central_ingredients")
+          .select("*")
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("name", { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    canManageCentral
+      ? admin
+          .from("inventory_categories")
+          .select("*")
+          .eq("scope", "ingredient")
+          .is("deleted_at", null)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true })
+      : admin
+          .from("inventory_categories")
+          .select("*")
+          .eq("outlet_id", staff.outletId)
+          .eq("scope", "ingredient")
+          .is("deleted_at", null)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true }),
+    canManageCentral
+      ? admin
+          .from("ingredients")
+          .select("*")
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("name", { ascending: true })
+      : admin
+          .from("ingredients")
+          .select("*")
+          .eq("outlet_id", staff.outletId)
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("name", { ascending: true }),
+    admin.from("ingredients").select("selling_price").limit(1),
+  ]);
+
+  const outlets = (outletsRes.data ?? []).map((o) => ({
+    id: String(o.id),
+    name: String(o.name),
+  }));
+  const activeOutletName = activeOutletId
+    ? outlets.find((o) => o.id === activeOutletId)?.name ?? "Outlet Aktif"
+    : "Gudang Umum (Pusat)";
+
+  const centralCategories = (centralCatRes.error
+    ? []
+    : (centralCatRes.data ?? [])) as CentralInventoryCategoryRow[];
+
+  const centralIngredients = (
+    centralIngRes.error
+      ? []
+      : ((centralIngRes.data ?? []) as Array<Record<string, unknown>>)
+  ).map((row) => {
+    const base = row as unknown as CentralIngredientRow;
+    const unitCost = Number(row.unit_cost ?? 0);
+    return {
+      ...base,
+      current_stock: Number(row.current_stock ?? 0),
+      min_stock: Number(row.min_stock ?? 0),
+      unit_cost: unitCost,
+      purchase_price:
+        row.purchase_price !== undefined && row.purchase_price !== null
+          ? Number(row.purchase_price)
+          : unitCost,
+      purchase_discount: Number(row.purchase_discount ?? 0),
+      shipping_cost: Number(row.shipping_cost ?? 0),
+      ppn_amount: Number(row.ppn_amount ?? 0),
+      selling_price: Number(row.selling_price ?? 0),
+    };
+  });
+
+  const outletCategories = (outletCatRes.error
+    ? []
+    : (outletCatRes.data ?? [])) as InventoryCategoryRow[];
+
+  const outletIngredients: IngredientRow[] = (
+    (outletIngRes.data ?? []) as Array<Record<string, unknown>>
   ).map(normalizeIngredientRow);
+
+  const scopedOutletIngredients = activeOutletId
+    ? outletIngredients.filter((i) => i.outlet_id === activeOutletId)
+    : outletIngredients;
 
   const categories = Array.from(
     new Set([
       ...DEFAULT_INGREDIENT_CATEGORIES,
-      ...ingredients
-        .map((item) => item.category.trim())
-        .filter((cat) => cat.length > 0),
-    ])
+      ...outletCategories.map((c) => c.name.trim()),
+      ...centralCategories.map((c) => c.name.trim()),
+      ...outletIngredients.map((i) => i.category.trim()),
+    ].filter((c) => c.length > 0))
   ).sort((a, b) => a.localeCompare(b, "id"));
 
-  return { ingredients, categories };
+  return {
+    pricingSchemaReady: !pricingCheckRes.error,
+    canManageCentral,
+    activeOutletId,
+    activeOutletName,
+    outlets,
+    centralCategories,
+    centralIngredients,
+    outletCategories,
+    outletIngredients,
+    ingredients: scopedOutletIngredients,
+    categories,
+  };
+}
+
+const warehouseUnitEnum = z.enum(
+  WAREHOUSE_UNITS as unknown as [IngredientUnit, ...IngredientUnit[]]
+);
+
+const submitUnifiedIngredientSchema = z.object({
+  mode: z.enum(["manual", "existing"]),
+  targetType: z.enum(["central", "outlet"]),
+  targetOutletId: z.string().uuid().optional().nullable(),
+  outletLocation: z
+    .enum(["Gudang Utama", "Dapur Utama", "Bar Minuman"])
+    .default("Gudang Utama"),
+  existingSourceType: z.enum(["central", "outlet"]).optional().nullable(),
+  existingItemId: z.string().uuid().optional().nullable(),
+  name: z.string().trim().min(2, "Nama bahan minimal 2 karakter.").max(120),
+  category: z.string().trim().min(2, "Kategori wajib dipilih.").max(60),
+  unit: warehouseUnitEnum,
+  qty: z.number().min(0, "Jumlah stok tidak boleh negatif."),
+  minStock: z.number().min(0, "Batas minimum tidak boleh negatif."),
+  purchasePrice: z.number().int().min(0, "Harga beli tidak boleh negatif."),
+  purchaseDiscount: z.number().int().min(0).default(0),
+  shippingCost: z.number().int().min(0).default(0),
+  ppnAmount: z.number().int().min(0).default(0),
+  sellingPrice: z.number().int().min(0).default(0),
+  fundingSource: z
+    .enum(["penyesuaian", "belanja_tunai", "belanja_transfer"])
+    .default("penyesuaian"),
+  notes: z.string().trim().max(250).optional(),
+});
+
+export async function submitUnifiedIngredientInputAction(
+  rawInput: z.input<typeof submitUnifiedIngredientSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"], "inventory");
+  const parsed = submitUnifiedIngredientSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data input bahan tidak valid.",
+    };
+  }
+
+  const data = parsed.data;
+  const canManageCentral =
+    staff.role === "owner" ||
+    Boolean(staff.customPermissions?.gudang_umum ?? staff.role === "warehouse");
+
+  const effectiveUnitCost = calculateEffectiveUnitHpp({
+    purchasePrice: data.purchasePrice,
+    purchaseDiscount: data.purchaseDiscount,
+    shippingCost: data.shippingCost,
+    ppnAmount: data.ppnAmount,
+  });
+
+  const admin = createSupabaseAdminClient();
+  const hasExtendedPricing =
+    data.sellingPrice > 0 ||
+    data.purchaseDiscount > 0 ||
+    data.shippingCost > 0 ||
+    data.ppnAmount > 0;
+
+  if (data.targetType === "central") {
+    if (!canManageCentral) {
+      return {
+        ok: false,
+        message: "Anda tidak memiliki izin menginput barang ke Gudang Umum.",
+      };
+    }
+
+    // Pastikan kategori ada di central_inventory_categories
+    const { data: centralCats, error: catErr } = await admin
+      .from("central_inventory_categories")
+      .select("id, name")
+      .is("deleted_at", null);
+
+    if (catErr) {
+      return {
+        ok: false,
+        message:
+          "Tabel Gudang Umum belum dimigrasi di Supabase. Jalankan migrasi 20261218000026 terlebih dahulu.",
+      };
+    }
+
+    let matchedCat = (centralCats ?? []).find(
+      (c) =>
+        String(c.name).trim().toLowerCase() ===
+        data.category.trim().toLowerCase()
+    );
+    if (!matchedCat) {
+      const { data: createdCat, error: createCatErr } = await admin
+        .from("central_inventory_categories")
+        .insert({
+          name: data.category.trim(),
+          sort_order: (centralCats?.length ?? 0) + 1,
+          is_active: true,
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+        })
+        .select("id, name")
+        .single();
+      if (createCatErr || !createdCat) {
+        return {
+          ok: false,
+          message: `Gagal menyiapkan kategori Gudang Umum: ${createCatErr?.message ?? "Unknown"}`,
+        };
+      }
+      matchedCat = createdCat;
+    }
+
+    const { data: allCentral } = await admin
+      .from("central_ingredients")
+      .select("*")
+      .is("deleted_at", null);
+
+    const existingCentral =
+      data.mode === "existing" &&
+      data.existingSourceType === "central" &&
+      data.existingItemId
+        ? (allCentral ?? []).find(
+            (r) => String(r.id) === data.existingItemId
+          )
+        : (allCentral ?? []).find(
+            (r) =>
+              String(r.name).trim().toLowerCase() ===
+                data.name.trim().toLowerCase() &&
+              String(r.unit).trim().toLowerCase() ===
+                data.unit.trim().toLowerCase()
+          );
+
+    if (existingCentral && data.mode === "manual") {
+      return {
+        ok: false,
+        message: `Barang "${String(existingCentral.name)}" sudah terdaftar di Gudang Umum. Pilih mode "Ambil Bahan yang Sudah Ada" untuk menambah stok atau memperbarui harga.`,
+      };
+    }
+
+    const qtyDelta = roundStockQty(data.qty);
+
+    if (existingCentral) {
+      const before = Number(existingCentral.current_stock ?? 0);
+      const after = computeStockAfterDelta(before, qtyDelta);
+      const nextUnitCost =
+        qtyDelta > 0
+          ? calculateWeightedAverageUnitCost({
+              existingQty: before,
+              existingUnitCost: Number(existingCentral.unit_cost ?? 0),
+              incomingQty: qtyDelta,
+              incomingUnitCost: effectiveUnitCost,
+            })
+          : effectiveUnitCost;
+
+      const baseUpdate = {
+        name: data.name,
+        category_id: matchedCat.id,
+        category: matchedCat.name,
+        unit: data.unit,
+        current_stock: after,
+        min_stock: roundStockQty(data.minStock),
+        unit_cost: nextUnitCost,
+        updated_by: staff.userId,
+        updated_at: new Date().toISOString(),
+      };
+
+      let { error: updErr } = await admin
+        .from("central_ingredients")
+        .update({
+          ...baseUpdate,
+          purchase_price: data.purchasePrice,
+          purchase_discount: data.purchaseDiscount,
+          shipping_cost: data.shippingCost,
+          ppn_amount: data.ppnAmount,
+          selling_price: data.sellingPrice,
+        })
+        .eq("id", existingCentral.id);
+
+      if (updErr && isMissingOutletPricingColumnError(updErr.message)) {
+        if (hasExtendedPricing) {
+          return {
+            ok: false,
+            message:
+              "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+          };
+        }
+        const retry = await admin
+          .from("central_ingredients")
+          .update(baseUpdate)
+          .eq("id", existingCentral.id);
+        updErr = retry.error;
+      }
+
+      if (updErr) {
+        return {
+          ok: false,
+          message: `Gagal memperbarui barang Gudang Umum: ${updErr.message}`,
+        };
+      }
+
+      if (qtyDelta > 0) {
+        await admin.from("central_stock_movements").insert({
+          central_ingredient_id: existingCentral.id,
+          movement_type: "manual_adjustment",
+          qty_delta: qtyDelta,
+          stock_before: before,
+          stock_after: after,
+          unit_cost: effectiveUnitCost,
+          total_cost: roundRupiah(qtyDelta * effectiveUnitCost),
+          reference_type: "unified_input",
+          reference_id: String(existingCentral.id),
+          reference_no: makeRefCode("INP-CTR"),
+          notes:
+            data.notes?.trim() ||
+            `Input stok & harga barang Gudang Umum`,
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+        });
+      }
+
+      revalidatePath("/dashboard/gudang-umum");
+      revalidatePath("/dashboard/gudang-umum/distribusi");
+      revalidatePath("/dashboard/gudang-umum/kartu-stok");
+      revalidatePath("/dashboard/inventory");
+      revalidatePath("/dashboard/inventory/tambah");
+      revalidatePath("/dashboard/transfer-stok");
+      return {
+        ok: true,
+        message:
+          qtyDelta > 0
+            ? `Stok "${data.name}" di Gudang Umum bertambah +${qtyDelta} ${data.unit} (total ${after} ${data.unit}) & harga diperbarui.`
+            : `Harga & detail "${data.name}" di Gudang Umum berhasil diperbarui.`,
+      };
+    }
+
+    // Buat item baru di Gudang Umum
+    const baseInsert = {
+      name: data.name,
+      category_id: matchedCat.id,
+      category: matchedCat.name,
+      unit: data.unit,
+      current_stock: qtyDelta,
+      min_stock: roundStockQty(data.minStock),
+      unit_cost: effectiveUnitCost,
+      is_active: true,
+      created_by: staff.userId,
+      created_by_name: staff.fullName,
+      updated_by: staff.userId,
+    };
+
+    let { data: inserted, error: insErr } = await admin
+      .from("central_ingredients")
+      .insert({
+        ...baseInsert,
+        purchase_price: data.purchasePrice,
+        purchase_discount: data.purchaseDiscount,
+        shipping_cost: data.shippingCost,
+        ppn_amount: data.ppnAmount,
+        selling_price: data.sellingPrice,
+      })
+      .select("id")
+      .single();
+
+    if (insErr && isMissingOutletPricingColumnError(insErr.message)) {
+      if (hasExtendedPricing) {
+        return {
+          ok: false,
+          message:
+            "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+        };
+      }
+      const retry = await admin
+        .from("central_ingredients")
+        .insert(baseInsert)
+        .select("id")
+        .single();
+      inserted = retry.data;
+      insErr = retry.error;
+    }
+
+    if (insErr || !inserted) {
+      return {
+        ok: false,
+        message: `Gagal menyimpan ke Gudang Umum: ${insErr?.message ?? "Unknown"}`,
+      };
+    }
+
+    if (qtyDelta > 0) {
+      await admin.from("central_stock_movements").insert({
+        central_ingredient_id: inserted.id,
+        movement_type: "initial_stock",
+        qty_delta: qtyDelta,
+        stock_before: 0,
+        stock_after: qtyDelta,
+        unit_cost: effectiveUnitCost,
+        total_cost: roundRupiah(qtyDelta * effectiveUnitCost),
+        reference_type: "central_ingredient",
+        reference_id: String(inserted.id),
+        reference_no: makeRefCode("INIT-CTR"),
+        notes: data.notes?.trim() || "Input barang baru Gudang Umum",
+        created_by: staff.userId,
+        created_by_name: staff.fullName,
+      });
+    }
+
+    revalidatePath("/dashboard/gudang-umum");
+    revalidatePath("/dashboard/gudang-umum/distribusi");
+    revalidatePath("/dashboard/gudang-umum/kartu-stok");
+    revalidatePath("/dashboard/inventory");
+    revalidatePath("/dashboard/inventory/tambah");
+    revalidatePath("/dashboard/transfer-stok");
+    return {
+      ok: true,
+      message: `Barang "${data.name}" berhasil ditambahkan ke Gudang Umum.`,
+    };
+  }
+
+  // Target = Outlet
+  const resolvedOutletId = canStaffManageOutletTarget(staff, data.targetOutletId);
+  if (!resolvedOutletId) {
+    return {
+      ok: false,
+      message: "Outlet tujuan tidak valid atau Anda tidak memiliki akses.",
+    };
+  }
+
+  const { data: outletRow } = await admin
+    .from("outlets")
+    .select("id, name")
+    .eq("id", resolvedOutletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!outletRow) {
+    return { ok: false, message: "Outlet tujuan tidak ditemukan." };
+  }
+
+  // Pastikan kategori tercatat di inventory_categories outlet jika tabel ada
+  const { data: outletCats, error: outletCatErr } = await admin
+    .from("inventory_categories")
+    .select("id, name")
+    .eq("outlet_id", resolvedOutletId)
+    .eq("scope", "ingredient")
+    .is("deleted_at", null);
+
+  if (!outletCatErr) {
+    const existsCat = (outletCats ?? []).some(
+      (c) =>
+        String(c.name).trim().toLowerCase() ===
+        data.category.trim().toLowerCase()
+    );
+    if (!existsCat) {
+      await admin.from("inventory_categories").insert({
+        outlet_id: resolvedOutletId,
+        scope: "ingredient",
+        name: data.category.trim(),
+        sort_order: (outletCats?.length ?? 0) + 1,
+        is_active: true,
+      });
+    }
+  }
+
+  const { data: outletIngs } = await admin
+    .from("ingredients")
+    .select("*")
+    .eq("outlet_id", resolvedOutletId)
+    .is("deleted_at", null);
+
+  const existingOutletIng =
+    data.mode === "existing" &&
+    data.existingSourceType === "outlet" &&
+    data.existingItemId
+      ? (outletIngs ?? []).find((r) => String(r.id) === data.existingItemId)
+      : (outletIngs ?? []).find(
+          (r) =>
+            String(r.name).trim().toLowerCase() ===
+              data.name.trim().toLowerCase() &&
+            String(r.unit).trim().toLowerCase() ===
+              data.unit.trim().toLowerCase()
+        );
+
+  if (existingOutletIng && data.mode === "manual") {
+    return {
+      ok: false,
+      message: `Bahan "${String(existingOutletIng.name)}" sudah ada di ${String(outletRow.name)}. Pilih mode "Ambil Bahan yang Sudah Ada" untuk menambah stok atau memperbarui harga.`,
+    };
+  }
+
+  const qtyDelta = roundStockQty(data.qty);
+  const entryDate = toWibDateString();
+  const totalCost = roundRupiah(qtyDelta * effectiveUnitCost);
+
+  if (existingOutletIng) {
+    const before = Number(existingOutletIng.current_stock ?? 0);
+    const deltaRes =
+      qtyDelta > 0
+        ? applyLocationStockDelta({
+            currentStock: before,
+            storageStock:
+              existingOutletIng.storage_stock as IngredientStorageStock | null,
+            location: data.outletLocation,
+            qtyDelta,
+          })
+        : {
+            ok: true as const,
+            stockBefore: before,
+            stockAfter: before,
+            storageStock:
+              (existingOutletIng.storage_stock as IngredientStorageStock | null) ?? {
+                gudang: before,
+                dapur: 0,
+                bar: 0,
+              },
+          };
+
+    if (!deltaRes.ok) {
+      return deltaRes;
+    }
+
+    const nextUnitCost =
+      qtyDelta > 0
+        ? calculateWeightedAverageUnitCost({
+            existingQty: before,
+            existingUnitCost: Number(existingOutletIng.unit_cost ?? 0),
+            incomingQty: qtyDelta,
+            incomingUnitCost: effectiveUnitCost,
+          })
+        : effectiveUnitCost;
+
+    const baseUpdate = {
+      name: data.name,
+      category: data.category,
+      unit: data.unit,
+      current_stock: deltaRes.stockAfter,
+      min_stock: roundStockQty(data.minStock),
+      unit_cost: nextUnitCost,
+      storage_stock: deltaRes.storageStock,
+      updated_at: new Date().toISOString(),
+    };
+
+    let { error: updErr } = await admin
+      .from("ingredients")
+      .update({
+        ...baseUpdate,
+        purchase_price: data.purchasePrice,
+        purchase_discount: data.purchaseDiscount,
+        shipping_cost: data.shippingCost,
+        ppn_amount: data.ppnAmount,
+        selling_price: data.sellingPrice,
+      })
+      .eq("id", existingOutletIng.id)
+      .eq("outlet_id", resolvedOutletId);
+
+    if (updErr && isMissingOutletPricingColumnError(updErr.message)) {
+      if (hasExtendedPricing) {
+        return {
+          ok: false,
+          message:
+            "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+        };
+      }
+      const retry = await admin
+        .from("ingredients")
+        .update(baseUpdate)
+        .eq("id", existingOutletIng.id)
+        .eq("outlet_id", resolvedOutletId);
+      updErr = retry.error;
+    }
+
+    if (updErr) {
+      return {
+        ok: false,
+        message: `Gagal memperbarui bahan di ${String(outletRow.name)}: ${updErr.message}`,
+      };
+    }
+
+    if (qtyDelta > 0) {
+      const refNo = makeRefCode("STK-IN", entryDate);
+      let journalId: string | null = null;
+      if (totalCost > 0) {
+        const creditAccount =
+          data.fundingSource === "belanja_tunai"
+            ? "Kas Tunai"
+            : data.fundingSource === "belanja_transfer"
+              ? "Bank / Transfer"
+              : "Penyesuaian Persediaan";
+        const { data: insertedJournal } = await admin
+          .from("accounting_journals")
+          .insert({
+            outlet_id: resolvedOutletId,
+            journal_no: makeRefCode("JV-STK", entryDate),
+            entry_date: entryDate,
+            description: `Input Stok ${data.name} (+${qtyDelta} ${data.unit} ke ${data.outletLocation})`,
+            debit_account: "Persediaan Bahan Baku",
+            credit_account: creditAccount,
+            amount: totalCost,
+            source_type: "stock_in",
+            reference_id: refNo,
+            created_by: staff.userId,
+          })
+          .select("id")
+          .single();
+        journalId = insertedJournal?.id ? String(insertedJournal.id) : null;
+      }
+
+      await admin.from("stock_movements").insert({
+        outlet_id: resolvedOutletId,
+        ingredient_id: existingOutletIng.id,
+        movement_type: "stock_in",
+        qty_delta: qtyDelta,
+        stock_before: deltaRes.stockBefore,
+        stock_after: deltaRes.stockAfter,
+        unit_cost: effectiveUnitCost,
+        total_cost: totalCost,
+        location: data.outletLocation,
+        journal_id: journalId,
+        reference_type: data.fundingSource,
+        reference_id: refNo,
+        notes:
+          data.notes?.trim() ||
+          `[${data.outletLocation}] Input stok & harga dari bahan tersedia`,
+        created_by: staff.userId,
+      });
+    }
+
+    revalidatePath("/dashboard/inventory");
+    revalidatePath("/dashboard/inventory/tambah");
+    revalidatePath("/dashboard/inventory/kartu-stok");
+    revalidatePath("/dashboard/transfer-stok");
+    revalidatePath("/dashboard/keuangan");
+    revalidatePath("/dashboard");
+    return {
+      ok: true,
+      message:
+        qtyDelta > 0
+          ? `Stok "${data.name}" di ${String(outletRow.name)} (${data.outletLocation}) bertambah +${qtyDelta} ${data.unit} & harga diperbarui.`
+          : `Harga & detail "${data.name}" di ${String(outletRow.name)} berhasil diperbarui.`,
+    };
+  }
+
+  // Buat bahan baru di Outlet tujuan
+  const storageStock: IngredientStorageStock = {
+    gudang: data.outletLocation === "Gudang Utama" ? qtyDelta : 0,
+    dapur: data.outletLocation === "Dapur Utama" ? qtyDelta : 0,
+    bar: data.outletLocation === "Bar Minuman" ? qtyDelta : 0,
+  };
+
+  const baseInsert = {
+    outlet_id: resolvedOutletId,
+    name: data.name,
+    category: data.category,
+    unit: data.unit,
+    current_stock: qtyDelta,
+    min_stock: roundStockQty(data.minStock),
+    unit_cost: effectiveUnitCost,
+    storage_stock: storageStock,
+    is_active: true,
+  };
+
+  let { data: created, error: createErr } = await admin
+    .from("ingredients")
+    .insert({
+      ...baseInsert,
+      purchase_price: data.purchasePrice,
+      purchase_discount: data.purchaseDiscount,
+      shipping_cost: data.shippingCost,
+      ppn_amount: data.ppnAmount,
+      selling_price: data.sellingPrice,
+    })
+    .select("*")
+    .single();
+
+  if (createErr && isMissingOutletPricingColumnError(createErr.message)) {
+    if (hasExtendedPricing) {
+      return {
+        ok: false,
+        message:
+          "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+      };
+    }
+    const retry = await admin
+      .from("ingredients")
+      .insert(baseInsert)
+      .select("*")
+      .single();
+    created = retry.data;
+    createErr = retry.error;
+  }
+
+  if (createErr || !created) {
+    return {
+      ok: false,
+      message: `Gagal menambah bahan baku ke ${String(outletRow.name)}: ${createErr?.message ?? "Unknown"}`,
+    };
+  }
+
+  if (qtyDelta > 0) {
+    const refNo = makeRefCode("INIT-OUT", entryDate);
+    let journalId: string | null = null;
+    if (totalCost > 0 && data.fundingSource !== "penyesuaian") {
+      const creditAccount =
+        data.fundingSource === "belanja_tunai"
+          ? "Kas Tunai"
+          : "Bank / Transfer";
+      const { data: insertedJournal } = await admin
+        .from("accounting_journals")
+        .insert({
+          outlet_id: resolvedOutletId,
+          journal_no: makeRefCode("JV-STK", entryDate),
+          entry_date: entryDate,
+          description: `Belanja Bahan Baru ${data.name} (+${qtyDelta} ${data.unit} ke ${data.outletLocation})`,
+          debit_account: "Persediaan Bahan Baku",
+          credit_account: creditAccount,
+          amount: totalCost,
+          source_type: "stock_in",
+          reference_id: refNo,
+          created_by: staff.userId,
+        })
+        .select("id")
+        .single();
+      journalId = insertedJournal?.id ? String(insertedJournal.id) : null;
+    }
+
+    await admin.from("stock_movements").insert({
+      outlet_id: resolvedOutletId,
+      ingredient_id: created.id,
+      movement_type: "manual_adjustment",
+      qty_delta: qtyDelta,
+      stock_before: 0,
+      stock_after: qtyDelta,
+      unit_cost: effectiveUnitCost,
+      total_cost: totalCost,
+      location: data.outletLocation,
+      journal_id: journalId,
+      reference_type: "initial_stock",
+      reference_id: String(created.id),
+      notes:
+        data.notes?.trim() ||
+        `[${data.outletLocation}] Stok awal bahan baku baru`,
+      created_by: staff.userId,
+    });
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/tambah");
+  revalidatePath("/dashboard/inventory/kartu-stok");
+  revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/dashboard");
+  return {
+    ok: true,
+    message: `Bahan baku "${data.name}" berhasil disimpan ke ${String(outletRow.name)} (${data.outletLocation}).`,
+  };
 }
 
 const createIngredientSchema = z.object({

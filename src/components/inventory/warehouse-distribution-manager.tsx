@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRightLeft,
@@ -160,6 +161,30 @@ export function WarehouseDistributionManager({
       (o) => o.id === (initialData.activeOutletId ?? sourceOutletId)
     );
   }, [canSelectAnySource, initialData.outlets, initialData.activeOutletId, sourceOutletId]);
+
+  const firstOutletWithItems = React.useMemo(() => {
+    for (const o of initialData.outlets) {
+      if (initialData.outletIngredients.some((i) => i.outlet_id === o.id)) {
+        return o;
+      }
+    }
+    return null;
+  }, [initialData.outlets, initialData.outletIngredients]);
+
+  function switchSourceToOutlet(outletId: string) {
+    setTransferLines([]);
+    setSelectedCategoryFilter("ALL");
+    setSourceType("outlet");
+    setSourceOutletId(outletId);
+    if (targetType === "outlet" && targetOutletId === outletId) {
+      const altOutlet = initialData.outlets.find((o) => o.id !== outletId);
+      if (altOutlet) {
+        setTargetOutletId(altOutlet.id);
+      } else {
+        setTargetType("central");
+      }
+    }
+  }
 
   React.useEffect(() => {
     if (transferLines.length === 0 && availableSourceItems[0]) {
@@ -670,14 +695,24 @@ export function WarehouseDistributionManager({
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  const firstItem = availableSourceItems[0];
-                  if (!firstItem) return;
+                  if (availableSourceItems.length === 0) {
+                    toast.error(
+                      sourceType === "central"
+                        ? "Belum ada barang di Gudang Umum. Input barang ke Gudang Umum dulu atau ganti Asal Pengiriman ke Outlet yang punya stok."
+                        : "Belum ada barang tersedia pada asal pengiriman dan kategori ini."
+                    );
+                    return;
+                  }
+                  const usedIds = new Set(transferLines.map((l) => l.itemId));
+                  const nextItem =
+                    availableSourceItems.find((it) => !usedIds.has(it.id)) ??
+                    availableSourceItems[0]!;
                   setTransferLines((prev) => [
                     ...prev,
-                    { itemId: firstItem.id, qty: "1" },
+                    { itemId: nextItem.id, qty: "1" },
                   ]);
                 }}
-                className="min-h-[40px] gap-1 text-xs font-bold"
+                className="min-h-[44px] gap-1 text-xs font-bold"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Tambah Barang
@@ -685,8 +720,42 @@ export function WarehouseDistributionManager({
             </div>
 
             {availableSourceItems.length === 0 ? (
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 p-4 text-xs text-slate-500">
-                Belum ada barang tersedia pada asal pengiriman ini.
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 p-4 text-xs text-slate-700 dark:text-slate-200 space-y-2.5">
+                <p className="font-semibold">
+                  {sourceType === "central"
+                    ? "Belum ada barang tersedia di Gudang Umum (Pusat)."
+                    : "Belum ada barang tersedia pada outlet & kategori asal pengiriman ini."}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={
+                      sourceType === "central"
+                        ? "/dashboard/inventory/tambah?target=central"
+                        : "/dashboard/inventory/tambah"
+                    }
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0284C7] px-3 text-xs font-bold text-white hover:bg-[#0369a1]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {sourceType === "central"
+                      ? "Input Barang ke Gudang Umum"
+                      : "Input Bahan Baku"}
+                  </Link>
+                  {sourceType === "central" &&
+                    canSelectAnySource &&
+                    firstOutletWithItems && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          switchSourceToOutlet(firstOutletWithItems.id)
+                        }
+                        className="min-h-[40px] border-sky-300 bg-white dark:bg-slate-900 text-xs font-bold text-sky-700"
+                      >
+                        Kirim dari Outlet: {firstOutletWithItems.name}
+                      </Button>
+                    )}
+                </div>
               </div>
             ) : (
               transferLines.map((line, idx) => (

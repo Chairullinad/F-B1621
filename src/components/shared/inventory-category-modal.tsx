@@ -4,23 +4,31 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Check, Edit3, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import type {
-  InventoryCategoryRow,
-  InventoryCategoryScope,
-} from "@/lib/types/database";
+import type { InventoryCategoryScope } from "@/lib/types/database";
+import {
+  deleteCentralCategoryAction,
+  upsertCentralCategoryAction,
+} from "@/server/central-warehouse";
 import {
   createInventoryCategoryAction,
   deleteInventoryCategoryAction,
   updateInventoryCategoryAction,
 } from "@/server/inventory";
 
+interface CategoryModalItem {
+  id: string;
+  name: string;
+}
+
 interface InventoryCategoryModalProps {
   open: boolean;
   onClose: () => void;
   scope: InventoryCategoryScope;
+  outletId?: string | null;
+  centralMode?: boolean;
   title: string;
   subtitle: string;
-  categories: ReadonlyArray<InventoryCategoryRow>;
+  categories: ReadonlyArray<CategoryModalItem>;
   onCreated?: (categoryName: string) => void;
 }
 
@@ -28,6 +36,8 @@ export function InventoryCategoryModal({
   open,
   onClose,
   scope,
+  outletId,
+  centralMode = false,
   title,
   subtitle,
   categories,
@@ -61,7 +71,16 @@ export function InventoryCategoryModal({
       return;
     }
     startTransition(async () => {
-      const res = await createInventoryCategoryAction({ scope, name: clean });
+      const res = centralMode
+        ? await upsertCentralCategoryAction({
+            name: clean,
+            sortOrder: categories.length + 1,
+          })
+        : await createInventoryCategoryAction({
+            scope,
+            name: clean,
+            outletId: outletId ?? undefined,
+          });
       if (!res.ok) {
         toast.error(res.message);
         return;
@@ -80,7 +99,17 @@ export function InventoryCategoryModal({
       return;
     }
     startTransition(async () => {
-      const res = await updateInventoryCategoryAction({ id, name: clean });
+      const res = centralMode
+        ? await upsertCentralCategoryAction({
+            id,
+            name: clean,
+            sortOrder: categories.findIndex((c) => c.id === id) + 1 || 0,
+          })
+        : await updateInventoryCategoryAction({
+            id,
+            name: clean,
+            outletId: outletId ?? undefined,
+          });
       if (!res.ok) {
         toast.error(res.message);
         return;
@@ -93,7 +122,12 @@ export function InventoryCategoryModal({
 
   function handleDelete(id: string) {
     startTransition(async () => {
-      const res = await deleteInventoryCategoryAction({ id });
+      const res = centralMode
+        ? await deleteCentralCategoryAction(id)
+        : await deleteInventoryCategoryAction({
+            id,
+            outletId: outletId ?? undefined,
+          });
       if (!res.ok) {
         toast.error(res.message);
         return;

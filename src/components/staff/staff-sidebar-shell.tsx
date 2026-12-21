@@ -334,13 +334,13 @@ export function StaffSidebarShell({
         items: [
           ...(staff.role === "owner" || staff.role === "cashier"
             ? [
-                {
-                  href: "/kasir",
-                  label: "Pesanan",
-                  badgeCount: badges.pending_orders,
-                },
-                { href: "/order-manual", label: "POS / Order Manual" },
-              ]
+              {
+                href: "/kasir",
+                label: "Pesanan",
+                badgeCount: badges.pending_orders,
+              },
+              { href: "/order-manual", label: "POS / Order Manual" },
+            ]
             : []),
           ...(staff.role === "kitchen"
             ? [{ href: "/dapur", label: "Layar Kitchen (KDS)" }]
@@ -391,12 +391,12 @@ export function StaffSidebarShell({
         items: [
           {
             href: "/dashboard/inventory",
-            label: "Bahan Baku & Resep BOM",
+            label: "Daftar Bahan Baku",
             badgeCount: badges.low_stock,
           },
           {
-            href: "/dashboard/inventory?action=input",
-            label: "Input Bahan Baku (Outlet)",
+            href: "/dashboard/inventory/tambah",
+            label: "Input Bahan Baku",
           },
           {
             href: "/dashboard/inventory/kartu-stok",
@@ -404,40 +404,36 @@ export function StaffSidebarShell({
           },
           ...(staff.role === "owner" || staff.role === "warehouse"
             ? [
-                {
-                  href: "/dashboard/inventory/tambah",
-                  label: "Tambah Bahan Baku",
-                },
-                {
-                  href: "/dashboard/opname",
-                  label: "Stock Opname",
-                  badgeCount: badges.pending_opnames,
-                },
-                {
-                  href: "/dashboard/transfer-stok",
-                  label: "Transfer Stok & Request",
-                  badgeCount: badges.pending_transfers,
-                },
-                {
-                  href: "/dashboard/waste",
-                  label: "Barang Rusak (Waste)",
-                },
-                {
-                  href: "/dashboard/supplier",
-                  label: "Supplier & Purchase Order",
-                },
-              ]
+              {
+                href: "/dashboard/opname",
+                label: "Stock Opname",
+                badgeCount: badges.pending_opnames,
+              },
+              {
+                href: "/dashboard/transfer-stok",
+                label: "Transfer Stok & Request",
+                badgeCount: badges.pending_transfers,
+              },
+              {
+                href: "/dashboard/waste",
+                label: "Barang Rusak (Waste)",
+              },
+              {
+                href: "/dashboard/supplier",
+                label: "Supplier & Purchase Order",
+              },
+            ]
             : [
-                {
-                  href: "/dashboard/transfer-stok",
-                  label: "Transfer Stok & Request",
-                  badgeCount: badges.pending_transfers,
-                },
-                {
-                  href: "/dashboard/supplier",
-                  label: "Cek Supplier",
-                },
-              ]),
+              {
+                href: "/dashboard/transfer-stok",
+                label: "Transfer Stok & Request",
+                badgeCount: badges.pending_transfers,
+              },
+              {
+                href: "/dashboard/supplier",
+                label: "Cek Supplier",
+              },
+            ]),
         ],
       },
       {
@@ -452,7 +448,7 @@ export function StaffSidebarShell({
             badgeCount: badges.central_low_stock,
           },
           {
-            href: "/dashboard/gudang-umum?action=input",
+            href: "/dashboard/inventory/tambah?target=central",
             label: "Input Barang (Gudang Umum)",
           },
           {
@@ -528,7 +524,7 @@ export function StaffSidebarShell({
               badgeCount: badges.central_low_stock,
             },
             {
-              href: "/dashboard/gudang-umum?action=input",
+              href: "/dashboard/inventory/tambah?target=central",
               label: "Input Barang (Gudang Umum)",
             },
             { href: "/dashboard/gudang-umum/supplier", label: "Supplier & PO Pusat" },
@@ -639,12 +635,12 @@ export function StaffSidebarShell({
         items: [
           {
             href: "/dashboard/inventory",
-            label: "Bahan Baku & Resep BOM",
+            label: "Daftar Bahan Baku",
             badgeCount: badges.low_stock,
           },
           {
-            href: "/dashboard/inventory?action=input",
-            label: "Input Bahan Baku (Outlet)",
+            href: "/dashboard/inventory/tambah",
+            label: "Input Bahan Baku",
           },
           {
             href: "/dashboard/inventory/kartu-stok",
@@ -676,7 +672,7 @@ export function StaffSidebarShell({
             badgeCount: badges.central_low_stock,
           },
           {
-            href: "/dashboard/gudang-umum?action=input",
+            href: "/dashboard/inventory/tambah?target=central",
             label: "Input Barang (Gudang Umum)",
           },
           {
@@ -886,10 +882,14 @@ export function StaffSidebarShell({
     if (href === "/dashboard/inventory") {
       return pathname === "/dashboard/inventory";
     }
+    if (href === "/dashboard/gudang-umum") {
+      return pathname === "/dashboard/gudang-umum";
+    }
+    const cleanHref = href.split("?")[0] ?? href;
     if (isHoldingMode && href.startsWith("/dashboard/keuangan")) {
       return pathname === "/dashboard/keuangan";
     }
-    return pathname === href || pathname.startsWith(`${href}/`);
+    return pathname === cleanHref || pathname.startsWith(`${cleanHref}/`);
   }
 
   return (
@@ -904,15 +904,13 @@ export function StaffSidebarShell({
 
       {/* Modern Light / Dark Clean Sidebar (Identik ESB POSLite) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-x-hidden border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs transition-all duration-200 lg:translate-x-0 print:hidden ${
-          sidebarCollapsed ? "w-18" : "w-64"
-        } ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col overflow-x-hidden border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs transition-all duration-200 lg:translate-x-0 print:hidden ${sidebarCollapsed ? "w-18" : "w-64"
+          } ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}
       >
         {/* Brand Header Kiri Atas: Logo 1621Group Horizontal Panjang + Tombol Lipat/Buka Sidebar */}
         <div
-          className={`flex h-15 items-center border-b border-slate-200/80 dark:border-slate-800 py-2 bg-white dark:bg-slate-900 ${
-            sidebarCollapsed ? "justify-center px-2" : "justify-between px-3.5"
-          }`}
+          className={`flex h-15 items-center border-b border-slate-200/80 dark:border-slate-800 py-2 bg-white dark:bg-slate-900 ${sidebarCollapsed ? "justify-center px-2" : "justify-between px-3.5"
+            }`}
         >
           {!sidebarCollapsed && (
             <Link
@@ -981,19 +979,17 @@ export function StaffSidebarShell({
                   type="button"
                   onClick={() => toggleGroup(group.id)}
                   title={group.label}
-                  className={`group flex w-full items-center justify-between rounded-lg px-3 py-2.5 transition-all cursor-pointer ${
-                    isOpen || hasActiveChild
-                      ? "bg-[#EBF5FF] text-[#1E88E5] font-semibold dark:bg-sky-950/50 dark:text-sky-300"
-                      : "text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white"
-                  }`}
+                  className={`group flex w-full items-center justify-between rounded-lg px-3 py-2.5 transition-all cursor-pointer ${isOpen || hasActiveChild
+                    ? "bg-[#EBF5FF] text-[#1E88E5] font-semibold dark:bg-sky-950/50 dark:text-sky-300"
+                    : "text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white"
+                    }`}
                 >
                   <div className="flex items-center gap-3 truncate">
                     <span
-                      className={`shrink-0 ${
-                        isOpen || hasActiveChild
-                          ? "text-[#1E88E5] dark:text-sky-300"
-                          : "text-slate-500 dark:text-slate-400"
-                      }`}
+                      className={`shrink-0 ${isOpen || hasActiveChild
+                        ? "text-[#1E88E5] dark:text-sky-300"
+                        : "text-slate-500 dark:text-slate-400"
+                        }`}
                     >
                       {group.icon}
                     </span>
@@ -1010,9 +1006,8 @@ export function StaffSidebarShell({
                         </span>
                       )}
                       <ChevronDown
-                        className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${
-                          isOpen ? "rotate-180 text-[#1E88E5] dark:text-sky-300" : ""
-                        }`}
+                        className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${isOpen ? "rotate-180 text-[#1E88E5] dark:text-sky-300" : ""
+                          }`}
                       />
                     </div>
                   )}
@@ -1038,17 +1033,15 @@ export function StaffSidebarShell({
                                   [submenuKey]: !prev[submenuKey],
                                 }))
                               }
-                              className={`flex w-full items-center justify-between rounded-lg pl-10 pr-3 py-2 text-[13px] transition-all cursor-pointer ${
-                                subOpen || subActive
-                                  ? "bg-[#EBF5FF]/70 dark:bg-sky-950/40 text-[#1E88E5] dark:text-sky-300 font-semibold"
-                                  : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
-                              }`}
+                              className={`flex w-full items-center justify-between rounded-lg pl-10 pr-3 py-2 text-[13px] transition-all cursor-pointer ${subOpen || subActive
+                                ? "bg-[#EBF5FF]/70 dark:bg-sky-950/40 text-[#1E88E5] dark:text-sky-300 font-semibold"
+                                : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
+                                }`}
                             >
                               <span className="truncate">{item.label}</span>
                               <ChevronDown
-                                className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${
-                                  subOpen ? "rotate-180 text-[#1E88E5] dark:text-sky-300" : ""
-                                }`}
+                                className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${subOpen ? "rotate-180 text-[#1E88E5] dark:text-sky-300" : ""
+                                  }`}
                               />
                             </button>
 
@@ -1074,11 +1067,10 @@ export function StaffSidebarShell({
                                         setPendingHref(child.href);
                                         setMobileOpen(false);
                                       }}
-                                      className={`flex items-center justify-between rounded-lg pl-13 pr-3 py-2 text-[12.5px] transition-all ${
-                                        childActive
-                                          ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
-                                          : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
-                                      }`}
+                                      className={`flex items-center justify-between rounded-lg pl-13 pr-3 py-2 text-[12.5px] transition-all ${childActive
+                                        ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
+                                        : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
+                                        }`}
                                     >
                                       <span className="truncate">{child.label}</span>
                                     </Link>
@@ -1105,11 +1097,10 @@ export function StaffSidebarShell({
                             setPendingHref(item.href);
                             setMobileOpen(false);
                           }}
-                          className={`flex items-center justify-between rounded-lg pl-10 pr-3 py-2 text-[13px] transition-all ${
-                            active
-                              ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
-                              : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
-                          }`}
+                          className={`flex items-center justify-between rounded-lg pl-10 pr-3 py-2 text-[13px] transition-all ${active
+                            ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
+                            : "text-slate-600 dark:text-slate-400 font-normal hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white"
+                            }`}
                         >
                           <span className="truncate">{item.label}</span>
                           {(item.badgeCount ?? 0) > 0 && (
@@ -1130,9 +1121,8 @@ export function StaffSidebarShell({
         {/* User Profile Footer */}
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-xs">
           <div
-            className={`flex items-center gap-2 ${
-              sidebarCollapsed ? "justify-center" : "justify-between"
-            }`}
+            className={`flex items-center gap-2 ${sidebarCollapsed ? "justify-center" : "justify-between"
+              }`}
           >
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -1160,9 +1150,8 @@ export function StaffSidebarShell({
 
       {/* Main Content Area */}
       <div
-        className={`flex min-w-0 flex-1 flex-col transition-all duration-200 print:pl-0 ${
-          sidebarCollapsed ? "lg:pl-18" : "lg:pl-64"
-        }`}
+        className={`flex min-w-0 flex-1 flex-col transition-all duration-200 print:pl-0 ${sidebarCollapsed ? "lg:pl-18" : "lg:pl-64"
+          }`}
       >
         {/* Topbar Biru ESB POSLite (#1E88E5) — Bersih di Kiri, Tips Bisnis & User Login di Kanan */}
         <header className="sticky top-0 z-30 flex h-14 sm:h-15 items-center justify-between gap-2 sm:gap-3 bg-[#1E88E5] dark:bg-slate-900 border-b border-transparent dark:border-slate-800 px-3 text-white shadow-xs sm:px-6 transition-colors print:hidden">
@@ -1312,11 +1301,10 @@ export function StaffSidebarShell({
                                 type="button"
                                 onClick={() => handleSwitchOutlet(out.id)}
                                 disabled={isSwitchingOutlet}
-                                className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${
-                                  isSelected
-                                    ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
-                                    : "hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
-                                }`}
+                                className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition cursor-pointer ${isSelected
+                                  ? "bg-[#EBF5FF] dark:bg-sky-950/60 text-[#1E88E5] dark:text-sky-300 font-semibold"
+                                  : "hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
+                                  }`}
                               >
                                 <div className="flex items-center gap-2.5 truncate">
                                   <span
@@ -1557,7 +1545,7 @@ export function StaffSidebarShell({
                       ? `${badges.pending_central_requests} request barang outlet`
                       : ""}
                     {badges.pending_central_requests > 0 &&
-                    badges.incoming_central_transfers > 0
+                      badges.incoming_central_transfers > 0
                       ? " & "
                       : ""}
                     {badges.incoming_central_transfers > 0

@@ -126,6 +126,7 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/audit"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/gudang-umum"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/gudang-umum/kartu-stok"), true);
+    assert.equal(canOwnerAccessWithoutOutlet("/dashboard/inventory/tambah"), true);
 
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/produk"), false);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/inventory"), false);
