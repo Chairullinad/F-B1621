@@ -43,7 +43,7 @@ const SECTION_OPTIONS: ReadonlyArray<{
   {
     key: "sales",
     label: "Penjualan, QRIS/Tunai & Daftar Transaksi",
-    desc: "Penjualan kotor/bersih, diskon, refund, serta rincian per order CSV.",
+    desc: "Penjualan kotor/bersih, diskon, refund, serta rincian per order (Excel .xlsx & PDF).",
   },
   {
     key: "profit_loss",
@@ -63,7 +63,7 @@ const SECTION_OPTIONS: ReadonlyArray<{
   {
     key: "journals",
     label: "Buku Kas & Jurnal Umum Harian",
-    desc: "Seluruh entri debit/kredit jurnal akuntansi harian dalam CSV.",
+    desc: "Seluruh entri debit/kredit jurnal akuntansi harian dalam Excel (.xlsx) & PDF.",
   },
   {
     key: "inventory",
@@ -144,6 +144,21 @@ export function HoldingSettingsManager({
 
   function handleSendNow() {
     startTransition(async () => {
+      const saveRes = await updateHoldingSettingsAction({
+        ownerEmail,
+        dailyReportEnabled,
+        dailyReportTimeWib,
+        dailyReportOutletIds: selectedOutletIds,
+        dailyReportSections: sections,
+        monthlyReportEnabled,
+        instantEvents,
+        syncToOutlets,
+      });
+      if (!saveRes.ok) {
+        toast.error(saveRes.message);
+        return;
+      }
+
       const res = await triggerManualDailyZipReportAction(selectedDate);
       if (!res.ok) {
         toast.error(res.message);

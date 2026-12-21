@@ -1,5 +1,11 @@
 "use server";
 
+import { formatProductNameWithAddons } from "@/lib/addons";
+import { buildAccurateCompositionSlices } from "@/lib/analytics-composition";
+import {
+  buildBusinessTipsProducts,
+  type BusinessTipsProduct,
+} from "@/lib/business-tips";
 import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import {
   filterVisibleOutletsForStaff,
@@ -50,11 +56,6 @@ export interface OutletPerformanceView {
   name: string;
   totalSales: number;
   totalBill: number;
-}
-
-export interface BusinessTipsProduct {
-  name: string;
-  weeklySuggestedStock: number;
 }
 
 export interface BusinessTipsData {
@@ -336,7 +337,7 @@ export async function getEsbDashboardAnalytics(params?: {
       fetchChunk: (chunk, from, to) =>
         admin
           .from("order_items")
-          .select("order_id, product_id, product_name, unit_price, qty, line_total")
+          .select("order_id, product_id, product_name, unit_price, qty, note, line_total")
           .in("order_id", chunk)
           .range(from, to),
     }),
@@ -412,6 +413,7 @@ export async function getEsbDashboardAnalytics(params?: {
   let qrisSales = 0;
   let qrisCount = 0;
 
+  const validPaidOrderIds = new Set<string>();
   for (const ord of curOrders) {
     const id = String(ord.id);
     const status = ord.status as OrderStatus;
@@ -419,7 +421,9 @@ export async function getEsbDashboardAnalytics(params?: {
     const discount = Number(ord.discount ?? 0);
     const refundAmt = refundByOrder.get(id) ?? 0;
     const orderType = (ord.order_type as string) ?? "dine_in";
-    const payMethod = paymentByOrder.get(id) ?? "cash";
+    const payMethod: PaymentMethod =
+      paymentByOrder.get(id) ??
+      (qrisOrderIds.has(id) || ord.payment_choice === "qris" ? "qris" : "cash");
 
     const isEntertain = Boolean(ord.is_entertain);
 
@@ -433,6 +437,7 @@ export async function getEsbDashboardAnalytics(params?: {
       (status === "paid" || status === "ready" || status === "served") &&
       !isEntertain
     ) {
+      validPaidOrderIds.add(id);
       curTotalBill += 1;
       curGrossSales += total + refundAmt;
       curTotalDiscount += discount;
@@ -556,8 +561,14 @@ export async function getEsbDashboardAnalytics(params?: {
   }
 
   for (const item of itemRows) {
+    if (!validPaidOrderIds.has(String(item.order_id))) {
+      continue;
+    }
     const prodId = String(item.product_id);
-    const prodName = String(item.product_name);
+    const prodName = formatProductNameWithAddons({
+      productName: String(item.product_name),
+      note: (item.note as string | null | undefined) ?? null,
+    });
     const qty = Number(item.qty ?? 0);
     const total = Number(item.line_total ?? 0);
     const catName = productCategoryMap.get(prodId) ?? "Makanan";
@@ -604,66 +615,20 @@ export async function getEsbDashboardAnalytics(params?: {
     );
   }
 
-  // Tips Bisnis (5 Menu Terlaris vs 5 Menu Kurang Laris)
-  const isSaiko = activeOutletName.toUpperCase().includes("RAMEN") || activeOutletName.toUpperCase().includes("SAIKO");
+  // Tips Bisnis (5 Menu Terlaris vs 5 Menu Kurang Laris — Saran Stok Harian & Mingguan)
+  const { topProducts: tipsTop, bottomProducts: tipsBottom } =
+    buildBusinessTipsProducts({
+      topSortedProducts: sortedProducts,
+      allProducts: Array.from(productSalesMap.values()),
+      outletName: activeOutletName,
+    });
 
-  let tipsTop: BusinessTipsProduct[] = [];
-  let tipsBottom: BusinessTipsProduct[] = [];
-
-  if (sortedProducts.length >= 2) {
-    tipsTop = sortedProducts.slice(0, 5).map((p) => ({
-      name: p.name,
-      weeklySuggestedStock: Math.max(15, Math.round(p.qty * 3.5 + 20)),
-    }));
-    tipsBottom = Array.from(productSalesMap.values())
-      .sort((a, b) => a.sales - b.sales)
-      .slice(0, 5)
-      .map((p) => ({
-        name: p.name,
-        weeklySuggestedStock: Math.max(1, Math.min(5, Math.round(p.qty * 0.5 + 1))),
-      }));
-  }
-
-  if (tipsTop.length < 5) {
-    if (isSaiko) {
-      tipsTop = [
-        { name: "Tori Paitan Beef", weeklySuggestedStock: 236 },
-        { name: "Ultimate Saikoro Ramen", weeklySuggestedStock: 178 },
-        { name: "Tori Paitan Katsu", weeklySuggestedStock: 149 },
-        { name: "Shoyu Beef Ramen", weeklySuggestedStock: 103 },
-        { name: "Tori Paitan Karage", weeklySuggestedStock: 106 },
-      ];
-      tipsBottom = [
-        { name: "Caffe Mocca Hot", weeklySuggestedStock: 1 },
-        { name: "Daily Latte Hot", weeklySuggestedStock: 1 },
-        { name: "Legit Ice", weeklySuggestedStock: 1 },
-        { name: "Salted Caramel Hot", weeklySuggestedStock: 1 },
-        { name: "Latte Hot", weeklySuggestedStock: 2 },
-      ];
-    } else {
-      tipsTop = [
-        { name: "Es Kopi Susu Gula Aren", weeklySuggestedStock: 245 },
-        { name: "Signature Cafe Latte", weeklySuggestedStock: 182 },
-        { name: "Butter Croissant", weeklySuggestedStock: 154 },
-        { name: "Truffle Fries with Mayo", weeklySuggestedStock: 112 },
-        { name: "Americano Double Shot", weeklySuggestedStock: 98 },
-      ];
-      tipsBottom = [
-        { name: "Caffe Mocca Hot", weeklySuggestedStock: 1 },
-        { name: "Daily Latte Hot", weeklySuggestedStock: 1 },
-        { name: "Legit Ice", weeklySuggestedStock: 1 },
-        { name: "Salted Caramel Hot", weeklySuggestedStock: 1 },
-        { name: "Latte Hot", weeklySuggestedStock: 2 },
-      ];
-    }
-  }
-
-  const now = new Date();
-  const monthsIndo = [
-    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-  ];
-  const lastUpdatedDateStr = `${String(now.getDate()).padStart(2, "0")} ${monthsIndo[now.getMonth()]} ${now.getFullYear()}`;
+  const lastUpdatedDateStr = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
 
   const businessTips: BusinessTipsData = {
     topProducts: tipsTop,
@@ -671,72 +636,52 @@ export async function getEsbDashboardAnalytics(params?: {
     lastUpdatedDateStr,
   };
 
-  // 3 Komposisi Pie:
+  // 3 Komposisi Pie (berdasarkan data riil tanpa fallback persentase fiktif):
   // 1. Mode Penjualan
-  const totalModeSales = dineInSales + takeawaySales || 1;
-  const compMode: CompositionSlice[] = [
+  const compMode: CompositionSlice[] = buildAccurateCompositionSlices([
     {
       label: "Makan di Tempat (Dine-in)",
-      value: dineInSales || curNetSales,
-      count: dineInCount || curTotalBill,
-      percentage: Number((((dineInSales || curNetSales) / totalModeSales) * 100).toFixed(1)),
+      value: dineInSales,
+      count: dineInCount,
       color: "#EE607D", // Pink khas ESB
     },
     {
       label: "Bungkus / Takeaway",
       value: takeawaySales,
       count: takeawayCount,
-      percentage: Number(((takeawaySales / totalModeSales) * 100).toFixed(1)),
       color: "#94A3B8",
     },
-  ];
+  ]);
 
   // 2. Metode Pembayaran
-  const totalPaySales = cashSales + qrisSales || 1;
-  const compPayment: CompositionSlice[] = [
+  const compPayment: CompositionSlice[] = buildAccurateCompositionSlices([
     {
       label: "Tunai",
-      value: cashSales || Math.round(curNetSales * 0.75),
-      count: cashCount || Math.round(curTotalBill * 0.75),
-      percentage: Number(((((cashSales || curNetSales * 0.75)) / totalPaySales) * 100).toFixed(1)),
+      value: cashSales,
+      count: cashCount,
       color: "#CDA36E", // Emas/Cokelat khas ESB
     },
     {
       label: "Non Tunai (QRIS)",
-      value: qrisSales || Math.round(curNetSales * 0.25),
-      count: qrisCount || Math.round(curTotalBill * 0.25),
-      percentage: Number(((((qrisSales || curNetSales * 0.25)) / totalPaySales) * 100).toFixed(1)),
+      value: qrisSales,
+      count: qrisCount,
       color: "#3B7097", // Biru Denim 1621
     },
-  ];
+  ]);
 
   // 3. Kategori Menu
-  let totalCatSales = 0;
-  for (const c of categorySalesMap.values()) {
-    totalCatSales += c.sales;
-  }
-  if (totalCatSales === 0) totalCatSales = 1;
-
-  const compCategory: CompositionSlice[] = [];
   const catPalette = ["#86C59E", "#5EABC8", "#E69C5A", "#B688D3"];
-  let catIdx = 0;
-  for (const [name, data] of categorySalesMap.entries()) {
-    compCategory.push({
-      label: name,
-      value: data.sales,
-      count: data.count,
-      percentage: Number(((data.sales / totalCatSales) * 100).toFixed(1)),
-      color: catPalette[catIdx % catPalette.length] ?? "#86C59E",
-    });
-    catIdx++;
-  }
-  if (compCategory.length === 0) {
-    compCategory.push(
-      { label: "Makanan Utama", value: Math.round(curNetSales * 0.58), count: 85, percentage: 58.2, color: "#86C59E" },
-      { label: "Minuman & Kopi", value: Math.round(curNetSales * 0.34), count: 54, percentage: 34.1, color: "#5EABC8" },
-      { label: "Snack & Dessert", value: Math.round(curNetSales * 0.08), count: 18, percentage: 7.7, color: "#E69C5A" }
-    );
-  }
+  const compCategory: CompositionSlice[] =
+    categorySalesMap.size > 0
+      ? buildAccurateCompositionSlices(
+          Array.from(categorySalesMap.entries()).map(([name, data], idx) => ({
+            label: name,
+            value: data.sales,
+            count: data.count,
+            color: catPalette[idx % catPalette.length] ?? "#86C59E",
+          }))
+        )
+      : [];
 
   // Cabang Terbaik
   const bestOutlets: OutletPerformanceView[] = availableOutlets.map((out, idx) => ({

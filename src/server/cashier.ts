@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import { formatProductNameWithAddons } from "@/lib/addons";
 import {
   buildFullOrderVoidDraft,
+  computePartialVoidTotals,
   diffOrderItemsForVoid,
   type OrderVoidScope,
 } from "@/lib/cashier-voids";
@@ -570,7 +572,10 @@ export async function getCashierWorkspaceData(rawOptions?: {
     list.push({
       id: row.id,
       productId: row.product_id,
-      productName: row.product_name,
+      productName: formatProductNameWithAddons({
+        productName: row.product_name,
+        note: row.note,
+      }),
       unitPrice: Number(row.unit_price),
       qty: Number(row.qty),
       note: row.note ?? null,
@@ -942,6 +947,18 @@ export async function revisePendingOrderItemsAction(rawInput: {
     line_total: number;
   }> = [];
 
+  const existingItemPriceByKey = new Map<string, number>();
+  for (const prev of (beforeItems ?? []) as Array<{
+    product_id: string;
+    note: string | null;
+    unit_price: number;
+  }>) {
+    const key = `${prev.product_id}::${(prev.note ?? "").trim()}`;
+    if (!existingItemPriceByKey.has(key)) {
+      existingItemPriceByKey.set(key, Number(prev.unit_price));
+    }
+  }
+
   for (const item of items) {
     const prod = prodMap.get(item.productId);
     if (!prod) {
@@ -950,14 +967,21 @@ export async function revisePendingOrderItemsAction(rawInput: {
         message: "Salah satu produk tidak ditemukan atau sudah tidak aktif.",
       };
     }
+    const cleanNote = item.note && item.note.length > 0 ? item.note : null;
+    const preservedPrice =
+      existingItemPriceByKey.get(`${item.productId}::${(cleanNote ?? "").trim()}`) ??
+      prod.price;
     nextItems.push({
       order_id: orderId,
       product_id: item.productId,
-      product_name: prod.name,
-      unit_price: prod.price,
+      product_name: formatProductNameWithAddons({
+        productName: prod.name,
+        note: cleanNote,
+      }),
+      unit_price: preservedPrice,
       qty: item.qty,
-      note: item.note && item.note.length > 0 ? item.note : null,
-      line_total: prod.price * item.qty,
+      note: cleanNote,
+      line_total: preservedPrice * item.qty,
     });
   }
 
@@ -2450,12 +2474,13 @@ export async function voidPaidOrderItemsAction(rawInput: {
 
   const oldTotal = Number(orderRow.total ?? 0);
   const oldDiscount = Number(orderRow.discount ?? 0);
-  const nextTotals = calculateOrderTotals({
-    items: remainingItems.map((i) => ({ unitPrice: i.unitPrice, qty: i.qty })),
-    discount:
-      oldDiscount > 0
-        ? { type: "amount", value: oldDiscount }
-        : { type: "none" },
+  const { nextTotals, refundIncrement } = computePartialVoidTotals({
+    remainingItems: remainingItems.map((i) => ({
+      unitPrice: i.unitPrice,
+      qty: i.qty,
+    })),
+    oldDiscount,
+    oldTotal,
     config: {
       taxEnabled:
         orderRow.tax_rate !== null && Number(orderRow.tax_rate) > 0,
@@ -2469,89 +2494,57 @@ export async function voidPaidOrderItemsAction(rawInput: {
     },
   });
 
-  const refundIncrement = Math.max(0, oldTotal - nextTotals.total);
-  const { data: updatedOrder, error: updOrderErr } = await admin
-    .from("orders")
-    .update({
-      subtotal: nextTotals.subtotal,
-      discount: nextTotals.discount,
-      discount_reason:
-        nextTotals.discount > 0
-          ? (orderRow.discount_reason as string | null) ?? reason
-          : null,
-      service_amount: nextTotals.serviceAmount,
-      tax_amount: nextTotals.taxAmount,
-      total: nextTotals.total,
-    })
-    .eq("id", orderId)
-    .eq("outlet_id", staff.outletId)
-    .eq("version", expectedVersion)
-    .select("id, order_no, total")
-    .maybeSingle();
+  const nextDiscountReason =
+    nextTotals.discount > 0
+      ? (orderRow.discount_reason as string | null) ?? reason
+      : null;
 
-  if (updOrderErr || !updatedOrder) {
+  const { error: voidRpcErr } = await admin.rpc("void_paid_order_items", {
+    p_outlet_id: staff.outletId,
+    p_order_id: orderId,
+    p_expected_version: expectedVersion,
+    p_actor_user_id: staff.userId,
+    p_actor_role: staff.role,
+    p_reason_category: reasonCategory,
+    p_reason: reason,
+    p_subtotal: nextTotals.subtotal,
+    p_discount: nextTotals.discount,
+    p_discount_reason: nextDiscountReason,
+    p_service_amount: nextTotals.serviceAmount,
+    p_tax_amount: nextTotals.taxAmount,
+    p_total: nextTotals.total,
+    p_refund_increment: refundIncrement,
+    p_items: voidedDrafts.map((v) => ({
+      order_item_id: v.orderItemId,
+      qty_after: v.qtyAfter,
+    })),
+    p_device: device,
+    p_ip: ip,
+  });
+
+  if (voidRpcErr) {
+    const lowerMsg = voidRpcErr.message.toLowerCase();
+    if (
+      lowerMsg.includes("void_paid_order_items") &&
+      (lowerMsg.includes("could not find") ||
+        lowerMsg.includes("does not exist") ||
+        lowerMsg.includes("schema cache"))
+    ) {
+      return {
+        ok: false,
+        message:
+          "Fungsi database void_paid_order_items belum tersedia. Jalankan migrasi 20261218000024_fix_partial_item_void_rpc.sql di Supabase SQL Editor terlebih dahulu.",
+      };
+    }
     return {
       ok: false,
-      message:
-        updOrderErr?.message ??
-        "Gagal membatalkan item (order telah berubah di perangkat lain).",
+      message: voidRpcErr.message,
     };
-  }
-
-  // Update qty item yang berkurang, hapus row item yang batal 100%
-  for (const v of voidedDrafts) {
-    if (v.qtyAfter === 0) {
-      await admin.from("order_items").delete().eq("id", v.orderItemId);
-    } else {
-      await admin
-        .from("order_items")
-        .update({
-          qty: v.qtyAfter,
-          line_total: v.unitPrice * v.qtyAfter,
-        })
-        .eq("id", v.orderItemId);
-    }
   }
 
   const isEntertainOrder = Boolean(
     (orderRow as Record<string, unknown>).is_entertain
   );
-  if (!isEntertainOrder && refundIncrement > 0) {
-    const [{ data: paymentRow }, { data: existingRefund }] = await Promise.all([
-      admin
-        .from("payments")
-        .select("id")
-        .eq("order_id", orderId)
-        .maybeSingle(),
-      admin
-        .from("refunds")
-        .select("id, amount, reason")
-        .eq("order_id", orderId)
-        .maybeSingle(),
-    ]);
-
-    if (paymentRow) {
-      if (existingRefund) {
-        await admin
-          .from("refunds")
-          .update({
-            amount: Number(existingRefund.amount ?? 0) + refundIncrement,
-            reason: `${String(existingRefund.reason ?? "").trim()} | Batal item: ${reason}`,
-            reason_category: reasonCategory,
-          })
-          .eq("id", existingRefund.id);
-      } else {
-        await admin.from("refunds").insert({
-          order_id: orderId,
-          payment_id: paymentRow.id,
-          amount: refundIncrement,
-          reason_category: reasonCategory,
-          reason,
-          created_by: staff.userId,
-        });
-      }
-    }
-  }
 
   const tableNameForVoid = await resolveTableNameForVoid(
     admin,

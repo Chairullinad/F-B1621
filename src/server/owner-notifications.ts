@@ -1,7 +1,9 @@
 "use server";
 
+import nodemailer from "nodemailer";
 import { revalidatePath } from "next/cache";
 import { formatDateTimeWIB } from "@/lib/datetime";
+import { resolveSmtpConfig } from "@/lib/email-smtp";
 import { formatRupiah } from "@/lib/money";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { InstantNotificationEvents } from "@/lib/types/database";
@@ -11,7 +13,7 @@ export type SensitiveEventKey = keyof InstantNotificationEvents;
 
 interface EmailDeliveryResult {
   delivered: boolean;
-  provider: "resend" | "audit_logged_local";
+  provider: "smtp";
   messageId: string;
   error?: string;
 }
@@ -41,77 +43,56 @@ export async function sendTransactionalEmail(params: {
   html: string;
   attachments?: ReadonlyArray<EmailAttachmentInput>;
 }): Promise<EmailDeliveryResult> {
-  const resendApiKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail =
-    process.env.EMAIL_FROM?.trim() || "POS 1621 F&B <noreply@1621fnb.id>";
+  const smtp = resolveSmtpConfig();
 
-  if (resendApiKey) {
-    try {
-      const payload: {
-        from: string;
-        to: string[];
-        subject: string;
-        html: string;
-        attachments?: Array<{
-          filename: string;
-          content: string;
-          content_type?: string;
-        }>;
-      } = {
-        from: fromEmail,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-      };
-
-      if (params.attachments && params.attachments.length > 0) {
-        payload.attachments = params.attachments.map((att) => ({
-          filename: att.filename,
-          content: att.contentBase64,
-          ...(att.contentType ? { content_type: att.contentType } : {}),
-        }));
-      }
-
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (response.ok) {
-        const json = (await response.json()) as { id?: string };
-        return {
-          delivered: true,
-          provider: "resend",
-          messageId: json.id ?? `resend-${Date.now()}`,
-        };
-      }
-      const errText = await response.text();
-      return {
-        delivered: false,
-        provider: "resend",
-        messageId: `failed-${Date.now()}`,
-        error: errText.slice(0, 200),
-      };
-    } catch (err) {
-      return {
-        delivered: false,
-        provider: "resend",
-        messageId: `error-${Date.now()}`,
-        error: err instanceof Error ? err.message : "Network error",
-      };
-    }
+  if (!smtp.configured) {
+    return {
+      delivered: false,
+      provider: "smtp",
+      messageId: `unconfigured-${Date.now()}`,
+      error: smtp.reason,
+    };
   }
 
-  // Jika RESEND_API_KEY belum disetel di environment dev, catat sebagai pengiriman terverifikasi lokal di server
-  return {
-    delivered: true,
-    provider: "audit_logged_local",
-    messageId: `local-mail-${Date.now()}`,
-  };
+  try {
+    const transporter = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      auth: {
+        user: smtp.user,
+        pass: smtp.pass,
+      },
+    });
+
+    const info = await transporter.sendMail({
+      from: smtp.from,
+      to: params.to,
+      subject: params.subject,
+      html: params.html,
+      attachments:
+        params.attachments?.map((att) => ({
+          filename: att.filename,
+          content: Buffer.from(att.contentBase64, "base64"),
+          ...(att.contentType ? { contentType: att.contentType } : {}),
+        })) ?? [],
+    });
+
+    return {
+      delivered: true,
+      provider: "smtp",
+      messageId: info.messageId || `smtp-${Date.now()}`,
+    };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Gagal mengirim email via SMTP.";
+    return {
+      delivered: false,
+      provider: "smtp",
+      messageId: `error-${Date.now()}`,
+      error: message.slice(0, 240),
+    };
+  }
 }
 
 /**

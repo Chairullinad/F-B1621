@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildFullOrderVoidDraft,
+  computePartialVoidTotals,
   diffOrderItemsForVoid,
 } from "../cashier-voids.ts";
 
@@ -116,6 +117,49 @@ describe("buildFullOrderVoidDraft", () => {
     assert.equal(draft.qtyBefore, 3);
     assert.equal(draft.qtyAfter, 0);
     assert.equal(draft.qtyCancelled, 3);
+    assert.equal(draft.unitPrice, 110000);
     assert.equal(draft.voidAmount, 110000);
+  });
+});
+
+describe("computePartialVoidTotals", () => {
+  it("menghitung total baru dan nominal refund saat sebagian item dibatalkan", () => {
+    const res = computePartialVoidTotals({
+      remainingItems: [{ unitPrice: 32000, qty: 1 }],
+      oldDiscount: 0,
+      oldTotal: 82000,
+      config: {
+        taxEnabled: false,
+        taxPercent: null,
+        serviceEnabled: false,
+        servicePercent: null,
+        priceIncludesTax: false,
+      },
+    });
+
+    assert.equal(res.nextTotals.subtotal, 32000);
+    assert.equal(res.nextTotals.total, 32000);
+    assert.equal(res.refundIncrement, 50000);
+  });
+
+  it("membatasi diskon lama terhadap sisa subtotal agar tidak error saat item bernilai besar dibatalkan", () => {
+    const res = computePartialVoidTotals({
+      remainingItems: [{ unitPrice: 15000, qty: 1 }],
+      oldDiscount: 20000,
+      oldTotal: 40000, // mis. awal subtotal 60.000 - diskon 20.000 = 40.000, item 45.000 dibatalkan
+      config: {
+        taxEnabled: true,
+        taxPercent: 10,
+        serviceEnabled: false,
+        servicePercent: null,
+        priceIncludesTax: false,
+      },
+    });
+
+    assert.equal(res.nextTotals.subtotal, 15000);
+    assert.equal(res.nextTotals.discount, 15000);
+    assert.equal(res.nextTotals.taxAmount, 0);
+    assert.equal(res.nextTotals.total, 0);
+    assert.equal(res.refundIncrement, 40000);
   });
 });

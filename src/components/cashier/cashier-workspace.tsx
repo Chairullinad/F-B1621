@@ -3458,17 +3458,19 @@ export function CashierWorkspace({
                         >
                           Kesalahan Outlet (Bahan habis / salah masak / kualitas)
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setCancelCategory("other")}
-                          className={`min-h-11 rounded-lg border px-3 py-2.5 text-left text-xs font-semibold transition cursor-pointer ${
-                            cancelCategory === "other"
-                              ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/60 dark:text-red-100"
-                              : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200 hover:bg-zinc-50 dark:hover:bg-slate-800"
-                          }`}
-                        >
-                          Alasan Lainnya (Batal sebelum masak / permintaan khusus)
-                        </button>
+                        {selectedOrder.status !== "served" && (
+                          <button
+                            type="button"
+                            onClick={() => setCancelCategory("other")}
+                            className={`min-h-11 rounded-lg border px-3 py-2.5 text-left text-xs font-semibold transition cursor-pointer ${
+                              cancelCategory === "other"
+                                ? "border-2 border-red-600 bg-red-100/80 text-red-950 dark:border-red-500 dark:bg-red-950/60 dark:text-red-100"
+                                : "border-zinc-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-zinc-800 dark:text-slate-200 hover:bg-zinc-50 dark:hover:bg-slate-800"
+                            }`}
+                          >
+                            Alasan Lainnya (Batal sebelum masak / permintaan khusus)
+                          </button>
+                        )}
                       </div>
                     </div>
 

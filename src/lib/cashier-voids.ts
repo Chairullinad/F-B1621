@@ -1,3 +1,10 @@
+import {
+  calculateOrderTotals,
+  type OrderLineInput,
+  type OrderTotalsResult,
+  type TaxAndServiceConfig,
+} from "./money.ts";
+
 export type OrderVoidScope = "full_order" | "partial_item";
 
 export interface OrderItemSnapshotForVoid {
@@ -136,5 +143,43 @@ export function buildFullOrderVoidDraft(params: {
         ? Math.max(0, Math.round(firstItem.unitPrice))
         : safeTotal,
     voidAmount: safeTotal,
+  };
+}
+
+/**
+ * Menghitung ulang total order & nominal refund saat sebagian item pada order lunas dibatalkan.
+ * Diskon lama dibatasi (capped) terhadap sisa subtotal agar tidak melebihi subtotal baru.
+ */
+export function computePartialVoidTotals(params: {
+  remainingItems: ReadonlyArray<OrderLineInput>;
+  oldDiscount: number;
+  oldTotal: number;
+  config: TaxAndServiceConfig;
+}): {
+  nextTotals: OrderTotalsResult;
+  refundIncrement: number;
+} {
+  const remainingSubtotal = params.remainingItems.reduce(
+    (sum, item) => sum + item.unitPrice * item.qty,
+    0
+  );
+  const safeOldDiscount = Math.max(0, Math.round(Number(params.oldDiscount ?? 0)));
+  const cappedDiscount = Math.min(safeOldDiscount, remainingSubtotal);
+
+  const nextTotals = calculateOrderTotals({
+    items: params.remainingItems,
+    discount:
+      cappedDiscount > 0
+        ? { type: "amount", value: cappedDiscount }
+        : { type: "none" },
+    config: params.config,
+  });
+
+  const safeOldTotal = Math.max(0, Math.round(Number(params.oldTotal ?? 0)));
+  const refundIncrement = Math.max(0, safeOldTotal - nextTotals.total);
+
+  return {
+    nextTotals,
+    refundIncrement,
   };
 }

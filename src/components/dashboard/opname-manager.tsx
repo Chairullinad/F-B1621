@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { CheckCircle2, FileSpreadsheet, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
@@ -343,7 +343,16 @@ export function OpnameManager({
             <h3 className="text-lg font-bold">
               Stock Opname — Hitung Stok &amp; Sinkronisasi Inventory
             </h3>
-            <p className="mt-0.5 text-xs text-sky-50 sm:text-sm">
+            <div className="mt-1">
+              <a
+                href="/api/export/inventory?scope=outlet&dataset=opname"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 text-xs font-bold text-white transition"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Export Excel SO (.xlsx)
+              </a>
+            </div>
+            <p className="mt-1.5 text-xs text-sky-50 sm:text-sm">
               Isi Qty Fisik langsung atau aktifkan rincian{" "}
               <strong>Gudang + Dapur + Bar</strong> per bahan. Saat disetujui,{" "}
               <strong>Stok Total, Lokasi G/D/B, &amp; Stok Menu (BOM)</strong>{" "}

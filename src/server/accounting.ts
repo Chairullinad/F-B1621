@@ -193,6 +193,9 @@ export async function getFinancialReportData(params?: {
     suppliersRes,
     posRes,
     wasteRes,
+    centralIngredientsRes,
+    centralSuppliersRes,
+    centralPosRes,
   ] = await Promise.all([
     journalsQuery,
     ordersQuery,
@@ -201,6 +204,31 @@ export async function getFinancialReportData(params?: {
     suppliersQuery,
     posQuery,
     wasteQuery,
+    selectedOutletId === "ALL"
+      ? admin
+          .from("central_ingredients")
+          .select("current_stock, unit_cost")
+          .is("deleted_at", null)
+      : Promise.resolve({ data: [], error: null }),
+    selectedOutletId === "ALL"
+      ? admin
+          .from("central_suppliers")
+          .select("payable_balance")
+          .is("deleted_at", null)
+      : Promise.resolve({ data: [], error: null }),
+    selectedOutletId === "ALL"
+      ? (() => {
+          let cq = admin
+            .from("central_purchase_orders")
+            .select("total_amount, paid_amount, status");
+          if (periodBounds.startIso && periodBounds.endIso) {
+            cq = cq
+              .gte("created_at", periodBounds.startIso)
+              .lte("created_at", periodBounds.endIso);
+          }
+          return cq;
+        })()
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   const journals = ((journalsRes.data ?? []) as AccountingJournalRow[]).map(
@@ -234,14 +262,23 @@ export async function getFinancialReportData(params?: {
       (s, r) => s + Number(r.amount ?? 0),
       0
     ),
-    ingredients: (ingredientsRes.data ?? []).map((i) => ({
+    ingredients: [
+      ...(ingredientsRes.data ?? []),
+      ...(centralIngredientsRes.error ? [] : (centralIngredientsRes.data ?? [])),
+    ].map((i) => ({
       current_stock: Number(i.current_stock ?? 0),
       unit_cost: Number(i.unit_cost ?? 0),
     })),
-    suppliers: (suppliersRes.data ?? []).map((sup) => ({
+    suppliers: [
+      ...(suppliersRes.data ?? []),
+      ...(centralSuppliersRes.error ? [] : (centralSuppliersRes.data ?? [])),
+    ].map((sup) => ({
       payable_balance: Number(sup.payable_balance ?? 0),
     })),
-    purchaseOrders: (posRes.data ?? []).map((p) => ({
+    purchaseOrders: [
+      ...(posRes.data ?? []),
+      ...(centralPosRes.error ? [] : (centralPosRes.data ?? [])),
+    ].map((p) => ({
       paid_amount: Number(p.paid_amount ?? 0),
     })),
     wasteLogs: (wasteRes.data ?? []).map((w) => ({

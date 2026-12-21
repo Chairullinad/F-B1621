@@ -13,12 +13,120 @@ import {
 } from "lucide-react";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
+import type { BusinessTipsProduct } from "@/lib/business-tips";
 import { formatRupiah } from "@/lib/money";
 import type {
   CompositionSlice,
   EsbDashboardAnalyticsData,
   HourlySalesPoint,
 } from "@/server/dashboard-analytics";
+
+interface BusinessTipsStockTableProps {
+  title: string;
+  subtitle: string;
+  variant: "top" | "bottom";
+  products: ReadonlyArray<BusinessTipsProduct>;
+  compact?: boolean;
+}
+
+function BusinessTipsStockTable({
+  title,
+  subtitle,
+  variant,
+  products,
+  compact = false,
+}: BusinessTipsStockTableProps) {
+  const isTop = variant === "top";
+  return (
+    <div className={compact ? "space-y-2.5" : "space-y-3"}>
+      <div className={`flex items-start ${compact ? "gap-2.5" : "gap-3"}`}>
+        <div
+          className={`${
+            compact ? "h-7 w-7 text-sm" : "h-8 w-8 text-base"
+          } rounded-lg flex items-center justify-center font-bold shrink-0 ${
+            isTop
+              ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400"
+              : "bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400"
+          }`}
+        >
+          {isTop ? (
+            <TrendingUp className="h-4 w-4" />
+          ) : (
+            <TrendingDown className="h-4 w-4" />
+          )}
+        </div>
+        <div>
+          <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            {title}
+          </h4>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {subtitle}
+          </p>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border border-slate-200/90 dark:border-slate-800">
+        <table className="w-full text-left text-xs sm:text-sm">
+          <thead className="bg-[#F1F5F9] dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200/80 dark:border-slate-800">
+            <tr>
+              <th className={compact ? "py-2.5 px-3" : "py-2.5 px-3.5"}>
+                Nama Menu
+              </th>
+              <th
+                className={`${
+                  compact ? "py-2.5 px-3" : "py-2.5 px-3.5"
+                } text-right whitespace-nowrap`}
+              >
+                Saran Stok Harian
+              </th>
+              <th
+                className={`${
+                  compact ? "py-2.5 px-3" : "py-2.5 px-3.5"
+                } text-right whitespace-nowrap`}
+              >
+                Saran Stok Mingguan
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-medium">
+            {products.map((p, idx) => (
+              <tr
+                key={`${idx}-${p.name}`}
+                className={
+                  idx % 2 === 1
+                    ? "bg-slate-50/60 dark:bg-slate-800/30"
+                    : "bg-white dark:bg-slate-900"
+                }
+              >
+                <td
+                  className={`${
+                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                  } font-bold text-slate-800 dark:text-slate-100`}
+                >
+                  {p.name}
+                </td>
+                <td
+                  className={`${
+                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                  } text-right font-extrabold tabular-nums text-sky-700 dark:text-sky-400`}
+                >
+                  {p.dailySuggestedStock}
+                </td>
+                <td
+                  className={`${
+                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                  } text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100`}
+                >
+                  {p.weeklySuggestedStock}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 interface EsbDashboardViewProps {
   initialData: EsbDashboardAnalyticsData;
@@ -742,91 +850,18 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
 
           {/* Grid Dua Kolom: Menu Terlaris vs Menu Kurang Laris */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Kolom Kiri: Menu Terlaris */}
-            <div className="space-y-3">
-              <div className="flex items-start gap-3">
-                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-base shrink-0">
-                  <TrendingUp className="h-4 w-4" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Menu Terlaris
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Pastikan stok menu favorit pelanggan selalu tersedia
-                  </p>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-200/90 dark:border-slate-800">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-[#F1F5F9] dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200/80 dark:border-slate-800">
-                    <tr>
-                      <th className="py-2.5 px-3.5">Nama Menu</th>
-                      <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Saran Stok Mingguan</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-medium">
-                    {data.businessTips.topProducts.map((p, idx) => (
-                      <tr
-                        key={p.name}
-                        className={idx % 2 === 1 ? "bg-slate-50/60 dark:bg-slate-800/30" : "bg-white dark:bg-slate-900"}
-                      >
-                        <td className="py-2.5 px-3.5 font-bold text-slate-800 dark:text-slate-100">
-                          {p.name}
-                        </td>
-                        <td className="py-2.5 px-3.5 text-right font-extrabold text-slate-900 dark:text-slate-100">
-                          {p.weeklySuggestedStock}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Kolom Kanan: Menu Kurang Laris */}
-            <div className="space-y-3">
-              <div className="flex items-start gap-3">
-                <div className="h-8 w-8 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-base shrink-0">
-                  <TrendingDown className="h-4 w-4" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Menu Kurang Laris
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Anda bisa sesuaikan stok untuk menu di bawah ini
-                  </p>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-200/90 dark:border-slate-800">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-[#F1F5F9] dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200/80 dark:border-slate-800">
-                    <tr>
-                      <th className="py-2.5 px-3.5">Nama Menu</th>
-                      <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Saran Stok Mingguan</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-medium">
-                    {data.businessTips.bottomProducts.map((p, idx) => (
-                      <tr
-                        key={p.name}
-                        className={idx % 2 === 1 ? "bg-slate-50/60 dark:bg-slate-800/30" : "bg-white dark:bg-slate-900"}
-                      >
-                        <td className="py-2.5 px-3.5 font-bold text-slate-800 dark:text-slate-100">
-                          {p.name}
-                        </td>
-                        <td className="py-2.5 px-3.5 text-right font-extrabold text-slate-900 dark:text-slate-100">
-                          {p.weeklySuggestedStock}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <BusinessTipsStockTable
+              title="Menu Terlaris"
+              subtitle="Pastikan stok menu favorit pelanggan selalu tersedia"
+              variant="top"
+              products={data.businessTips.topProducts}
+            />
+            <BusinessTipsStockTable
+              title="Menu Kurang Laris"
+              subtitle="Anda bisa sesuaikan stok untuk menu di bawah ini"
+              variant="bottom"
+              products={data.businessTips.bottomProducts}
+            />
           </div>
         </div>
 
@@ -917,67 +952,20 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
 
             {/* Grid Dua Kolom */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Menu Terlaris */}
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-sm shrink-0">
-                    <TrendingUp className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Menu Terlaris</h4>
-                    <p className="text-xs text-slate-500">Pastikan stok menu favorit selalu tersedia</p>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden">
-                  <table className="w-full text-left text-xs sm:text-sm">
-                    <thead className="bg-[#F1F5F9] dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
-                      <tr>
-                        <th className="py-2.5 px-3">Nama Menu</th>
-                        <th className="py-2.5 px-3 text-right">Saran Stok</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {data.businessTips.topProducts.map((p, idx) => (
-                        <tr key={p.name} className={idx % 2 === 1 ? "bg-slate-50/60 dark:bg-slate-800/30" : ""}>
-                          <td className="py-2 px-3 font-bold text-slate-800 dark:text-slate-100">{p.name}</td>
-                          <td className="py-2 px-3 text-right font-extrabold text-slate-900 dark:text-slate-100">{p.weeklySuggestedStock}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Menu Kurang Laris */}
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <div className="h-7 w-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold text-sm shrink-0">
-                    <TrendingDown className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Menu Kurang Laris</h4>
-                    <p className="text-xs text-slate-500">Sesuaikan stok untuk menu di bawah ini</p>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden">
-                  <table className="w-full text-left text-xs sm:text-sm">
-                    <thead className="bg-[#F1F5F9] dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
-                      <tr>
-                        <th className="py-2.5 px-3">Nama Menu</th>
-                        <th className="py-2.5 px-3 text-right">Saran Stok</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {data.businessTips.bottomProducts.map((p, idx) => (
-                        <tr key={p.name} className={idx % 2 === 1 ? "bg-slate-50/60 dark:bg-slate-800/30" : ""}>
-                          <td className="py-2 px-3 font-bold text-slate-800 dark:text-slate-100">{p.name}</td>
-                          <td className="py-2 px-3 text-right font-extrabold text-slate-900 dark:text-slate-100">{p.weeklySuggestedStock}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <BusinessTipsStockTable
+                title="Menu Terlaris"
+                subtitle="Pastikan stok menu favorit selalu tersedia"
+                variant="top"
+                products={data.businessTips.topProducts}
+                compact
+              />
+              <BusinessTipsStockTable
+                title="Menu Kurang Laris"
+                subtitle="Sesuaikan stok untuk menu di bawah ini"
+                variant="bottom"
+                products={data.businessTips.bottomProducts}
+                compact
+              />
             </div>
 
             {/* Rekomendasi 5 Poin */}
@@ -1285,7 +1273,17 @@ function SimpleSvgPie({
 
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      {paths}
+      {slices.every((s) => s.percentage <= 0) ? (
+        <circle
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="#E2E8F0"
+          className="dark:fill-slate-700"
+        />
+      ) : (
+        paths
+      )}
     </svg>
   );
 }

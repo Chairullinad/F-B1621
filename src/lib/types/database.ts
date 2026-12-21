@@ -32,6 +32,7 @@ export type PermissionKey =
   | "inventory"
   | "opname_waste"
   | "supplier_po"
+  | "gudang_umum"
   | "pengaturan"
   | "staf_audit";
 
@@ -302,15 +303,32 @@ export interface IngredientStorageStock {
   bar: number;
 }
 
+export type IngredientUnit =
+  | "kg"
+  | "gram"
+  | "liter"
+  | "ml"
+  | "pcs"
+  | "porsi"
+  | "pack"
+  | "dus"
+  | "botol"
+  | "kaleng";
+
 export interface IngredientRow {
   id: string;
   outlet_id: string;
   name: string;
   category: string;
-  unit: "kg" | "gram" | "liter" | "ml" | "pcs" | "porsi";
+  unit: IngredientUnit;
   current_stock: number;
   min_stock: number;
   unit_cost: number;
+  purchase_price?: number;
+  purchase_discount?: number;
+  shipping_cost?: number;
+  ppn_amount?: number;
+  selling_price?: number;
   storage_stock: IngredientStorageStock;
   is_active: boolean;
   created_at: string;
@@ -334,6 +352,7 @@ export interface StockMovementRow {
   outlet_id: string;
   ingredient_id: string;
   movement_type:
+    | "initial_stock"
     | "sale_deduct"
     | "refund_restore"
     | "po_receive"
@@ -341,6 +360,7 @@ export interface StockMovementRow {
     | "waste"
     | "transfer_out"
     | "transfer_in"
+    | "transfer_reject_return"
     | "stock_in"
     | "stock_out"
     | "manual_adjustment";
@@ -353,9 +373,25 @@ export interface StockMovementRow {
   journal_id?: string | null;
   reference_type: string | null;
   reference_id: string | null;
+  reference_no?: string | null;
   notes: string | null;
   created_by: string | null;
+  created_by_name?: string | null;
   created_at: string;
+}
+
+export type InventoryCategoryScope = "ingredient" | "supplier";
+
+export interface InventoryCategoryRow {
+  id: string;
+  outlet_id: string;
+  scope: InventoryCategoryScope;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
 }
 
 export interface SupplierRow {
@@ -365,7 +401,9 @@ export interface SupplierRow {
   category: string;
   contact: string;
   address: string;
-  payment_term: "COD" | "7 Hari" | "14 Hari" | "30 Hari";
+  payment_term: string;
+  payment_type: string;
+  default_tempo_days: number;
   rating: number;
   payable_balance: number;
   is_active: boolean;
@@ -390,9 +428,15 @@ export interface PurchaseOrderRow {
   supplier_id: string;
   supplier_name_snapshot: string;
   order_date: string;
+  payment_type: string;
+  due_date: string | null;
   status: "pending" | "dikirim" | "diterima" | "lunas" | "cancelled";
   items_summary: string;
   items_json: PurchaseOrderItemJson[];
+  subtotal_amount?: number;
+  discount_amount?: number;
+  shipping_cost?: number;
+  ppn_amount?: number;
   total_amount: number;
   paid_amount: number;
   notes: string | null;
@@ -480,6 +524,10 @@ export type AccountingJournalSourceType =
   | "order_refund"
   | "po_received"
   | "po_paid"
+  | "central_po_received"
+  | "central_po_paid"
+  | "central_opname"
+  | "warehouse_transfer"
   | "waste"
   | "opname"
   | "transfer"
@@ -497,7 +545,8 @@ export type AccountingJournalSourceType =
 
 export interface AccountingJournalRow {
   id: string;
-  outlet_id: string;
+  outlet_id: string | null;
+  warehouse_scope?: "outlet" | "central";
   journal_no: string;
   entry_date: string;
   description: string;
@@ -507,6 +556,7 @@ export interface AccountingJournalRow {
   source_type: AccountingJournalSourceType;
   reference_id: string | null;
   created_by: string | null;
+  created_by_name?: string | null;
   created_at: string;
 }
 
@@ -527,4 +577,233 @@ export interface PrinterStationRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+export interface CentralInventoryCategoryRow {
+  id: string;
+  name: string;
+  description: string | null;
+  sort_order: number;
+  is_active: boolean;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface CentralIngredientRow {
+  id: string;
+  sku: string | null;
+  name: string;
+  category_id: string | null;
+  category: string;
+  unit: IngredientUnit;
+  current_stock: number;
+  min_stock: number;
+  unit_cost: number;
+  purchase_price?: number;
+  purchase_discount?: number;
+  shipping_cost?: number;
+  ppn_amount?: number;
+  selling_price?: number;
+  notes: string | null;
+  is_active: boolean;
+  created_by: string | null;
+  created_by_name: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface CentralOutletItemMappingRow {
+  id: string;
+  central_ingredient_id: string;
+  outlet_id: string;
+  outlet_ingredient_id: string;
+  is_active: boolean;
+  mapped_by: string | null;
+  mapped_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface CentralSupplierRow {
+  id: string;
+  name: string;
+  category_id: string | null;
+  category: string;
+  contact: string;
+  address: string;
+  bank_account: string | null;
+  payment_type: string;
+  default_tempo_days: number;
+  tempo_due_notes: string | null;
+  rating: number;
+  payable_balance: number;
+  is_active: boolean;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface CentralPurchaseOrderRow {
+  id: string;
+  po_no: string;
+  supplier_id: string;
+  supplier_name_snapshot: string;
+  order_date: string;
+  payment_type: string;
+  tempo_days: number;
+  due_date: string | null;
+  status: "pending" | "dikirim" | "diterima" | "lunas" | "cancelled";
+  items_summary: string;
+  items_json: PurchaseOrderItemJson[];
+  subtotal_amount?: number;
+  discount_amount?: number;
+  shipping_cost?: number;
+  ppn_amount?: number;
+  total_amount: number;
+  paid_amount: number;
+  notes: string | null;
+  created_by: string | null;
+  created_by_name: string;
+  received_by: string | null;
+  received_by_name: string | null;
+  received_at: string | null;
+  paid_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type WarehouseEndpointType = "central" | "outlet";
+
+export type WarehouseTransferStatus =
+  | "pending_receipt"
+  | "received"
+  | "rejected"
+  | "cancelled";
+
+export interface WarehouseTransferRow {
+  id: string;
+  transfer_no: string;
+  transfer_date: string;
+  source_type: WarehouseEndpointType;
+  source_outlet_id: string | null;
+  source_label: string;
+  target_type: WarehouseEndpointType;
+  target_outlet_id: string | null;
+  target_label: string;
+  status: WarehouseTransferStatus;
+  total_items: number;
+  total_qty: number;
+  total_value: number;
+  request_id: string | null;
+  notes: string | null;
+  rejection_reason: string | null;
+  created_by: string | null;
+  created_by_name: string;
+  responded_by: string | null;
+  responded_by_name: string | null;
+  responded_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WarehouseTransferItemRow {
+  id: string;
+  transfer_id: string;
+  central_ingredient_id: string | null;
+  source_outlet_ingredient_id: string | null;
+  target_outlet_ingredient_id: string | null;
+  item_name_snapshot: string;
+  unit: string;
+  qty: number;
+  unit_cost: number;
+  subtotal: number;
+  created_at: string;
+}
+
+export type OutletStockRequestStatus =
+  | "pending"
+  | "approved_transfer"
+  | "rejected"
+  | "cancelled";
+
+export interface OutletStockRequestRow {
+  id: string;
+  request_no: string;
+  outlet_id: string;
+  outlet_name_snapshot: string;
+  status: OutletStockRequestStatus;
+  priority: "normal" | "urgent";
+  notes: string | null;
+  rejection_reason: string | null;
+  transfer_id: string | null;
+  requested_by: string | null;
+  requested_by_name: string;
+  processed_by: string | null;
+  processed_by_name: string | null;
+  processed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OutletStockRequestItemRow {
+  id: string;
+  request_id: string;
+  central_ingredient_id: string;
+  outlet_ingredient_id: string | null;
+  item_name_snapshot: string;
+  unit: string;
+  qty_requested: number;
+  qty_approved: number | null;
+  created_at: string;
+}
+
+export interface CentralStockOpnameRow {
+  id: string;
+  opname_no: string;
+  opname_date: string;
+  status: "draft" | "waiting_approval" | "approved" | "rejected";
+  items_json: StockOpnameItemJson[];
+  total_variance_amount: number;
+  notes: string | null;
+  submitted_by_name: string;
+  created_by: string | null;
+  approved_by: string | null;
+  approved_by_name: string | null;
+  approved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CentralStockMovementRow {
+  id: string;
+  central_ingredient_id: string;
+  movement_type:
+    | "initial_stock"
+    | "po_receive"
+    | "transfer_out"
+    | "transfer_in"
+    | "transfer_reject_return"
+    | "opname_adjustment"
+    | "waste"
+    | "manual_adjustment";
+  qty_delta: number;
+  stock_before: number;
+  stock_after: number;
+  unit_cost: number;
+  total_cost: number;
+  reference_type: string | null;
+  reference_id: string | null;
+  reference_no: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_by_name: string;
+  created_at: string;
 }

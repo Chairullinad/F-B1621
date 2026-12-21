@@ -11,6 +11,11 @@ import type {
   HoldingSettingsRow,
   InstantNotificationEvents,
 } from "@/lib/types/database";
+import {
+  buildDailyHoldingPdfBuffer,
+  buildDailyHoldingWorkbookBuffer,
+  type HoldingOutletReportDetail,
+} from "@/lib/holding-report-files";
 import { createZipBuffer, type ZipEntryInput } from "@/lib/zip-server";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
 import { sendTransactionalEmail } from "@/server/owner-notifications";
@@ -160,32 +165,6 @@ function getWibDayUtcBounds(dateWib: string): {
   };
 }
 
-function csvCell(value: unknown): string {
-  const str = String(value ?? "");
-  return `"${str.replace(/"/g, '""')}"`;
-}
-
-function buildCsv(
-  headers: ReadonlyArray<string>,
-  rows: ReadonlyArray<ReadonlyArray<unknown>>
-): string {
-  const bom = "\uFEFF";
-  const lines = [
-    headers.map(csvCell).join(","),
-    ...rows.map((r) => r.map(csvCell).join(",")),
-  ];
-  return bom + lines.join("\r\n");
-}
-
-function slugifyOutletName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "outlet"
-  );
-}
-
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -318,6 +297,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
   dateWib?: string;
   outletIds?: ReadonlyArray<string>;
   sections?: DailyReportSections;
+  includeFiles?: boolean;
 }): Promise<{
   preview: DailyHoldingReportPreview;
   zipBuffer: Buffer;
@@ -530,15 +510,9 @@ export async function buildDailyHoldingZipAndSummary(params: {
   const allAudits = (auditsRes.data ?? []) as AuditRow[];
 
   const summaries: DailyOutletFinancialSummary[] = [];
-  const zipEntries: ZipEntryInput[] = [];
-  const usedFolderSlugs = new Set<string>();
+  const outletDetails: HoldingOutletReportDetail[] = [];
 
   for (const outlet of targetOutlets) {
-    let folderSlug = slugifyOutletName(outlet.name);
-    if (usedFolderSlugs.has(folderSlug)) {
-      folderSlug = `${folderSlug}-${outlet.id.slice(0, 6)}`;
-    }
-    usedFolderSlugs.add(folderSlug);
 
     const oOrders = allOrders.filter((o) => o.outlet_id === outlet.id);
     const oRefunds = allRefunds.filter((r) => {
@@ -691,176 +665,50 @@ export async function buildDailyHoldingZipAndSummary(params: {
       auditLogsCount: oAudits.length,
     };
     summaries.push(summary);
-
-    // Build per-outlet CSV files inside ZIP based on checked sections
-    zipEntries.push({
-      name: `${folderSlug}/01_ringkasan_keuangan_dan_akuntansi_${dateWib}.csv`,
-      content: buildCsv(
-        ["Komponen", "Nilai (Rp / Qty)"],
-        [
-          ["Nama Outlet", outlet.name],
-          ["Tanggal Laporan (WIB)", dateWib],
-          ["Transaksi Lunas", paidOrdersCount],
-          ["Order Dibatalkan", cancelledOrdersCount],
-          ["Order Pending", pendingOrdersCount],
-          ...(sections.sales
-            ? [
-                ["Penjualan Kotor (Gross Sales)", grossSales],
-                ["Penjualan QRIS", qrisSales],
-                ["Penjualan Tunai", cashSales],
-                ["Total Diskon", totalDiscount],
-                ["Total Refund", totalRefund],
-                ["Penjualan Bersih (Net Sales)", netSales],
-              ]
-            : []),
-          ...(sections.tax
-            ? [
-                ["Service Charge Terkumpul", totalService],
-                ["Pajak (PPN/PB1) Terkumpul", totalTax],
-              ]
-            : []),
-          ...(sections.profit_loss
-            ? [
-                ["HPP Bahan Baku (BOM)", cogsAmount],
-                ["Laba Kotor (Gross Profit)", grossProfit],
-                ["Beban Operasional & Waste", operatingExpenses],
-                ["Laba Bersih Harian (Net Profit)", netProfit],
-              ]
-            : []),
-          ...(sections.cash_flow
-            ? [
-                ["Kas Masuk Harian", cashInflow],
-                ["Kas Keluar Harian", cashOutflow],
-                ["Arus Kas Bersih Harian", netCashFlow],
-              ]
-            : []),
-          ...(sections.inventory
-            ? [
-                ["Nilai Aset Stok Bahan Baku", inventoryAssetValue],
-                ["Item Stok Menipis / Habis", lowStockCount],
-                ["Total Hutang Supplier", supplierPayable],
-                ["Total Nilai Waste Hari Ini", wasteAmount],
-                ["Total Nilai Purchase Order Hari Ini", purchaseOrderAmount],
-              ]
-            : []),
-          ...(sections.journals
-            ? [["Jumlah Entri Jurnal Umum Hari Ini", oJournals.length]]
-            : []),
-          ...(sections.audit
-            ? [["Jumlah Aktivitas Jejak Audit Hari Ini", oAudits.length]]
-            : []),
-        ]
-      ),
+    outletDetails.push({
+      summary,
+      orders: oOrders.map((o) => ({
+        orderNo: o.order_no,
+        createdAt: o.created_at,
+        source: o.source,
+        orderType: o.order_type,
+        paymentChoice: o.payment_choice,
+        status: o.status,
+        subtotal: Number(o.subtotal ?? 0),
+        discount: Number(o.discount ?? 0),
+        serviceAmount: Number(o.service_amount ?? 0),
+        taxAmount: Number(o.tax_amount ?? 0),
+        total: Number(o.total ?? 0),
+        cogsAmount: Number(o.cogs_amount ?? 0),
+        cancelReason: o.cancel_reason ?? "",
+      })),
+      journals: oJournals.map((j) => ({
+        journalNo: j.journal_no,
+        entryDate: j.entry_date,
+        sourceType: j.source_type,
+        description: j.description,
+        debitAccount: j.debit_account,
+        creditAccount: j.credit_account,
+        amount: Number(j.amount ?? 0),
+        createdAt: j.created_at,
+      })),
+      ingredients: oIngredients.map((ing) => ({
+        name: ing.name,
+        category: ing.category,
+        unit: ing.unit,
+        currentStock: Number(ing.current_stock ?? 0),
+        minStock: Number(ing.min_stock ?? 0),
+        unitCost: Number(ing.unit_cost ?? 0),
+      })),
+      audits: oAudits.map((a) => ({
+        createdAt: a.created_at,
+        role: a.role,
+        action: a.action,
+        entity: a.entity,
+        entityId: a.entity_id,
+        reason: a.reason ?? "",
+      })),
     });
-
-    if (sections.sales) {
-      zipEntries.push({
-        name: `${folderSlug}/02_transaksi_dan_refund_${dateWib}.csv`,
-        content: buildCsv(
-          [
-            "No. Order",
-            "Waktu Buat (WIB)",
-            "Sumber",
-            "Tipe",
-            "Metode Bayar",
-            "Status",
-            "Subtotal",
-            "Diskon",
-            "Service",
-            "Pajak",
-            "Total",
-            "HPP",
-            "Alasan Batal",
-          ],
-          oOrders.map((o) => [
-            o.order_no,
-            formatDateTimeWIB(o.created_at),
-            o.source,
-            o.order_type,
-            o.payment_choice,
-            o.status,
-            o.subtotal,
-            o.discount,
-            o.service_amount ?? 0,
-            o.tax_amount ?? 0,
-            o.total,
-            o.cogs_amount ?? 0,
-            o.cancel_reason ?? "",
-          ])
-        ),
-      });
-    }
-
-    if (sections.journals) {
-      zipEntries.push({
-        name: `${folderSlug}/03_jurnal_umum_${dateWib}.csv`,
-        content: buildCsv(
-          [
-            "No. Jurnal",
-            "Tanggal",
-            "Sumber",
-            "Keterangan",
-            "Akun Debit",
-            "Akun Kredit",
-            "Nominal (Rp)",
-            "Waktu Catat (WIB)",
-          ],
-          oJournals.map((j) => [
-            j.journal_no,
-            j.entry_date,
-            j.source_type,
-            j.description,
-            j.debit_account,
-            j.credit_account,
-            j.amount,
-            formatDateTimeWIB(j.created_at),
-          ])
-        ),
-      });
-    }
-
-    if (sections.inventory) {
-      zipEntries.push({
-        name: `${folderSlug}/04_posisi_stok_bahan_${dateWib}.csv`,
-        content: buildCsv(
-          [
-            "Nama Bahan",
-            "Kategori",
-            "Satuan",
-            "Stok Saat Ini",
-            "Stok Minimum",
-            "Harga Satuan (Rp)",
-            "Nilai Aset (Rp)",
-          ],
-          oIngredients.map((ing) => [
-            ing.name,
-            ing.category,
-            ing.unit,
-            ing.current_stock,
-            ing.min_stock,
-            ing.unit_cost,
-            roundRupiah(Number(ing.current_stock) * Number(ing.unit_cost)),
-          ])
-        ),
-      });
-    }
-
-    if (sections.audit) {
-      zipEntries.push({
-        name: `${folderSlug}/05_jejak_audit_${dateWib}.csv`,
-        content: buildCsv(
-          ["Waktu (WIB)", "Role", "Aksi", "Entitas", "ID Entitas", "Alasan"],
-          oAudits.map((a) => [
-            formatDateTimeWIB(a.created_at),
-            a.role,
-            a.action,
-            a.entity,
-            a.entity_id,
-            a.reason ?? "",
-          ])
-        ),
-      });
-    }
   }
 
   const totals = summaries.reduce(
@@ -915,87 +763,6 @@ export async function buildDailyHoldingZipAndSummary(params: {
     }
   );
 
-  // Konsolidasi CSV di root ZIP
-  zipEntries.unshift({
-    name: `00_RINGKASAN_KONSOLIDASI_${dateWib}.csv`,
-    content: buildCsv(
-      [
-        "Outlet",
-        "Transaksi Lunas",
-        "Batal",
-        "Penjualan Kotor",
-        "QRIS",
-        "Tunai",
-        "Diskon",
-        "Refund",
-        "Penjualan Bersih",
-        "Service",
-        "Pajak",
-        "HPP",
-        "Laba Kotor",
-        "Beban Ops",
-        "Laba Bersih",
-        "Kas Masuk",
-        "Kas Keluar",
-        "Arus Kas Bersih",
-        "Jurnal",
-        "Nilai Stok",
-        "Hutang Supplier",
-        "Audit Log",
-      ],
-      [
-        ...summaries.map((s) => [
-          s.outletName,
-          s.paidOrdersCount,
-          s.cancelledOrdersCount,
-          s.grossSales,
-          s.qrisSales,
-          s.cashSales,
-          s.totalDiscount,
-          s.totalRefund,
-          s.netSales,
-          s.totalService,
-          s.totalTax,
-          s.cogsAmount,
-          s.grossProfit,
-          s.operatingExpenses,
-          s.netProfit,
-          s.cashInflow,
-          s.cashOutflow,
-          s.netCashFlow,
-          s.journalCount,
-          s.inventoryAssetValue,
-          s.supplierPayable,
-          s.auditLogsCount,
-        ]),
-        [
-          "TOTAL KONSOLIDASI",
-          totals.paidOrdersCount,
-          totals.cancelledOrdersCount,
-          totals.grossSales,
-          totals.qrisSales,
-          totals.cashSales,
-          totals.totalDiscount,
-          totals.totalRefund,
-          totals.netSales,
-          totals.totalService,
-          totals.totalTax,
-          totals.cogsAmount,
-          totals.grossProfit,
-          totals.operatingExpenses,
-          totals.netProfit,
-          totals.cashInflow,
-          totals.cashOutflow,
-          totals.netCashFlow,
-          totals.journalCount,
-          totals.inventoryAssetValue,
-          totals.supplierPayable,
-          totals.auditLogsCount,
-        ],
-      ]
-    ),
-  });
-
   const generatedAtWib = formatDateTimeWIB(new Date());
 
   const rowsHtml = summaries
@@ -1019,7 +786,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
       <h2 style="margin-top:0;color:#0f172a;">Laporan Keuangan &amp; Akuntansi Harian (Backup ZIP) — ${escapeHtml(dateWib)}</h2>
       <p style="font-size:13px;color:#475569;">
         Dicetak otomatis pada <strong>${escapeHtml(generatedAtWib)}</strong> untuk <strong>${summaries.length} outlet</strong>.
-        Rincian lengkap (Transaksi, Jurnal Umum, Arus Kas, Laba Rugi, Pajak, Stok Bahan &amp; Jejak Audit) terlampir dalam arsip <strong>.zip</strong>.
+        Rincian lengkap (Transaksi, Jurnal Umum, Arus Kas, Laba Rugi, Pajak, Stok Bahan &amp; Jejak Audit) terlampir dalam arsip <strong>.zip</strong> berformat <strong>Excel (.xlsx)</strong> &amp; <strong>PDF (.pdf)</strong>.
       </p>
       <table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:14px;">
         <thead>
@@ -1049,12 +816,33 @@ export async function buildDailyHoldingZipAndSummary(params: {
     </div>
   `;
 
-  zipEntries.push({
-    name: `LAPORAN_HARIAN_${dateWib}.html`,
-    content: summaryHtml,
-  });
+  const zipEntries: ZipEntryInput[] = [];
+  if (params.includeFiles !== false) {
+    const fileInput = {
+      dateWib,
+      generatedAtWib,
+      sections,
+      outlets: outletDetails,
+      totals,
+    };
+    const [xlsxBuffer, pdfBuffer] = await Promise.all([
+      buildDailyHoldingWorkbookBuffer(fileInput),
+      Promise.resolve(buildDailyHoldingPdfBuffer(fileInput)),
+    ]);
+    zipEntries.push(
+      {
+        name: `Laporan_Keuangan_fnb1621_${dateWib}.xlsx`,
+        content: xlsxBuffer,
+      },
+      {
+        name: `Ringkasan_Eksekutif_fnb1621_${dateWib}.pdf`,
+        content: pdfBuffer,
+      }
+    );
+  }
 
-  const zipBuffer = createZipBuffer(zipEntries);
+  const zipBuffer =
+    zipEntries.length > 0 ? createZipBuffer(zipEntries) : Buffer.alloc(0);
   const zipFilename = `fnb1621_backup_harian_${dateWib}.zip`;
 
   return {
@@ -1084,6 +872,7 @@ export async function getHoldingSettingsPageData(
         ? settings.daily_report_outlet_ids
         : outlets.map((o) => o.id),
     sections: settings.daily_report_sections,
+    includeFiles: false,
   });
 
   return {
@@ -1111,6 +900,7 @@ export async function getDailyEmailTemplatePreview(
     dateWib: requestedDateWib,
     outletIds: scopedOutletIds,
     sections: settings.daily_report_sections,
+    includeFiles: false,
   });
 
   return previewBundle.preview;

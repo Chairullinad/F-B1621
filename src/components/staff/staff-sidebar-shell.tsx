@@ -21,6 +21,8 @@ import {
   Menu as MenuIcon,
   X as CloseIcon,
   KeyRound,
+  BellRing,
+  Warehouse,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
@@ -32,6 +34,7 @@ import {
   type StaffNavItem,
 } from "@/lib/auth";
 import type { SidebarOutletView } from "@/lib/outlets";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { UserCustomPermissions, UserRole } from "@/lib/types/database";
 import { changeOwnPasswordAction } from "@/server/auth";
 import type { StaffSidebarBadges } from "@/server/inventory";
@@ -127,6 +130,92 @@ export function StaffSidebarShell({
       window.removeEventListener("keydown", handleUnlockAudio);
     };
   }, [cancelPendingPrefetch]);
+
+  // Realtime notifikasi mutasi masuk & request barang outlet
+  React.useEffect(() => {
+    if (
+      staff.role !== "owner" &&
+      staff.role !== "warehouse" &&
+      staff.role !== "cashier"
+    ) {
+      return;
+    }
+    let active = true;
+    let supabase: ReturnType<typeof createSupabaseBrowserClient> | null = null;
+    try {
+      supabase = createSupabaseBrowserClient();
+    } catch {
+      return;
+    }
+
+    const channel = supabase
+      .channel(`warehouse-alerts-${activeOutletId ?? "holding"}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "warehouse_transfers" },
+        (payload) => {
+          if (!active) return;
+          const row = payload.new as {
+            target_type?: string;
+            target_outlet_id?: string | null;
+            source_label?: string;
+            transfer_no?: string;
+          };
+          if (
+            activeOutletId &&
+            row.target_type === "outlet" &&
+            row.target_outlet_id === activeOutletId
+          ) {
+            toast.info(
+              `Kiriman barang masuk ${row.transfer_no ?? ""} dari ${row.source_label ?? "Gudang"}! Buka Transfer Stok untuk Terima/Tolak.`
+            );
+          } else if (
+            row.target_type === "central" &&
+            hasUserPermission(staff.role, staff.customPermissions, "gudang_umum")
+          ) {
+            toast.info(
+              `Ada retur kiriman masuk ${row.transfer_no ?? ""} ke Gudang Umum.`
+            );
+          }
+          router.refresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "warehouse_transfers" },
+        () => {
+          if (active) router.refresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "outlet_stock_requests" },
+        (payload) => {
+          if (!active) return;
+          if (
+            payload.eventType === "INSERT" &&
+            hasUserPermission(staff.role, staff.customPermissions, "gudang_umum")
+          ) {
+            const row = payload.new as {
+              request_no?: string;
+              outlet_name_snapshot?: string;
+            };
+            toast.info(
+              `Request barang baru ${row.request_no ?? ""} dari ${row.outlet_name_snapshot ?? "Outlet"}!`
+            );
+          }
+          router.refresh();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      if (supabase) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [activeOutletId, router, staff.customPermissions, staff.role]);
 
   const prefetchRouteOnce = React.useCallback(
     (href: string) => {
@@ -298,12 +387,20 @@ export function StaffSidebarShell({
         id: "inventori",
         label: "Inventori & Gudang",
         icon: <Boxes className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
-        roles: ["owner", "warehouse", "cashier"],
+        roles: ["owner", "warehouse"],
         items: [
           {
             href: "/dashboard/inventory",
             label: "Bahan Baku & Resep BOM",
             badgeCount: badges.low_stock,
+          },
+          {
+            href: "/dashboard/inventory?action=input",
+            label: "Input Bahan Baku (Outlet)",
+          },
+          {
+            href: "/dashboard/inventory/kartu-stok",
+            label: "Kartu Stok Outlet",
           },
           ...(staff.role === "owner" || staff.role === "warehouse"
             ? [
@@ -314,7 +411,7 @@ export function StaffSidebarShell({
                 },
                 {
                   href: "/dashboard/transfer-stok",
-                  label: "Transfer Stok",
+                  label: "Transfer Stok & Request",
                   badgeCount: badges.pending_transfers,
                 },
                 {
@@ -329,7 +426,7 @@ export function StaffSidebarShell({
             : [
                 {
                   href: "/dashboard/transfer-stok",
-                  label: "Transfer Stok",
+                  label: "Transfer Stok & Request",
                   badgeCount: badges.pending_transfers,
                 },
                 {
@@ -337,6 +434,43 @@ export function StaffSidebarShell({
                   label: "Cek Supplier",
                 },
               ]),
+        ],
+      },
+      {
+        id: "gudang-umum",
+        label: "Gudang Umum (Pusat)",
+        icon: <Warehouse className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: ["owner", "warehouse"],
+        items: [
+          {
+            href: "/dashboard/gudang-umum",
+            label: "Stok, Kategori & Pemetaan",
+            badgeCount: badges.central_low_stock,
+          },
+          {
+            href: "/dashboard/gudang-umum?action=input",
+            label: "Input Barang (Gudang Umum)",
+          },
+          {
+            href: "/dashboard/gudang-umum/supplier",
+            label: "Supplier & PO Pusat",
+          },
+          {
+            href: "/dashboard/gudang-umum/distribusi",
+            label: "Mutasi & Request Outlet",
+            badgeCount:
+              badges.pending_central_requests +
+              badges.incoming_central_transfers,
+          },
+          {
+            href: "/dashboard/gudang-umum/opname",
+            label: "SO Gudang Umum",
+            badgeCount: badges.central_pending_opnames,
+          },
+          {
+            href: "/dashboard/gudang-umum/kartu-stok",
+            label: "Kartu Stok Pusat",
+          },
         ],
       },
       {
@@ -376,6 +510,37 @@ export function StaffSidebarShell({
           items: [
             { href: "/dashboard/transaksi", label: "Laporan Penjualan & Struk" },
             { href: "/dashboard/keuangan?tab=aruskas", label: "Laporan Laba Rugi & Pajak" },
+          ],
+        },
+        {
+          id: "holding-gudang-umum",
+          label: "Gudang Umum (Pusat)",
+          icon: <Warehouse className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+          roles: ["owner"],
+          items: [
+            {
+              href: "/dashboard/gudang-umum",
+              label: "Stok, Kategori & Pemetaan",
+              badgeCount: badges.central_low_stock,
+            },
+            {
+              href: "/dashboard/gudang-umum?action=input",
+              label: "Input Barang (Gudang Umum)",
+            },
+            { href: "/dashboard/gudang-umum/supplier", label: "Supplier & PO Pusat" },
+            {
+              href: "/dashboard/gudang-umum/distribusi",
+              label: "Mutasi & Request Outlet",
+              badgeCount:
+                badges.pending_central_requests +
+                badges.incoming_central_transfers,
+            },
+            {
+              href: "/dashboard/gudang-umum/opname",
+              label: "SO Gudang Umum",
+              badgeCount: badges.central_pending_opnames,
+            },
+            { href: "/dashboard/gudang-umum/kartu-stok", label: "Kartu Stok Pusat" },
           ],
         },
         {
@@ -474,17 +639,62 @@ export function StaffSidebarShell({
             badgeCount: badges.low_stock,
           },
           {
+            href: "/dashboard/inventory?action=input",
+            label: "Input Bahan Baku (Outlet)",
+          },
+          {
+            href: "/dashboard/inventory/kartu-stok",
+            label: "Kartu Stok Outlet",
+          },
+          {
             href: "/dashboard/opname",
             label: "Stock Opname",
             badgeCount: badges.pending_opnames,
           },
           {
             href: "/dashboard/transfer-stok",
-            label: "Transfer Stok",
+            label: "Transfer Stok & Request",
             badgeCount: badges.pending_transfers,
           },
           { href: "/dashboard/waste", label: "Barang Rusak (Waste)" },
           { href: "/dashboard/supplier", label: "Supplier & Purchase Order" },
+        ],
+      },
+      {
+        id: "gudang-umum",
+        label: "Gudang Umum (Pusat)",
+        icon: <Warehouse className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: [staff.role],
+        items: [
+          {
+            href: "/dashboard/gudang-umum",
+            label: "Stok, Kategori & Pemetaan",
+            badgeCount: badges.central_low_stock,
+          },
+          {
+            href: "/dashboard/gudang-umum?action=input",
+            label: "Input Barang (Gudang Umum)",
+          },
+          {
+            href: "/dashboard/gudang-umum/supplier",
+            label: "Supplier & PO Pusat",
+          },
+          {
+            href: "/dashboard/gudang-umum/distribusi",
+            label: "Mutasi & Request Outlet",
+            badgeCount:
+              badges.pending_central_requests +
+              badges.incoming_central_transfers,
+          },
+          {
+            href: "/dashboard/gudang-umum/opname",
+            label: "SO Gudang Umum",
+            badgeCount: badges.central_pending_opnames,
+          },
+          {
+            href: "/dashboard/gudang-umum/kartu-stok",
+            label: "Kartu Stok Pusat",
+          },
         ],
       },
       {
@@ -1299,6 +1509,65 @@ export function StaffSidebarShell({
 
         {/* Content View */}
         <main className="mx-auto w-full max-w-7xl flex-1 p-2.5 sm:p-4 lg:p-6 print:max-w-none print:p-0">
+          {badges.incoming_warehouse_transfers > 0 &&
+            pathname !== "/dashboard/transfer-stok" &&
+            !isHoldingMode &&
+            canRoleAccessPathname(
+              staff.role,
+              "/dashboard/transfer-stok",
+              staff.customPermissions
+            ) && (
+              <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 text-amber-950 dark:text-amber-100 shadow-xs print:hidden">
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
+                  <BellRing className="h-5 w-5 text-amber-600 shrink-0" />
+                  <span>
+                    Ada {badges.incoming_warehouse_transfers} kiriman barang masuk menunggu konfirmasi Terima / Tolak di outlet ini.
+                  </span>
+                </div>
+                <Link
+                  href="/dashboard/transfer-stok"
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-amber-600 hover:bg-amber-700 px-4 text-xs font-extrabold text-white shrink-0"
+                >
+                  Konfirmasi Sekarang
+                </Link>
+              </div>
+            )}
+
+          {(badges.pending_central_requests > 0 ||
+            badges.incoming_central_transfers > 0) &&
+            pathname !== "/dashboard/gudang-umum/distribusi" &&
+            hasUserPermission(
+              staff.role,
+              staff.customPermissions,
+              "gudang_umum"
+            ) && (
+              <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl border border-sky-300 bg-sky-50 dark:bg-sky-950/50 px-4 py-3 text-sky-950 dark:text-sky-100 shadow-xs print:hidden">
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
+                  <Warehouse className="h-5 w-5 text-sky-600 shrink-0" />
+                  <span>
+                    Gudang Umum:{" "}
+                    {badges.pending_central_requests > 0
+                      ? `${badges.pending_central_requests} request barang outlet`
+                      : ""}
+                    {badges.pending_central_requests > 0 &&
+                    badges.incoming_central_transfers > 0
+                      ? " & "
+                      : ""}
+                    {badges.incoming_central_transfers > 0
+                      ? `${badges.incoming_central_transfers} retur barang masuk`
+                      : ""}{" "}
+                    menunggu diproses.
+                  </span>
+                </div>
+                <Link
+                  href="/dashboard/gudang-umum/distribusi"
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#0284C7] hover:bg-[#0369a1] px-4 text-xs font-extrabold text-white shrink-0"
+                >
+                  Buka Distribusi Pusat
+                </Link>
+              </div>
+            )}
+
           {children}
         </main>
       </div>

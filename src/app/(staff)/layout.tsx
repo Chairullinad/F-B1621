@@ -1,7 +1,11 @@
 import { StaffSidebarShell } from "@/components/staff/staff-sidebar-shell";
 import { getNavItemsForRole } from "@/lib/auth";
 import { logoutStaffAction, requireStaffRole } from "@/server/auth";
-import { getStaffSidebarBadges } from "@/server/inventory";
+import {
+  getCentralSidebarBadges,
+  getStaffSidebarBadges,
+  type StaffSidebarBadges,
+} from "@/server/inventory";
 import { listSidebarOutletsAction } from "@/server/outlets";
 
 export default async function StaffLayout({
@@ -14,10 +18,15 @@ export default async function StaffLayout({
   const badgeOutletId =
     staff.role === "owner" ? staff.selectedOutletId : staff.outletId;
 
-  const emptyBadges = {
+  const emptyBadges: StaffSidebarBadges = {
     pending_orders: 0,
     pending_opnames: 0,
     pending_transfers: 0,
+    incoming_warehouse_transfers: 0,
+    pending_central_requests: 0,
+    incoming_central_transfers: 0,
+    central_pending_opnames: 0,
+    central_low_stock: 0,
     low_stock: 0,
     lowStockItems: [],
   };
@@ -25,7 +34,15 @@ export default async function StaffLayout({
   const [badges, outletsData] = await Promise.all([
     badgeOutletId
       ? getStaffSidebarBadges(badgeOutletId).catch(() => emptyBadges)
-      : Promise.resolve(emptyBadges),
+      : getCentralSidebarBadges()
+          .then((cb) => ({
+            ...emptyBadges,
+            pending_central_requests: cb.pending_central_requests,
+            incoming_central_transfers: cb.incoming_central_transfers,
+            central_pending_opnames: cb.central_pending_opnames,
+            central_low_stock: cb.central_low_stock,
+          }))
+          .catch(() => emptyBadges),
     listSidebarOutletsAction().catch(() => ({
       outlets: [],
       activeOutletId: staff.selectedOutletId,

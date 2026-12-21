@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
+import { formatProductNameWithAddons } from "@/lib/addons";
 import {
   formatBookkeepingDescription,
   isEditableManualJournal,
@@ -488,7 +489,7 @@ export async function computeShiftTransactionMetrics(params: {
       fetchChunk: (chunk, from, to) =>
         admin
           .from("order_items")
-          .select("order_id, product_id, product_name, qty, line_total")
+          .select("order_id, product_id, product_name, qty, note, line_total")
           .in("order_id", chunk)
           .order("created_at", { ascending: true })
           .range(from, to),
@@ -549,7 +550,10 @@ export async function computeShiftTransactionMetrics(params: {
     const prodId = row.product_id ? String(row.product_id) : "";
     const list = itemsByOrder.get(oid) ?? [];
     list.push({
-      productName: String(row.product_name ?? "Menu"),
+      productName: formatProductNameWithAddons({
+        productName: String(row.product_name ?? "Menu"),
+        note: (row.note as string | null | undefined) ?? null,
+      }),
       categoryName: prodId ? (categoryNameByProductId.get(prodId) ?? null) : null,
       qty: Number(row.qty ?? 1),
       lineTotal: Number(row.line_total ?? 0),

@@ -2,7 +2,8 @@
 
 import { revalidatePath, unstable_cache } from "next/cache";
 import { z } from "zod";
-import { toWibDateString } from "@/lib/datetime";
+import { calculateEffectiveUnitHpp } from "@/lib/central-warehouse";
+import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import {
   applyLocationStockDelta,
   computeStorageStockDiscrepancy,
@@ -11,10 +12,19 @@ import {
   sumStorageStock,
 } from "@/lib/inventory-sync";
 import { roundRupiah } from "@/lib/money";
+import {
+  computeDefaultDueDateWib,
+  formatSupplierPaymentTermLabel,
+  isImmediateSettlementPaymentType,
+  resolvePoPayoffCreditAccount,
+  resolvePoReceiveCreditAccount,
+} from "@/lib/supplier-po";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
   IngredientRow,
   IngredientStorageStock,
+  InventoryCategoryRow,
+  InventoryCategoryScope,
   ProductRecipeRow,
   ProductRow,
   PurchaseOrderItemJson,
@@ -24,6 +34,7 @@ import type {
   StockOpnameRow,
   StockTransferRow,
   SupplierRow,
+  UserRole,
   WarehouseLocation,
   WasteLogRow,
 } from "@/lib/types/database";
@@ -39,6 +50,11 @@ export interface StaffSidebarBadges {
   pending_orders: number;
   pending_opnames: number;
   pending_transfers: number;
+  incoming_warehouse_transfers: number;
+  pending_central_requests: number;
+  incoming_central_transfers: number;
+  central_pending_opnames: number;
+  central_low_stock: number;
   low_stock: number;
   lowStockItems: Array<{
     id: string;
@@ -49,35 +65,100 @@ export interface StaffSidebarBadges {
   }>;
 }
 
+export const getCentralSidebarBadges = unstable_cache(
+  async (): Promise<{
+    pending_central_requests: number;
+    incoming_central_transfers: number;
+    central_pending_opnames: number;
+    central_low_stock: number;
+  }> => {
+    const admin = createSupabaseAdminClient();
+    const [reqRes, trfRes, opRes, ingRes] = await Promise.all([
+      admin
+        .from("outlet_stock_requests")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending"),
+      admin
+        .from("warehouse_transfers")
+        .select("id", { count: "exact", head: true })
+        .eq("target_type", "central")
+        .eq("status", "pending_receipt"),
+      admin
+        .from("central_stock_opnames")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "waiting_approval"),
+      admin
+        .from("central_ingredients")
+        .select("current_stock, min_stock")
+        .eq("is_active", true)
+        .is("deleted_at", null),
+    ]);
+
+    const centralLowStock =
+      ingRes.error || !ingRes.data
+        ? 0
+        : ingRes.data.filter(
+            (i) => Number(i.current_stock ?? 0) <= Number(i.min_stock ?? 0)
+          ).length;
+
+    return {
+      pending_central_requests: reqRes.error ? 0 : (reqRes.count ?? 0),
+      incoming_central_transfers: trfRes.error ? 0 : (trfRes.count ?? 0),
+      central_pending_opnames: opRes.error ? 0 : (opRes.count ?? 0),
+      central_low_stock: centralLowStock,
+    };
+  },
+  ["central_sidebar_badges"],
+  { revalidate: 10, tags: ["sidebar_badges"] }
+);
+
 export const getStaffSidebarBadges = unstable_cache(
   async (outletId: string): Promise<StaffSidebarBadges> => {
     const admin = createSupabaseAdminClient();
 
-    const [ordersRes, opnamesRes, transfersRes, ingredientsRes] =
-      await Promise.all([
-        admin
-          .from("orders")
-          .select("id", { count: "exact", head: true })
-          .eq("outlet_id", outletId)
-          .eq("status", "pending")
-          .is("deleted_at", null),
-        admin
-          .from("stock_opnames")
-          .select("id", { count: "exact", head: true })
-          .eq("outlet_id", outletId)
-          .eq("status", "waiting_approval"),
-        admin
-          .from("stock_transfers")
-          .select("id", { count: "exact", head: true })
-          .eq("outlet_id", outletId)
-          .eq("status", "pending"),
-        admin
-          .from("ingredients")
-          .select("id, name, current_stock, min_stock, unit")
-          .eq("outlet_id", outletId)
-          .eq("is_active", true)
-          .is("deleted_at", null),
-      ]);
+    const [
+      ordersRes,
+      opnamesRes,
+      transfersRes,
+      incomingWarehouseRes,
+      ingredientsRes,
+      centralBadges,
+    ] = await Promise.all([
+      admin
+        .from("orders")
+        .select("id", { count: "exact", head: true })
+        .eq("outlet_id", outletId)
+        .eq("status", "pending")
+        .is("deleted_at", null),
+      admin
+        .from("stock_opnames")
+        .select("id", { count: "exact", head: true })
+        .eq("outlet_id", outletId)
+        .eq("status", "waiting_approval"),
+      admin
+        .from("stock_transfers")
+        .select("id", { count: "exact", head: true })
+        .eq("outlet_id", outletId)
+        .eq("status", "pending"),
+      admin
+        .from("warehouse_transfers")
+        .select("id", { count: "exact", head: true })
+        .eq("target_type", "outlet")
+        .eq("target_outlet_id", outletId)
+        .eq("status", "pending_receipt"),
+      admin
+        .from("ingredients")
+        .select("id, name, current_stock, min_stock, unit")
+        .eq("outlet_id", outletId)
+        .eq("is_active", true)
+        .is("deleted_at", null),
+      getCentralSidebarBadges().catch(() => ({
+        pending_central_requests: 0,
+        incoming_central_transfers: 0,
+        central_pending_opnames: 0,
+        central_low_stock: 0,
+      })),
+    ]);
 
     const allIngredients = (ingredientsRes.data ?? []) as Array<{
       id: string;
@@ -97,10 +178,19 @@ export const getStaffSidebarBadges = unstable_cache(
       }))
       .filter((item) => item.current_stock <= item.min_stock);
 
+    const incomingWarehouseCount = incomingWarehouseRes.error
+      ? 0
+      : (incomingWarehouseRes.count ?? 0);
+
     return {
       pending_orders: ordersRes.count ?? 0,
       pending_opnames: opnamesRes.count ?? 0,
-      pending_transfers: transfersRes.count ?? 0,
+      pending_transfers: (transfersRes.count ?? 0) + incomingWarehouseCount,
+      incoming_warehouse_transfers: incomingWarehouseCount,
+      pending_central_requests: centralBadges.pending_central_requests,
+      incoming_central_transfers: centralBadges.incoming_central_transfers,
+      central_pending_opnames: centralBadges.central_pending_opnames,
+      central_low_stock: centralBadges.central_low_stock,
       low_stock: lowStockItems.length,
       lowStockItems,
     };
@@ -114,6 +204,7 @@ export const getStaffSidebarBadges = unstable_cache(
 // ============================================================================
 
 export interface InventoryPageData {
+  categories: InventoryCategoryRow[];
   ingredients: IngredientRow[];
   movements: Array<StockMovementRow & { ingredient_name: string; unit: string }>;
   products: ProductRow[];
@@ -124,6 +215,67 @@ export interface InventoryPageData {
       unit_cost: number;
     }
   >;
+}
+
+const DEFAULT_INGREDIENT_CATEGORIES = [
+  "Sayur & Bumbu",
+  "Daging & Ayam",
+  "Bahan Bar & Minuman",
+  "Sembako & Bahan Kering",
+  "Packaging & Kemasan",
+  "Bahan Umum",
+] as const;
+
+const DEFAULT_SUPPLIER_CATEGORIES = [
+  "Daging & Ayam",
+  "Sayur & Buah",
+  "Bahan Bar & Minuman",
+  "Sembako & Bumbu",
+  "Packaging & Kemasan",
+] as const;
+
+async function fetchInventoryCategoriesForOutlet(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  scope: InventoryCategoryScope;
+  fallbackNames: ReadonlyArray<string>;
+}): Promise<InventoryCategoryRow[]> {
+  const { data, error } = await params.admin
+    .from("inventory_categories")
+    .select("*")
+    .eq("outlet_id", params.outletId)
+    .eq("scope", params.scope)
+    .is("deleted_at", null)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true });
+
+  if (!error && data && data.length > 0) {
+    return data as InventoryCategoryRow[];
+  }
+
+  const defaults =
+    params.scope === "ingredient"
+      ? DEFAULT_INGREDIENT_CATEGORIES
+      : DEFAULT_SUPPLIER_CATEGORIES;
+  const merged = Array.from(
+    new Set(
+      [...params.fallbackNames, ...defaults]
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0)
+    )
+  );
+  const nowIso = new Date().toISOString();
+  return merged.map((name, idx) => ({
+    id: `fallback-${params.scope}-${idx}`,
+    outlet_id: params.outletId,
+    scope: params.scope,
+    name,
+    sort_order: idx + 1,
+    is_active: true,
+    created_at: nowIso,
+    updated_at: nowIso,
+    deleted_at: null,
+  }));
 }
 
 export async function getInventoryPageData(): Promise<InventoryPageData> {
@@ -167,15 +319,45 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
     },
   }));
 
+  const categories = await fetchInventoryCategoriesForOutlet({
+    admin,
+    outletId: staff.outletId,
+    scope: "ingredient",
+    fallbackNames: ingredients.map((i) => i.category),
+  });
+
   const ingMap = new Map(ingredients.map((i) => [i.id, i]));
 
-  const movements = ((movRes.data ?? []) as StockMovementRow[]).map((m) => {
+  const rawMovements = (movRes.data ?? []) as StockMovementRow[];
+  const actorIds = Array.from(
+    new Set(
+      rawMovements
+        .filter((m) => !m.created_by_name && m.created_by)
+        .map((m) => String(m.created_by))
+    )
+  );
+  const { data: actorProfiles } =
+    actorIds.length > 0
+      ? await admin
+          .from("profiles")
+          .select("id, full_name")
+          .in("id", actorIds)
+      : { data: [] };
+  const actorNameMap = new Map(
+    (actorProfiles ?? []).map((p) => [String(p.id), String(p.full_name)])
+  );
+
+  const movements = rawMovements.map((m) => {
     const ing = ingMap.get(m.ingredient_id);
     return {
       ...m,
       qty_delta: Number(m.qty_delta),
       stock_before: Number(m.stock_before),
       stock_after: Number(m.stock_after),
+      created_by_name:
+        m.created_by_name ||
+        (m.created_by ? actorNameMap.get(m.created_by) : null) ||
+        "Sistem / POS",
       ingredient_name: ing?.name ?? "Bahan Baku",
       unit: ing?.unit ?? "kg",
     };
@@ -193,6 +375,7 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
   });
 
   return {
+    categories,
     ingredients,
     movements,
     products: (prodRes.data ?? []) as ProductRow[],
@@ -200,14 +383,249 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
   };
 }
 
+const createInventoryCategorySchema = z.object({
+  scope: z.enum(["ingredient", "supplier"]),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Nama kategori minimal 2 karakter.")
+    .max(60, "Nama kategori maksimal 60 karakter."),
+});
+
+export async function createInventoryCategoryAction(
+  input: z.infer<typeof createInventoryCategorySchema>
+): Promise<ActionResult & { category?: InventoryCategoryRow }> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = createInventoryCategorySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Nama kategori tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const cleanName = parsed.data.name;
+
+  const { data: existingRows, error: checkErr } = await admin
+    .from("inventory_categories")
+    .select("id, name")
+    .eq("outlet_id", staff.outletId)
+    .eq("scope", parsed.data.scope)
+    .is("deleted_at", null);
+
+  if (checkErr) {
+    const msg = checkErr.message.toLowerCase();
+    if (msg.includes("inventory_categories") || msg.includes("schema cache")) {
+      return {
+        ok: false,
+        message:
+          "Tabel inventory_categories belum tersedia. Jalankan migrasi 20261218000025_inventory_categories_and_supplier_payment_tempo.sql di Supabase terlebih dahulu.",
+      };
+    }
+    return { ok: false, message: `Gagal membaca kategori: ${checkErr.message}` };
+  }
+
+  const duplicate = (existingRows ?? []).find(
+    (r) => String(r.name).trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      message: `Kategori "${cleanName}" sudah ada.`,
+    };
+  }
+
+  const { data: created, error } = await admin
+    .from("inventory_categories")
+    .insert({
+      outlet_id: staff.outletId,
+      scope: parsed.data.scope,
+      name: cleanName,
+      sort_order: (existingRows?.length ?? 0) + 1,
+      is_active: true,
+    })
+    .select("*")
+    .single();
+
+  if (error || !created) {
+    return {
+      ok: false,
+      message: `Gagal menambah kategori: ${error?.message ?? "Unknown"}`,
+    };
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/supplier");
+  revalidatePath("/dashboard/opname");
+  return {
+    ok: true,
+    category: created as InventoryCategoryRow,
+    message: `Kategori "${cleanName}" berhasil ditambahkan.`,
+  };
+}
+
+const updateInventoryCategorySchema = z.object({
+  id: z.string().uuid("ID kategori tidak valid."),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Nama kategori minimal 2 karakter.")
+    .max(60, "Nama kategori maksimal 60 karakter."),
+});
+
+export async function updateInventoryCategoryAction(
+  input: z.infer<typeof updateInventoryCategorySchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = updateInventoryCategorySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data edit kategori tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const cleanName = parsed.data.name;
+
+  const { data: current } = await admin
+    .from("inventory_categories")
+    .select("*")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!current) {
+    return { ok: false, message: "Kategori tidak ditemukan." };
+  }
+
+  const { data: siblings } = await admin
+    .from("inventory_categories")
+    .select("id, name")
+    .eq("outlet_id", staff.outletId)
+    .eq("scope", current.scope)
+    .is("deleted_at", null);
+
+  const duplicate = (siblings ?? []).find(
+    (s) =>
+      String(s.id) !== parsed.data.id &&
+      String(s.name).trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      message: `Nama kategori "${cleanName}" sudah digunakan.`,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { error } = await admin
+    .from("inventory_categories")
+    .update({ name: cleanName, updated_at: nowIso })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (error) {
+    return { ok: false, message: `Gagal memperbarui kategori: ${error.message}` };
+  }
+
+  // Sinkronkan nama kategori pada item terkait agar filter tetap konsisten
+  const targetTable =
+    current.scope === "ingredient" ? "ingredients" : "suppliers";
+  await admin
+    .from(targetTable)
+    .update({ category: cleanName, updated_at: nowIso })
+    .eq("outlet_id", staff.outletId)
+    .eq("category", String(current.name))
+    .is("deleted_at", null);
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/supplier");
+  revalidatePath("/dashboard/opname");
+  return {
+    ok: true,
+    message: `Kategori "${String(current.name)}" diperbarui menjadi "${cleanName}".`,
+  };
+}
+
+const deleteInventoryCategorySchema = z.object({
+  id: z.string().uuid("ID kategori tidak valid."),
+});
+
+export async function deleteInventoryCategoryAction(
+  input: z.infer<typeof deleteInventoryCategorySchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const parsed = deleteInventoryCategorySchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, message: "ID kategori tidak valid." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: current } = await admin
+    .from("inventory_categories")
+    .select("*")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!current) {
+    return { ok: false, message: "Kategori tidak ditemukan." };
+  }
+
+  const { error } = await admin
+    .from("inventory_categories")
+    .update({
+      deleted_at: new Date().toISOString(),
+      is_active: false,
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (error) {
+    return { ok: false, message: `Gagal menghapus kategori: ${error.message}` };
+  }
+
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/supplier");
+  revalidatePath("/dashboard/opname");
+  return {
+    ok: true,
+    message: `Kategori "${String(current.name)}" berhasil dihapus.`,
+  };
+}
+
 const createIngredientSchema = z.object({
   name: z.string().trim().min(2, "Nama bahan minimal 2 karakter.").max(80),
   category: z.string().trim().min(2).max(50),
-  unit: z.enum(["kg", "gram", "liter", "ml", "pcs", "porsi"]),
+  unit: z.enum(["kg", "gram", "liter", "ml", "pcs", "porsi", "pack", "dus", "botol", "kaleng"]),
   currentStock: z.number().min(0, "Stok awal tidak boleh negatif."),
   minStock: z.number().min(0, "Stok minimum tidak boleh negatif."),
   unitCost: z.number().int().min(0, "Harga satuan tidak boleh negatif."),
+  purchasePrice: z.number().int().min(0).optional(),
+  purchaseDiscount: z.number().int().min(0).optional(),
+  shippingCost: z.number().int().min(0).optional(),
+  ppnAmount: z.number().int().min(0).optional(),
+  sellingPrice: z.number().int().min(0).optional(),
 });
+
+function isMissingOutletPricingColumnError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("purchase_price") ||
+    lower.includes("purchase_discount") ||
+    lower.includes("shipping_cost") ||
+    lower.includes("ppn_amount") ||
+    lower.includes("selling_price") ||
+    lower.includes("schema cache")
+  );
+}
 
 export async function createIngredientAction(
   input: z.infer<typeof createIngredientSchema>
@@ -224,26 +642,59 @@ export async function createIngredientAction(
   const admin = createSupabaseAdminClient();
   const { name, category, unit, currentStock, minStock, unitCost } =
     parsed.data;
+  const purchasePrice = parsed.data.purchasePrice ?? unitCost;
+  const purchaseDiscount = parsed.data.purchaseDiscount ?? 0;
+  const shippingCost = parsed.data.shippingCost ?? 0;
+  const ppnAmount = parsed.data.ppnAmount ?? 0;
+  const sellingPrice = parsed.data.sellingPrice ?? 0;
+  const effectiveUnitCost =
+    parsed.data.purchasePrice !== undefined
+      ? calculateEffectiveUnitHpp({
+          purchasePrice,
+          purchaseDiscount,
+          shippingCost,
+          ppnAmount,
+        })
+      : unitCost;
 
-  const { data: created, error } = await admin
+  const basePayload = {
+    outlet_id: staff.outletId,
+    name,
+    category,
+    unit,
+    current_stock: currentStock,
+    min_stock: minStock,
+    unit_cost: effectiveUnitCost,
+    storage_stock: {
+      gudang: currentStock,
+      dapur: 0,
+      bar: 0,
+    },
+    is_active: true,
+  };
+
+  let { data: created, error } = await admin
     .from("ingredients")
     .insert({
-      outlet_id: staff.outletId,
-      name,
-      category,
-      unit,
-      current_stock: currentStock,
-      min_stock: minStock,
-      unit_cost: unitCost,
-      storage_stock: {
-        gudang: currentStock,
-        dapur: 0,
-        bar: 0,
-      },
-      is_active: true,
+      ...basePayload,
+      purchase_price: purchasePrice,
+      purchase_discount: purchaseDiscount,
+      shipping_cost: shippingCost,
+      ppn_amount: ppnAmount,
+      selling_price: sellingPrice,
     })
     .select("*")
     .single();
+
+  if (error && isMissingOutletPricingColumnError(error.message)) {
+    const retry = await admin
+      .from("ingredients")
+      .insert(basePayload)
+      .select("*")
+      .single();
+    created = retry.data;
+    error = retry.error;
+  }
 
   if (error || !created) {
     return {
@@ -253,7 +704,7 @@ export async function createIngredientAction(
   }
 
   if (currentStock > 0) {
-    const totalCost = roundRupiah(currentStock * unitCost);
+    const totalCost = roundRupiah(currentStock * effectiveUnitCost);
     await admin.from("stock_movements").insert({
       outlet_id: staff.outletId,
       ingredient_id: created.id,
@@ -261,7 +712,7 @@ export async function createIngredientAction(
       qty_delta: currentStock,
       stock_before: 0,
       stock_after: currentStock,
-      unit_cost: unitCost,
+      unit_cost: effectiveUnitCost,
       total_cost: totalCost,
       location: "Gudang Utama",
       reference_type: "initial_stock",
@@ -283,9 +734,14 @@ const updateIngredientSchema = z.object({
   id: z.string().uuid("ID bahan baku tidak valid."),
   name: z.string().trim().min(2, "Nama bahan minimal 2 karakter.").max(80),
   category: z.string().trim().min(2).max(50),
-  unit: z.enum(["kg", "gram", "liter", "ml", "pcs", "porsi"]),
+  unit: z.enum(["kg", "gram", "liter", "ml", "pcs", "porsi", "pack", "dus", "botol", "kaleng"]),
   minStock: z.number().min(0, "Stok minimum tidak boleh negatif."),
   unitCost: z.number().int().min(0, "Harga satuan tidak boleh negatif."),
+  purchasePrice: z.number().int().min(0).optional(),
+  purchaseDiscount: z.number().int().min(0).optional(),
+  shippingCost: z.number().int().min(0).optional(),
+  ppnAmount: z.number().int().min(0).optional(),
+  sellingPrice: z.number().int().min(0).optional(),
 });
 
 export async function updateIngredientAction(
@@ -302,6 +758,20 @@ export async function updateIngredientAction(
 
   const admin = createSupabaseAdminClient();
   const { id, name, category, unit, minStock, unitCost } = parsed.data;
+  const purchasePrice = parsed.data.purchasePrice ?? unitCost;
+  const purchaseDiscount = parsed.data.purchaseDiscount ?? 0;
+  const shippingCost = parsed.data.shippingCost ?? 0;
+  const ppnAmount = parsed.data.ppnAmount ?? 0;
+  const sellingPrice = parsed.data.sellingPrice ?? 0;
+  const effectiveUnitCost =
+    parsed.data.purchasePrice !== undefined
+      ? calculateEffectiveUnitHpp({
+          purchasePrice,
+          purchaseDiscount,
+          shippingCost,
+          ppnAmount,
+        })
+      : unitCost;
 
   const { data: existing } = await admin
     .from("ingredients")
@@ -315,18 +785,36 @@ export async function updateIngredientAction(
     return { ok: false, message: "Bahan baku tidak ditemukan." };
   }
 
-  const { error } = await admin
+  const baseUpdate = {
+    name,
+    category,
+    unit,
+    min_stock: minStock,
+    unit_cost: effectiveUnitCost,
+    updated_at: new Date().toISOString(),
+  };
+
+  let { error } = await admin
     .from("ingredients")
     .update({
-      name,
-      category,
-      unit,
-      min_stock: minStock,
-      unit_cost: unitCost,
-      updated_at: new Date().toISOString(),
+      ...baseUpdate,
+      purchase_price: purchasePrice,
+      purchase_discount: purchaseDiscount,
+      shipping_cost: shippingCost,
+      ppn_amount: ppnAmount,
+      selling_price: sellingPrice,
     })
     .eq("id", id)
     .eq("outlet_id", staff.outletId);
+
+  if (error && isMissingOutletPricingColumnError(error.message)) {
+    const retry = await admin
+      .from("ingredients")
+      .update(baseUpdate)
+      .eq("id", id)
+      .eq("outlet_id", staff.outletId);
+    error = retry.error;
+  }
 
   if (error) {
     return { ok: false, message: `Gagal mengubah bahan: ${error.message}` };
@@ -2108,9 +2596,12 @@ export async function recordWasteAction(
 // ============================================================================
 
 export interface SupplierPageData {
+  categories: InventoryCategoryRow[];
   suppliers: SupplierRow[];
   purchaseOrders: PurchaseOrderRow[];
   ingredients: IngredientRow[];
+  currentRole: UserRole;
+  todayWib: string;
 }
 
 export async function getSupplierPageData(): Promise<SupplierPageData> {
@@ -2138,32 +2629,92 @@ export async function getSupplierPageData(): Promise<SupplierPageData> {
       .order("name", { ascending: true }),
   ]);
 
+  const suppliers: SupplierRow[] = (supRes.data ?? []).map((row) => {
+    const r = row as SupplierRow & {
+      payment_type?: string | null;
+      default_tempo_days?: number | null;
+    };
+    const rawTerm = String(r.payment_term ?? "Tunai");
+    const derivedType =
+      typeof r.payment_type === "string" && r.payment_type.trim().length > 0
+        ? r.payment_type.trim()
+        : rawTerm.toLowerCase().includes("hari")
+          ? "Tempo"
+          : rawTerm;
+    const derivedDays =
+      typeof r.default_tempo_days === "number"
+        ? Number(r.default_tempo_days)
+        : rawTerm === "7 Hari"
+          ? 7
+          : rawTerm === "14 Hari"
+            ? 14
+            : rawTerm === "30 Hari"
+              ? 30
+              : 0;
+    return {
+      ...r,
+      payment_type: derivedType,
+      default_tempo_days: derivedDays,
+      payable_balance: Number(r.payable_balance ?? 0),
+    };
+  });
+
+  const categories = await fetchInventoryCategoriesForOutlet({
+    admin,
+    outletId: staff.outletId,
+    scope: "supplier",
+    fallbackNames: suppliers.map((s) => s.category),
+  });
+
+  const purchaseOrders: PurchaseOrderRow[] = (poRes.data ?? []).map((row) => {
+    const p = row as PurchaseOrderRow & {
+      payment_type?: string | null;
+      due_date?: string | null;
+    };
+    return {
+      ...p,
+      payment_type:
+        typeof p.payment_type === "string" && p.payment_type.trim().length > 0
+          ? p.payment_type.trim()
+          : "Tunai",
+      due_date: p.due_date ?? null,
+    };
+  });
+
   return {
-    suppliers: (supRes.data ?? []) as SupplierRow[],
-    purchaseOrders: (poRes.data ?? []) as PurchaseOrderRow[],
+    categories,
+    suppliers,
+    purchaseOrders,
     ingredients: (ingRes.data ?? []).map((r) => ({
       ...(r as IngredientRow),
       current_stock: Number(r.current_stock),
       min_stock: Number(r.min_stock),
       unit_cost: Number(r.unit_cost),
     })),
+    currentRole: staff.role,
+    todayWib: toWibDateString(),
   };
 }
 
-const createSupplierSchema = z.object({
+const supplierPayloadSchema = z.object({
   name: z.string().trim().min(2, "Nama supplier minimal 2 karakter.").max(100),
-  category: z.string().trim().min(2).max(60),
-  contact: z.string().trim().min(4).max(50),
-  address: z.string().trim().min(3).max(150),
-  paymentTerm: z.enum(["COD", "7 Hari", "14 Hari", "30 Hari"]),
-  rating: z.number().int().min(1).max(5),
+  category: z.string().trim().min(2, "Kategori minimal 2 karakter.").max(60),
+  contact: z.string().trim().min(4, "Kontak minimal 4 karakter.").max(50),
+  address: z.string().trim().min(3, "Alamat minimal 3 karakter.").max(150),
+  paymentType: z
+    .string()
+    .trim()
+    .min(2, "Jenis pembayaran minimal 2 karakter.")
+    .max(40, "Jenis pembayaran maksimal 40 karakter."),
+  defaultTempoDays: z.number().int().min(0).max(365).default(0),
+  rating: z.number().int().min(1).max(5).default(5),
 });
 
 export async function createSupplierAction(
-  input: z.infer<typeof createSupplierSchema>
+  input: z.input<typeof supplierPayloadSchema>
 ): Promise<ActionResult> {
   const staff = await requireStaffRole(["owner", "warehouse"]);
-  const parsed = createSupplierSchema.safeParse(input);
+  const parsed = supplierPayloadSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,
@@ -2172,26 +2723,153 @@ export async function createSupplierAction(
   }
 
   const admin = createSupabaseAdminClient();
+  const tempoDays = isImmediateSettlementPaymentType(parsed.data.paymentType)
+    ? 0
+    : parsed.data.defaultTempoDays;
+  const paymentTermLabel = formatSupplierPaymentTermLabel(
+    parsed.data.paymentType,
+    tempoDays
+  );
+
   const { error } = await admin.from("suppliers").insert({
     outlet_id: staff.outletId,
     name: parsed.data.name,
     category: parsed.data.category,
     contact: parsed.data.contact,
     address: parsed.data.address,
-    payment_term: parsed.data.paymentTerm,
+    payment_term: paymentTermLabel,
+    payment_type: parsed.data.paymentType,
+    default_tempo_days: tempoDays,
     rating: parsed.data.rating,
     payable_balance: 0,
     is_active: true,
   });
 
   if (error) {
+    const msg = error.message.toLowerCase();
+    if (msg.includes("payment_type") || msg.includes("default_tempo_days") || msg.includes("payment_term_check")) {
+      return {
+        ok: false,
+        message:
+          "Kolom jenis pembayaran & tempo supplier belum tersedia. Jalankan migrasi 20261218000025_inventory_categories_and_supplier_payment_tempo.sql di Supabase terlebih dahulu.",
+      };
+    }
     return { ok: false, message: `Gagal menambah supplier: ${error.message}` };
   }
 
   revalidatePath("/dashboard/supplier");
   return {
     ok: true,
-    message: `Supplier "${parsed.data.name}" berhasil ditambahkan.`,
+    message: `Supplier "${parsed.data.name}" (${paymentTermLabel}) berhasil ditambahkan.`,
+  };
+}
+
+const updateSupplierSchema = supplierPayloadSchema.extend({
+  id: z.string().uuid("ID supplier tidak valid."),
+  isActive: z.boolean().default(true),
+});
+
+export async function updateSupplierAction(
+  input: z.input<typeof updateSupplierSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const parsed = updateSupplierSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data edit supplier tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const tempoDays = isImmediateSettlementPaymentType(parsed.data.paymentType)
+    ? 0
+    : parsed.data.defaultTempoDays;
+  const paymentTermLabel = formatSupplierPaymentTermLabel(
+    parsed.data.paymentType,
+    tempoDays
+  );
+
+  const { error } = await admin
+    .from("suppliers")
+    .update({
+      name: parsed.data.name,
+      category: parsed.data.category,
+      contact: parsed.data.contact,
+      address: parsed.data.address,
+      payment_term: paymentTermLabel,
+      payment_type: parsed.data.paymentType,
+      default_tempo_days: tempoDays,
+      rating: parsed.data.rating,
+      is_active: parsed.data.isActive,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return { ok: false, message: `Gagal memperbarui supplier: ${error.message}` };
+  }
+
+  revalidatePath("/dashboard/supplier");
+  return {
+    ok: true,
+    message: `Data supplier "${parsed.data.name}" berhasil diperbarui.`,
+  };
+}
+
+const deleteSupplierSchema = z.object({
+  id: z.string().uuid("ID supplier tidak valid."),
+});
+
+export async function deleteSupplierAction(
+  input: z.infer<typeof deleteSupplierSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const parsed = deleteSupplierSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, message: "ID supplier tidak valid." };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const { data: sup } = await admin
+    .from("suppliers")
+    .select("id, name, payable_balance")
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!sup) {
+    return { ok: false, message: "Supplier tidak ditemukan." };
+  }
+
+  if (Number(sup.payable_balance ?? 0) > 0) {
+    return {
+      ok: false,
+      message: `Supplier "${String(sup.name)}" masih memiliki hutang usaha Rp ${Number(sup.payable_balance).toLocaleString("id-ID")}. Lunasi hutang terlebih dahulu.`,
+    };
+  }
+
+  const { error } = await admin
+    .from("suppliers")
+    .update({
+      deleted_at: new Date().toISOString(),
+      is_active: false,
+    })
+    .eq("id", parsed.data.id)
+    .eq("outlet_id", staff.outletId);
+
+  if (error) {
+    return { ok: false, message: `Gagal menghapus supplier: ${error.message}` };
+  }
+
+  revalidatePath("/dashboard/supplier");
+  return {
+    ok: true,
+    message: `Supplier "${String(sup.name)}" berhasil diarsipkan.`,
   };
 }
 
@@ -2200,6 +2878,12 @@ const createPoSchema = z.object({
   ingredientId: z.string().uuid(),
   qty: z.number().positive("Kuantitas beli harus > 0."),
   unitCost: z.number().int().positive("Harga satuan harus > 0."),
+  paymentType: z.string().trim().min(2).max(40).optional(),
+  dueDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal jatuh tempo harus YYYY-MM-DD.")
+    .nullable()
+    .optional(),
   notes: z.string().trim().max(200).optional(),
 });
 
@@ -2235,6 +2919,30 @@ export async function createPurchaseOrderAction(
     return { ok: false, message: "Supplier atau bahan baku tidak ditemukan." };
   }
 
+  const supTyped = sup as SupplierRow & {
+    payment_type?: string | null;
+    default_tempo_days?: number | null;
+  };
+  const effectivePaymentType =
+    parsed.data.paymentType?.trim() ||
+    supTyped.payment_type?.trim() ||
+    String(sup.payment_term ?? "Tunai");
+  const orderDateWib = toWibDateString();
+  const isImmediate = isImmediateSettlementPaymentType(effectivePaymentType);
+  const tempoDays = Number(supTyped.default_tempo_days ?? 0);
+  const resolvedDueDate = isImmediate
+    ? null
+    : parsed.data.dueDate?.trim() ||
+      (tempoDays > 0 ? computeDefaultDueDateWib(orderDateWib, tempoDays) : null);
+
+  if (!isImmediate && !resolvedDueDate) {
+    return {
+      ok: false,
+      message:
+        "Tanggal jatuh tempo pembayaran wajib diisi untuk jenis pembayaran Tempo / kredit.",
+    };
+  }
+
   const subtotal = roundRupiah(parsed.data.qty * parsed.data.unitCost);
   const poNo = makeRefCode("PO");
   const itemJson: PurchaseOrderItemJson = {
@@ -2251,7 +2959,9 @@ export async function createPurchaseOrderAction(
     po_no: poNo,
     supplier_id: sup.id,
     supplier_name_snapshot: sup.name,
-    order_date: new Date().toISOString().slice(0, 10),
+    order_date: orderDateWib,
+    payment_type: effectivePaymentType,
+    due_date: resolvedDueDate,
     status: "pending",
     items_summary: `${ing.name} ${parsed.data.qty} ${ing.unit}`,
     items_json: [itemJson],
@@ -2262,13 +2972,21 @@ export async function createPurchaseOrderAction(
   });
 
   if (error) {
+    const msg = error.message.toLowerCase();
+    if (msg.includes("due_date") || msg.includes("payment_type")) {
+      return {
+        ok: false,
+        message:
+          "Kolom payment_type / due_date pada PO belum tersedia. Jalankan migrasi 20261218000025_inventory_categories_and_supplier_payment_tempo.sql di Supabase terlebih dahulu.",
+      };
+    }
     return { ok: false, message: `Gagal membuat PO: ${error.message}` };
   }
 
   revalidatePath("/dashboard/supplier");
   return {
     ok: true,
-    message: `Purchase Order ${poNo} ke ${sup.name} senilai Rp ${subtotal.toLocaleString("id-ID")} berhasil dibuat.`,
+    message: `Purchase Order ${poNo} (${effectivePaymentType}${resolvedDueDate ? `, Jatuh Tempo ${resolvedDueDate}` : ""}) ke ${sup.name} senilai Rp ${subtotal.toLocaleString("id-ID")} berhasil dibuat.`,
   };
 }
 
@@ -2347,19 +3065,30 @@ export async function receivePurchaseOrderAction(input: {
     });
   }
 
-  const isCod = sup?.payment_term === "COD";
+  const rawPoPaymentType =
+    typeof (po as Record<string, unknown>).payment_type === "string" &&
+    String((po as Record<string, unknown>).payment_type).trim().length > 0
+      ? String((po as Record<string, unknown>).payment_type).trim()
+      : typeof (sup as Record<string, unknown> | null)?.payment_type === "string" &&
+          String((sup as Record<string, unknown>).payment_type).trim().length > 0
+        ? String((sup as Record<string, unknown>).payment_type).trim()
+        : String(sup?.payment_term ?? "Tunai");
+
+  const isImmediatePay = isImmediateSettlementPaymentType(rawPoPaymentType);
+  const creditAccount = resolvePoReceiveCreditAccount(rawPoPaymentType);
+
   await admin
     .from("purchase_orders")
     .update({
-      status: isCod ? "lunas" : "diterima",
-      paid_amount: isCod ? po.total_amount : 0,
+      status: isImmediatePay ? "lunas" : "diterima",
+      paid_amount: isImmediatePay ? po.total_amount : 0,
       received_at: new Date().toISOString(),
-      paid_at: isCod ? new Date().toISOString() : null,
+      paid_at: isImmediatePay ? new Date().toISOString() : null,
       updated_at: new Date().toISOString(),
     })
     .eq("id", po.id);
 
-  if (!isCod && sup) {
+  if (!isImmediatePay && sup) {
     await admin
       .from("suppliers")
       .update({
@@ -2372,10 +3101,10 @@ export async function receivePurchaseOrderAction(input: {
   await admin.from("accounting_journals").insert({
     outlet_id: staff.outletId,
     journal_no: makeRefCode("JV-PO"),
-    entry_date: new Date().toISOString().slice(0, 10),
-    description: `Penerimaan ${po.po_no} — ${po.supplier_name_snapshot} (${po.items_summary})`,
+    entry_date: toWibDateString(),
+    description: `Penerimaan ${po.po_no} (${rawPoPaymentType}) — ${po.supplier_name_snapshot} (${po.items_summary})`,
     debit_account: "Persediaan Bahan Baku",
-    credit_account: isCod ? "Kas & Bank" : "Hutang Usaha",
+    credit_account: creditAccount,
     amount: Number(po.total_amount),
     source_type: "po_received",
     reference_id: po.po_no,
@@ -2389,12 +3118,15 @@ export async function receivePurchaseOrderAction(input: {
 
   return {
     ok: true,
-    message: `PO ${po.po_no} diterima! Stok gudang bertambah & Jurnal Akuntansi Rp ${Number(po.total_amount).toLocaleString("id-ID")} tercatat otomatis.`,
+    message: isImmediatePay
+      ? `PO ${po.po_no} (${rawPoPaymentType}) diterima & langsung lunas! Stok gudang bertambah & Jurnal Akuntansi Rp ${Number(po.total_amount).toLocaleString("id-ID")} tercatat.`
+      : `PO ${po.po_no} (${rawPoPaymentType}) diterima! Stok gudang bertambah & Hutang Usaha Rp ${Number(po.total_amount).toLocaleString("id-ID")} tercatat.`,
   };
 }
 
 export async function paySupplierPurchaseOrderAction(input: {
   poId: string;
+  paymentMethod?: "cash" | "transfer";
 }): Promise<ActionResult> {
   const staff = await requireStaffRole(["owner"]);
   const admin = createSupabaseAdminClient();
@@ -2418,6 +3150,9 @@ export async function paySupplierPurchaseOrderAction(input: {
     .select("*")
     .eq("id", po.supplier_id)
     .single();
+
+  const method = input.paymentMethod ?? "transfer";
+  const creditAccount = resolvePoPayoffCreditAccount(method);
 
   await admin
     .from("purchase_orders")
@@ -2445,10 +3180,10 @@ export async function paySupplierPurchaseOrderAction(input: {
   await admin.from("accounting_journals").insert({
     outlet_id: staff.outletId,
     journal_no: makeRefCode("JV-PAY"),
-    entry_date: new Date().toISOString().slice(0, 10),
-    description: `Pelunasan Hutang ${po.po_no} — ${po.supplier_name_snapshot}`,
+    entry_date: toWibDateString(),
+    description: `Pelunasan Hutang ${po.po_no} (${method === "cash" ? "Tunai" : "Transfer"}) — ${po.supplier_name_snapshot}`,
     debit_account: "Hutang Usaha",
-    credit_account: "Kas & Bank",
+    credit_account: creditAccount,
     amount: Number(po.total_amount),
     source_type: "po_paid",
     reference_id: po.po_no,
@@ -2459,7 +3194,7 @@ export async function paySupplierPurchaseOrderAction(input: {
   revalidatePath("/dashboard/keuangan");
   return {
     ok: true,
-    message: `Hutang ${po.po_no} ke ${po.supplier_name_snapshot} berhasil dilunasi.`,
+    message: `Hutang ${po.po_no} ke ${po.supplier_name_snapshot} berhasil dilunasi (${creditAccount}).`,
   };
 }
 
@@ -2804,6 +3539,113 @@ export async function receiveStockTransferAction(input: {
   return {
     ok: true,
     message: `Transfer ${trf.transfer_no} diterima di ${trf.to_location}! Stok & jurnal selesai diperbarui.`,
+  };
+}
+
+export interface OutletStockCardRowView extends StockMovementRow {
+  ingredient_name: string;
+  unit: string;
+  category: string;
+}
+
+export interface OutletStockCardData {
+  outletName: string;
+  ingredients: Array<{ id: string; name: string; unit: string; current_stock: number }>;
+  movements: OutletStockCardRowView[];
+  filterLabel: string;
+}
+
+export async function getOutletStockCardData(params?: {
+  ingredientId?: string;
+  startDate?: string;
+  endDate?: string;
+  movementType?: string;
+}): Promise<OutletStockCardData> {
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const admin = createSupabaseAdminClient();
+
+  const [outletRes, ingRes, movRes] = await Promise.all([
+    admin.from("outlets").select("name").eq("id", staff.outletId).maybeSingle(),
+    admin
+      .from("ingredients")
+      .select("id, name, unit, category, current_stock")
+      .eq("outlet_id", staff.outletId)
+      .is("deleted_at", null)
+      .order("name", { ascending: true }),
+    (() => {
+      let q = admin
+        .from("stock_movements")
+        .select("*")
+        .eq("outlet_id", staff.outletId)
+        .order("created_at", { ascending: false })
+        .limit(500);
+      if (params?.ingredientId && params.ingredientId !== "all") {
+        q = q.eq("ingredient_id", params.ingredientId);
+      }
+      if (params?.movementType && params.movementType !== "all") {
+        q = q.eq("movement_type", params.movementType);
+      }
+      const range = parseWibDateRange(params?.startDate, params?.endDate);
+      if (range) {
+        q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+      }
+      return q;
+    })(),
+  ]);
+
+  const rawMovements = (movRes.data ?? []) as StockMovementRow[];
+  const actorIds = Array.from(
+    new Set(
+      rawMovements
+        .filter((m) => !m.created_by_name && m.created_by)
+        .map((m) => String(m.created_by))
+    )
+  );
+  const { data: actorProfiles } =
+    actorIds.length > 0
+      ? await admin.from("profiles").select("id, full_name").in("id", actorIds)
+      : { data: [] };
+  const actorMap = new Map(
+    (actorProfiles ?? []).map((p) => [String(p.id), String(p.full_name)])
+  );
+
+  const ingMap = new Map(
+    (ingRes.data ?? []).map((i) => [
+      String(i.id),
+      {
+        name: String(i.name),
+        unit: String(i.unit),
+        category: String(i.category ?? "Bahan Umum"),
+      },
+    ])
+  );
+
+  const range = parseWibDateRange(params?.startDate, params?.endDate);
+  return {
+    outletName: String(outletRes.data?.name ?? "Outlet Aktif"),
+    ingredients: (ingRes.data ?? []).map((i) => ({
+      id: String(i.id),
+      name: String(i.name),
+      unit: String(i.unit),
+      current_stock: Number(i.current_stock ?? 0),
+    })),
+    movements: rawMovements.map((m) => {
+      const ing = ingMap.get(m.ingredient_id);
+      return {
+        ...m,
+        qty_delta: Number(m.qty_delta),
+        stock_before: Number(m.stock_before),
+        stock_after: Number(m.stock_after),
+        created_by_name:
+          m.created_by_name ||
+          (m.created_by ? actorMap.get(m.created_by) : null) ||
+          "Sistem / POS",
+        ingredient_name: ing?.name ?? "Bahan Baku",
+        unit: ing?.unit ?? "pcs",
+        category: ing?.category ?? "Bahan Umum",
+      };
+    }),
+    filterLabel: range?.label ?? "500 Transaksi Terakhir",
   };
 }
 

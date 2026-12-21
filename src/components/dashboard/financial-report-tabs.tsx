@@ -825,12 +825,13 @@ export function FinancialReportTabs({
                   <tr key={j.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/60">
                     <td className="px-3 py-3 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
                       <div>{j.journal_no}</div>
-                      {initialData.selectedOutletId === "ALL" &&
-                        outletNameMap.get(j.outlet_id) && (
-                          <div className="mt-0.5 font-sans text-[10px] font-semibold text-[#1E88E5] dark:text-sky-400">
-                            {outletNameMap.get(j.outlet_id)}
-                          </div>
-                        )}
+                      {initialData.selectedOutletId === "ALL" && (
+                        <div className="mt-0.5 font-sans text-[10px] font-semibold text-[#1E88E5] dark:text-sky-400">
+                          {j.outlet_id
+                            ? (outletNameMap.get(j.outlet_id) ?? "Outlet")
+                            : "Gudang Umum (Pusat)"}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-400">
                       {j.entry_date}

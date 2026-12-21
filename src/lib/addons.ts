@@ -316,6 +316,90 @@ export function composeOrderItemNote(
   return parts.length > 0 ? parts.join(" | ") : null;
 }
 
+/**
+ * Mengekstrak label opsi add-on (mis. "Hot", "Ice") dari `addons_snapshot`
+ * atau fallback aman dari format catatan terstruktur `composeOrderItemNote`.
+ */
+export function extractAddonOptionLabels(params: {
+  addonsSnapshot?: unknown;
+  note?: string | null;
+}): string[] {
+  const labels: string[] = [];
+
+  if (Array.isArray(params.addonsSnapshot) && params.addonsSnapshot.length > 0) {
+    for (const raw of params.addonsSnapshot) {
+      if (raw && typeof raw === "object") {
+        const optName = String(
+          (raw as { optionName?: unknown }).optionName ?? ""
+        ).trim();
+        if (optName) {
+          labels.push(optName);
+        }
+      }
+    }
+  }
+
+  if (labels.length === 0 && params.note) {
+    const segments = params.note
+      .split("|")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const seg of segments) {
+      if (/^catatan\s*:/i.test(seg)) continue;
+      const groups = seg.split("•").map((g) => g.trim()).filter(Boolean);
+      for (const grp of groups) {
+        const colonIdx = grp.indexOf(":");
+        if (colonIdx <= 0) continue;
+        const valPart = grp.slice(colonIdx + 1).trim();
+        if (!valPart) continue;
+        for (const rawOpt of valPart.split(",")) {
+          const cleaned = rawOpt.replace(/\s*\(\+[^)]*\)\s*$/i, "").trim();
+          if (cleaned) {
+            labels.push(cleaned);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(new Set(labels));
+}
+
+/**
+ * Membentuk nama item lengkap beserta varian add-on (mis. "Coklat (Hot)", "Coklat (Ice)")
+ * tanpa menggandakan label jika nama item sudah memuat varian tersebut.
+ */
+export function formatProductNameWithAddons(params: {
+  productName: string;
+  addonsSnapshot?: unknown;
+  note?: string | null;
+}): string {
+  const baseName = params.productName.trim() || "Menu";
+  const labels = extractAddonOptionLabels({
+    addonsSnapshot: params.addonsSnapshot,
+    note: params.note,
+  });
+  if (labels.length === 0) {
+    return baseName;
+  }
+
+  const suffix = `(${labels.join(", ")})`;
+  if (baseName.toLowerCase().endsWith(suffix.toLowerCase())) {
+    return baseName;
+  }
+
+  const lowerBase = baseName.toLowerCase();
+  const missingLabels = labels.filter(
+    (lbl) => !lowerBase.includes(`(${lbl.toLowerCase()})`)
+  );
+  if (missingLabels.length === 0) {
+    return baseName;
+  }
+
+  return `${baseName} (${missingLabels.join(", ")})`;
+}
+
 const TEMPERATURE_ADDON_GROUP_NAMES = new Set([
   "pilihan suhu",
   "ice / hot",

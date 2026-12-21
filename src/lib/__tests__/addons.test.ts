@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   calculateUnitPriceWithAddons,
   composeOrderItemNote,
+  formatProductNameWithAddons,
   isTemperatureAddonGroupName,
   mapProductAddonsByProductId,
   shouldAutoAssignTemperatureAddon,
@@ -241,5 +242,37 @@ describe("src/lib/addons.ts", () => {
       }),
       false
     );
+  });
+
+  it("memisahkan nama menu varian add-on (mis. Coklat (Hot) dan Coklat (Ice)) tanpa memicu duplikasi", () => {
+    const hot = formatProductNameWithAddons({
+      productName: "Coklat",
+      addonsSnapshot: [
+        {
+          groupId: "g-suhu",
+          groupName: "Pilihan Suhu",
+          optionId: "o-hot",
+          optionName: "Hot",
+          priceDelta: 0,
+        },
+      ],
+    });
+    const ice = formatProductNameWithAddons({
+      productName: "Coklat",
+      note: "Pilihan Suhu: Ice | Catatan: Sedikit es",
+    });
+    const plainFood = formatProductNameWithAddons({
+      productName: "Katsu Dabu Rice",
+      note: "Catatan: Sambal pisah",
+    });
+    const alreadyTagged = formatProductNameWithAddons({
+      productName: "Coklat (Ice)",
+      note: "Pilihan Suhu: Ice",
+    });
+
+    assert.equal(hot, "Coklat (Hot)");
+    assert.equal(ice, "Coklat (Ice)");
+    assert.equal(plainFood, "Katsu Dabu Rice");
+    assert.equal(alreadyTagged, "Coklat (Ice)");
   });
 });

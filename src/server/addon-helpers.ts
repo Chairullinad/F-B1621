@@ -4,6 +4,7 @@ import {
   buildAddonGroupViewList,
   calculateUnitPriceWithAddons,
   composeOrderItemNote,
+  formatProductNameWithAddons,
   mapProductAddonsByProductId,
   validateAndResolveSelectedAddons,
   type ProductAddonGroupWithOptions,
@@ -170,10 +171,14 @@ export function resolveServerOrderItemsWithAddons(params: {
       addonValidation.selectedAddons,
       reqItem.note
     );
+    const variantProductName = formatProductNameWithAddons({
+      productName: prod.name,
+      addonsSnapshot: addonValidation.selectedAddons,
+    });
 
     normalized.push({
       productId: reqItem.productId,
-      productName: prod.name,
+      productName: variantProductName,
       unitPrice,
       qty: reqItem.qty,
       note: composedNote,

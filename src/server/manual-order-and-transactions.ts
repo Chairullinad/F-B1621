@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
-import type { ProductAddonGroupWithOptions } from "@/lib/addons";
+import { formatProductNameWithAddons, type ProductAddonGroupWithOptions } from "@/lib/addons";
 import {
   buildFullOrderVoidDraft,
   type OrderVoidScope,
@@ -335,7 +335,11 @@ export async function getManualOrderWorkspaceData(
       existingItems: ((billItems ?? []) as OrderItemRow[]).map((row) => ({
         id: row.id,
         productId: row.product_id,
-        productName: row.product_name,
+        productName: formatProductNameWithAddons({
+          productName: row.product_name,
+          addonsSnapshot: row.addons_snapshot,
+          note: row.note,
+        }),
         unitPrice: Number(row.unit_price),
         qty: Number(row.qty),
         note: row.note ?? null,
@@ -2046,7 +2050,11 @@ export async function getTransactionsDashboardData(rawFilters?: {
     list.push({
       id: row.id,
       productId: row.product_id,
-      productName: row.product_name,
+      productName: formatProductNameWithAddons({
+        productName: row.product_name,
+        addonsSnapshot: row.addons_snapshot,
+        note: row.note,
+      }),
       categoryName: categoryNameByProductId.get(row.product_id) ?? null,
       unitPrice: Number(row.unit_price),
       qty: Number(row.qty),

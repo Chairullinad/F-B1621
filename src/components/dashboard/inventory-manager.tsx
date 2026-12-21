@@ -8,25 +8,36 @@ import {
   ArrowDownCircle,
   ArrowUpCircle,
   Boxes,
+  Calculator,
   Check,
   Edit3,
+  FileSpreadsheet,
   History,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   UtensilsCrossed,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { HppMarginCalculatorModal } from "@/components/inventory/hpp-margin-calculator-modal";
+import { InventoryCategoryModal } from "@/components/shared/inventory-category-modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  calculateEffectiveUnitHpp,
+  calculateItemMargin,
+  OUTLET_MOVEMENT_LABELS,
+  WAREHOUSE_UNITS,
+} from "@/lib/central-warehouse";
 import { formatDateTimeWIB, toWibDateString } from "@/lib/datetime";
 import {
   WAREHOUSE_LOCATIONS,
   computeStorageStockDiscrepancy,
 } from "@/lib/inventory-sync";
 import { formatRupiah, roundRupiah } from "@/lib/money";
-import type { WarehouseLocation } from "@/lib/types/database";
+import type { IngredientUnit, WarehouseLocation } from "@/lib/types/database";
 import {
   createIngredientAction,
   deleteIngredientAction,
@@ -42,10 +53,14 @@ import {
 
 export function InventoryManager({
   initialData,
+  initialAction,
 }: {
   initialData: InventoryPageData;
+  initialAction?: string;
 }) {
   const router = useRouter();
+  const addIngredientFormRef = React.useRef<HTMLFormElement | null>(null);
+  const addIngredientNameInputRef = React.useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = React.useState<
     "stock" | "recipes" | "movements"
   >("stock");
@@ -53,13 +68,34 @@ export function InventoryManager({
 
   // Form tambah bahan baku
   const [name, setName] = React.useState("");
-  const [category, setCategory] = React.useState("Sayur & Bumbu");
-  const [unit, setUnit] = React.useState<
-    "kg" | "gram" | "liter" | "ml" | "pcs" | "porsi"
-  >("kg");
+  const [category, setCategory] = React.useState(
+    initialData.categories[0]?.name ?? "Sayur & Bumbu"
+  );
+  const [showCategoryModal, setShowCategoryModal] = React.useState(false);
+  const [unit, setUnit] = React.useState<IngredientUnit>("kg");
   const [currentStock, setCurrentStock] = React.useState("10");
   const [minStock, setMinStock] = React.useState("5");
   const [unitCost, setUnitCost] = React.useState("25000");
+  const [purchaseDiscount, setPurchaseDiscount] = React.useState("0");
+  const [shippingCost, setShippingCost] = React.useState("0");
+  const [ppnAmount, setPpnAmount] = React.useState("0");
+  const [sellingPrice, setSellingPrice] = React.useState("0");
+  const [calcModalOpen, setCalcModalOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (initialAction === "input") {
+      setActiveTab("stock");
+      const timer = setTimeout(() => {
+        addIngredientFormRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+        addIngredientNameInputRef.current?.focus();
+      }, 120);
+      router.replace("/dashboard/inventory", { scroll: false });
+      return () => clearTimeout(timer);
+    }
+  }, [initialAction, router]);
 
   // Input cepat Stok Masuk / Keluar Gudang
   const [stockIoMode, setStockIoMode] = React.useState<"in" | "out">("in");
@@ -90,11 +126,10 @@ export function InventoryManager({
   const [editingIngId, setEditingIngId] = React.useState<string | null>(null);
   const [editIngName, setEditIngName] = React.useState("");
   const [editIngCategory, setEditIngCategory] = React.useState("");
-  const [editIngUnit, setEditIngUnit] = React.useState<
-    "kg" | "gram" | "liter" | "ml" | "pcs" | "porsi"
-  >("kg");
+  const [editIngUnit, setEditIngUnit] = React.useState<IngredientUnit>("kg");
   const [editIngMinStock, setEditIngMinStock] = React.useState("0");
   const [editIngUnitCost, setEditIngUnitCost] = React.useState("0");
+  const [editIngSellingPrice, setEditIngSellingPrice] = React.useState("0");
   const [confirmDeleteIngId, setConfirmDeleteIngId] = React.useState<
     string | null
   >(null);
@@ -167,6 +202,17 @@ export function InventoryManager({
 
   function handleCreateIngredient(e: React.FormEvent) {
     e.preventDefault();
+    const buyVal = parseInt(unitCost, 10) || 0;
+    const discVal = parseInt(purchaseDiscount, 10) || 0;
+    const shipVal = parseInt(shippingCost, 10) || 0;
+    const ppnVal = parseInt(ppnAmount, 10) || 0;
+    const sellVal = parseInt(sellingPrice, 10) || 0;
+    const computedHpp = calculateEffectiveUnitHpp({
+      purchasePrice: buyVal,
+      purchaseDiscount: discVal,
+      shippingCost: shipVal,
+      ppnAmount: ppnVal,
+    });
     startTransition(async () => {
       const res = await createIngredientAction({
         name,
@@ -174,7 +220,12 @@ export function InventoryManager({
         unit,
         currentStock: Number(currentStock) || 0,
         minStock: Number(minStock) || 0,
-        unitCost: parseInt(unitCost, 10) || 0,
+        unitCost: computedHpp,
+        purchasePrice: buyVal,
+        purchaseDiscount: discVal,
+        shippingCost: shipVal,
+        ppnAmount: ppnVal,
+        sellingPrice: sellVal,
       });
       if (!res.ok) {
         toast.error(res.message);
@@ -182,6 +233,10 @@ export function InventoryManager({
       }
       toast.success(res.message);
       setName("");
+      setPurchaseDiscount("0");
+      setShippingCost("0");
+      setPpnAmount("0");
+      setSellingPrice("0");
       router.refresh();
     });
   }
@@ -236,6 +291,7 @@ export function InventoryManager({
     setEditIngUnit(item.unit);
     setEditIngMinStock(String(item.min_stock));
     setEditIngUnitCost(String(item.unit_cost));
+    setEditIngSellingPrice(String(item.selling_price ?? 0));
     setConfirmDeleteIngId(null);
   }
 
@@ -248,6 +304,7 @@ export function InventoryManager({
         unit: editIngUnit,
         minStock: Number(editIngMinStock) || 0,
         unitCost: parseInt(editIngUnitCost, 10) || 0,
+        sellingPrice: parseInt(editIngSellingPrice, 10) || 0,
       });
       if (!res.ok) {
         toast.error(res.message);
@@ -359,6 +416,23 @@ export function InventoryManager({
     }, 0)
   );
 
+  const categoryOptions = React.useMemo(() => {
+    const names = initialData.categories.map((c) => c.name);
+    if (category && !names.includes(category)) {
+      names.unshift(category);
+    }
+    return names;
+  }, [initialData.categories, category]);
+
+  React.useEffect(() => {
+    if (
+      initialData.categories.length > 0 &&
+      !initialData.categories.some((c) => c.name === category)
+    ) {
+      setCategory(initialData.categories[0]!.name);
+    }
+  }, [initialData.categories, category]);
+
   return (
     <div className="space-y-5 bg-[#F4F7FA] dark:bg-slate-950 -m-4 md:-m-6 p-4 md:p-6 min-h-screen font-sans text-slate-800 dark:text-slate-100">
       {/* Breadcrumb & Header ala ESB POSLite */}
@@ -465,41 +539,60 @@ export function InventoryManager({
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 pt-2 rounded-t-xl shadow-2xs">
-        {[
-          {
-            id: "stock",
-            label: "Daftar Bahan Baku & Stok",
-            icon: <Boxes className="h-4 w-4" />,
-          },
-          {
-            id: "recipes",
-            label: "Resep Menu (BOM) & HPP Auto-Deduct",
-            icon: <UtensilsCrossed className="h-4 w-4" />,
-          },
-          {
-            id: "movements",
-            label: "Kartu Stok (Riwayat Mutasi)",
-            icon: <History className="h-4 w-4" />,
-          },
-        ].map((t) => (
+      {/* Tabs + Aksi Cepat Export & Kalkulator HPP */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 pt-2 rounded-t-xl shadow-2xs">
+        <div className="flex flex-wrap gap-2">
+          {[
+            {
+              id: "stock",
+              label: "Daftar Bahan Baku & Stok",
+              icon: <Boxes className="h-4 w-4" />,
+            },
+            {
+              id: "recipes",
+              label: "Resep Menu (BOM) & HPP Auto-Deduct",
+              icon: <UtensilsCrossed className="h-4 w-4" />,
+            },
+            {
+              id: "movements",
+              label: "Kartu Stok (Riwayat Mutasi)",
+              icon: <History className="h-4 w-4" />,
+            },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() =>
+                setActiveTab(t.id as "stock" | "recipes" | "movements")
+              }
+              className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-[13px] font-semibold transition-colors cursor-pointer ${
+                activeTab === t.id
+                  ? "border-[#1E88E5] text-[#1E88E5] dark:text-sky-400"
+                  : "border-transparent text-slate-500 hover:text-[#1E88E5] dark:text-slate-400 dark:hover:text-sky-400"
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pb-2">
           <button
-            key={t.id}
             type="button"
-            onClick={() =>
-              setActiveTab(t.id as "stock" | "recipes" | "movements")
-            }
-            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-[13px] font-semibold transition-colors cursor-pointer ${
-              activeTab === t.id
-                ? "border-[#1E88E5] text-[#1E88E5] dark:text-sky-400"
-                : "border-transparent text-slate-500 hover:text-[#1E88E5] dark:text-slate-400 dark:hover:text-sky-400"
-            }`}
+            onClick={() => setCalcModalOpen(true)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs font-bold text-sky-700 hover:bg-sky-100 cursor-pointer"
           >
-            {t.icon}
-            <span>{t.label}</span>
+            <Calculator className="h-3.5 w-3.5" />
+            Hitung Manual HPP/Margin
           </button>
-        ))}
+          <a
+            href="/api/export/inventory?scope=outlet&dataset=master"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Export Excel (.xlsx)
+          </a>
+        </div>
       </div>
 
       {activeTab === "stock" ? (
@@ -725,9 +818,21 @@ export function InventoryManager({
 
           {/* Tabel Bahan Baku */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
-            <h3 className="mb-4 text-base font-bold text-slate-900 dark:text-slate-100">
-              Daftar Bahan Baku — f&amp;b1621
-            </h3>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Daftar Bahan Baku — f&amp;b1621
+              </h3>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setShowCategoryModal(true)}
+                className="min-h-10 text-xs font-semibold"
+              >
+                <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5 text-[#1E88E5]" />
+                Kelola Kategori ({initialData.categories.length})
+              </Button>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs sm:text-sm">
                 <thead>
@@ -740,7 +845,8 @@ export function InventoryManager({
                     <th className="px-3 py-2.5 text-center">
                       Gudang / Dapur / Bar
                     </th>
-                    <th className="px-3 py-2.5 text-right">Harga / Satuan</th>
+                    <th className="px-3 py-2.5 text-right">Beli / HPP Modal</th>
+                    <th className="px-3 py-2.5 text-right">Harga Jual &amp; Margin</th>
                     <th className="px-3 py-2.5 text-right">Nilai Stok</th>
                     <th className="px-3 py-2.5">Status</th>
                     <th className="px-3 py-2.5 text-right">Aksi</th>
@@ -769,36 +875,38 @@ export function InventoryManager({
                             />
                           </td>
                           <td className="px-2 py-2">
-                            <Input
+                            <select
                               value={editIngCategory}
                               onChange={(e) =>
                                 setEditIngCategory(e.target.value)
                               }
-                              className="h-8 text-xs"
-                            />
+                              className="h-8 w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 text-xs text-slate-900 dark:text-slate-100"
+                            >
+                              {Array.from(
+                                new Set([
+                                  ...initialData.categories.map((c) => c.name),
+                                  ...(editIngCategory ? [editIngCategory] : []),
+                                ])
+                              ).map((catName) => (
+                                <option key={catName} value={catName}>
+                                  {catName}
+                                </option>
+                              ))}
+                            </select>
                           </td>
                           <td className="px-2 py-2">
                             <select
                               value={editIngUnit}
                               onChange={(e) =>
-                                setEditIngUnit(
-                                  e.target.value as
-                                    | "kg"
-                                    | "gram"
-                                    | "liter"
-                                    | "ml"
-                                    | "pcs"
-                                    | "porsi"
-                                )
+                                setEditIngUnit(e.target.value as IngredientUnit)
                               }
                               className="h-8 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 text-xs"
                             >
-                              <option value="kg">kg</option>
-                              <option value="gram">gram</option>
-                              <option value="liter">liter</option>
-                              <option value="ml">ml</option>
-                              <option value="pcs">pcs</option>
-                              <option value="porsi">porsi</option>
+                              {WAREHOUSE_UNITS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
                             </select>
                           </td>
                           <td className="px-3 py-2 text-right font-bold">
@@ -826,6 +934,17 @@ export function InventoryManager({
                               value={editIngUnitCost}
                               onChange={(e) =>
                                 setEditIngUnitCost(e.target.value)
+                              }
+                              className="h-8 w-24 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="px-2 py-2">
+                            <Input
+                              type="number"
+                              min="0"
+                              value={editIngSellingPrice}
+                              onChange={(e) =>
+                                setEditIngSellingPrice(e.target.value)
                               }
                               className="h-8 w-24 text-right text-xs ml-auto"
                             />
@@ -891,7 +1010,53 @@ export function InventoryManager({
                           {item.storage_stock?.bar ?? 0}
                         </td>
                         <td className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-300">
-                          {formatRupiah(item.unit_cost)}
+                          <div className="font-bold">
+                            HPP: {formatRupiah(item.unit_cost)}
+                          </div>
+                          {(Number(item.purchase_discount ?? 0) > 0 ||
+                            Number(item.shipping_cost ?? 0) > 0 ||
+                            Number(item.ppn_amount ?? 0) > 0) && (
+                            <div className="text-[10px] text-slate-400">
+                              Beli {formatRupiah(Number(item.purchase_price ?? item.unit_cost))}
+                              {Number(item.purchase_discount ?? 0) > 0
+                                ? ` - Disc ${formatRupiah(Number(item.purchase_discount))}`
+                                : ""}
+                              {Number(item.shipping_cost ?? 0) > 0
+                                ? ` + Ongkir ${formatRupiah(Number(item.shipping_cost))}`
+                                : ""}
+                              {Number(item.ppn_amount ?? 0) > 0
+                                ? ` + PPN ${formatRupiah(Number(item.ppn_amount))}`
+                                : ""}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          {Number(item.selling_price ?? 0) > 0 ? (
+                            (() => {
+                              const m = calculateItemMargin({
+                                hppUnitCost: item.unit_cost,
+                                sellingPrice: Number(item.selling_price ?? 0),
+                              });
+                              return (
+                                <>
+                                  <div className="font-bold text-slate-800 dark:text-slate-100">
+                                    {formatRupiah(m.sellingPrice)}
+                                  </div>
+                                  <div
+                                    className={`text-[11px] font-bold ${
+                                      m.marginAmount >= 0
+                                        ? "text-emerald-600"
+                                        : "text-rose-600"
+                                    }`}
+                                  >
+                                    {formatRupiah(m.marginAmount)} ({m.marginPercent}%)
+                                  </div>
+                                </>
+                              );
+                            })()
+                          ) : (
+                            <span className="text-xs text-slate-400">-</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-bold text-slate-900 dark:text-slate-100">
                           {formatRupiah(totalVal)}
@@ -963,6 +1128,8 @@ export function InventoryManager({
 
           {/* Form Tambah Bahan Baku Baru */}
           <form
+            id="input-barang-outlet"
+            ref={addIngredientFormRef}
             onSubmit={handleCreateIngredient}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs"
           >
@@ -976,6 +1143,7 @@ export function InventoryManager({
                   Nama Bahan
                 </label>
                 <Input
+                  ref={addIngredientNameInputRef}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Contoh: Susu UHT Full Cream"
@@ -983,15 +1151,29 @@ export function InventoryManager({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Kategori
-                </label>
-                <Input
+                <div className="mb-1 flex items-center justify-between gap-1">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Kategori
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowCategoryModal(true)}
+                    className="text-[11px] font-bold text-[#1E88E5] hover:underline cursor-pointer"
+                  >
+                    + Kelola
+                  </button>
+                </div>
+                <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  placeholder="Bahan Bar & Minuman"
-                  required
-                />
+                  className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  {categoryOptions.map((catName) => (
+                    <option key={catName} value={catName}>
+                      {catName}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -999,25 +1181,14 @@ export function InventoryManager({
                 </label>
                 <select
                   value={unit}
-                  onChange={(e) =>
-                    setUnit(
-                      e.target.value as
-                        | "kg"
-                        | "gram"
-                        | "liter"
-                        | "ml"
-                        | "pcs"
-                        | "porsi"
-                    )
-                  }
+                  onChange={(e) => setUnit(e.target.value as IngredientUnit)}
                   className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
                 >
-                  <option value="kg">kg</option>
-                  <option value="gram">gram</option>
-                  <option value="liter">liter</option>
-                  <option value="ml">ml</option>
-                  <option value="pcs">pcs</option>
-                  <option value="porsi">porsi</option>
+                  {WAREHOUSE_UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -1054,6 +1225,101 @@ export function InventoryManager({
                   onChange={(e) => setUnitCost(e.target.value)}
                   required
                 />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Diskon Pembelian (Rp)
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={purchaseDiscount}
+                  onChange={(e) => setPurchaseDiscount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Ongkir / Satuan (Rp)
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={shippingCost}
+                  onChange={(e) => setShippingCost(e.target.value)}
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    PPN / Satuan (Rp)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPpnAmount(
+                        String(
+                          Math.round(
+                            Math.max(
+                              0,
+                              (parseInt(unitCost, 10) || 0) -
+                                (parseInt(purchaseDiscount, 10) || 0)
+                            ) * 0.11
+                          )
+                        )
+                      )
+                    }
+                    className="text-[10px] font-bold text-[#0284C7] hover:underline"
+                  >
+                    +11%
+                  </button>
+                </div>
+                <Input
+                  type="number"
+                  min="0"
+                  value={ppnAmount}
+                  onChange={(e) => setPpnAmount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Harga Jual (Rp)
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={sellingPrice}
+                  onChange={(e) => setSellingPrice(e.target.value)}
+                />
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 px-3 py-1.5 flex flex-col justify-center">
+                {(() => {
+                  const hpp = calculateEffectiveUnitHpp({
+                    purchasePrice: parseInt(unitCost, 10) || 0,
+                    purchaseDiscount: parseInt(purchaseDiscount, 10) || 0,
+                    shippingCost: parseInt(shippingCost, 10) || 0,
+                    ppnAmount: parseInt(ppnAmount, 10) || 0,
+                  });
+                  const m = calculateItemMargin({
+                    hppUnitCost: hpp,
+                    sellingPrice: parseInt(sellingPrice, 10) || 0,
+                  });
+                  return (
+                    <>
+                      <span className="text-[11px] font-bold text-sky-700 dark:text-sky-400">
+                        HPP: {formatRupiah(hpp)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          m.marginAmount >= 0
+                            ? "text-emerald-600"
+                            : "text-rose-600"
+                        }`}
+                      >
+                        Margin: {formatRupiah(m.marginAmount)} ({m.marginPercent}%)
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
             <div className="mt-4">
@@ -1226,20 +1492,31 @@ export function InventoryManager({
 
       {activeTab === "movements" ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs">
-          <h3 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">
-            Riwayat Kartu Stok (Stok Masuk, Stok Keluar, Penjualan, PO, Opname, Transfer &amp; Waste)
-          </h3>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Riwayat Kartu Stok Outlet (Stok Masuk, Keluar, Penjualan, PO, Opname, Transfer &amp; Waste)
+            </h3>
+            <Link
+              href="/dashboard/inventory/kartu-stok"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs font-bold text-sky-700 hover:bg-sky-100"
+            >
+              <History className="h-3.5 w-3.5" />
+              Buka Kartu Stok Lengkap &amp; Export CSV
+            </Link>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-xs font-bold text-slate-500 dark:text-slate-400">
-                  <th className="px-3 py-2.5">Waktu</th>
+                  <th className="px-3 py-2.5">Datetime (WIB)</th>
                   <th className="px-3 py-2.5">Bahan</th>
                   <th className="px-3 py-2.5">Lokasi</th>
-                  <th className="px-3 py-2.5">Tipe Mutasi</th>
+                  <th className="px-3 py-2.5">Jenis Mutasi</th>
+                  <th className="px-3 py-2.5 text-right">Stok Awal</th>
                   <th className="px-3 py-2.5 text-right">Perubahan</th>
                   <th className="px-3 py-2.5 text-right">Stok Akhir</th>
                   <th className="px-3 py-2.5 text-right">Nilai Biaya</th>
+                  <th className="px-3 py-2.5">User</th>
                   <th className="px-3 py-2.5">Keterangan</th>
                   <th className="px-3 py-2.5 text-right">Aksi</th>
                 </tr>
@@ -1248,7 +1525,7 @@ export function InventoryManager({
                 {initialData.movements.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={11}
                       className="px-3 py-8 text-center text-slate-400"
                     >
                       Belum ada riwayat mutasi stok.
@@ -1378,8 +1655,12 @@ export function InventoryManager({
                                   : "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
                             }`}
                           >
-                            {m.movement_type}
+                            {OUTLET_MOVEMENT_LABELS[m.movement_type] ??
+                              m.movement_type}
                           </span>
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs text-slate-500">
+                          {m.stock_before} {m.unit}
                         </td>
                         <td
                           className={`px-3 py-2 text-right font-bold ${
@@ -1394,6 +1675,9 @@ export function InventoryManager({
                         </td>
                         <td className="px-3 py-2 text-right font-semibold">
                           {formatRupiah(m.total_cost)}
+                        </td>
+                        <td className="px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {m.created_by_name ?? "Sistem / POS"}
                         </td>
                         <td className="px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
                           {m.notes ?? m.reference_id ?? "—"}
@@ -1453,6 +1737,21 @@ export function InventoryManager({
           </div>
         </div>
       ) : null}
+
+      <InventoryCategoryModal
+        open={showCategoryModal}
+        onClose={() => setShowCategoryModal(false)}
+        scope="ingredient"
+        title="Kelola Kategori Bahan Baku"
+        subtitle="Tambah, edit, atau hapus kategori bahan baku untuk cabang ini."
+        categories={initialData.categories}
+        onCreated={(createdName) => setCategory(createdName)}
+      />
+
+      <HppMarginCalculatorModal
+        open={calcModalOpen}
+        onClose={() => setCalcModalOpen(false)}
+      />
     </div>
   );
 }

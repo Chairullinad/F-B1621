@@ -89,6 +89,12 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
     description: "Mengelola data supplier, pembuatan PO, dan penerimaan barang masuk.",
   },
   {
+    key: "gudang_umum",
+    module: "Gudang Umum (Pusat)",
+    label: "Gudang Umum, Master Kategori & Distribusi",
+    description: "Mengelola stok induk Gudang Umum, pemetaan barang outlet, supplier pusat, SO pusat, & mutasi antar outlet.",
+  },
+  {
     key: "pengaturan",
     module: "Pengaturan",
     label: "Pengaturan Pajak, QRIS, Meja QR, Cabang & Notifikasi",
@@ -121,6 +127,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory: true,
     opname_waste: true,
     supplier_po: true,
+    gudang_umum: true,
     pengaturan: true,
     staf_audit: true,
   },
@@ -133,9 +140,10 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     dapur: false,
     antar: false,
     menu_kedai: true,
-    inventory: true,
+    inventory: false,
     opname_waste: false,
-    supplier_po: true,
+    supplier_po: false,
+    gudang_umum: false,
     pengaturan: false,
     staf_audit: false,
   },
@@ -151,6 +159,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory: true,
     opname_waste: true,
     supplier_po: true,
+    gudang_umum: true,
     pengaturan: false,
     staf_audit: false,
   },
@@ -166,6 +175,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory: false,
     opname_waste: false,
     supplier_po: false,
+    gudang_umum: false,
     pengaturan: false,
     staf_audit: false,
   },
@@ -181,6 +191,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory: false,
     opname_waste: false,
     supplier_po: false,
+    gudang_umum: false,
     pengaturan: false,
     staf_audit: false,
   },
@@ -291,6 +302,12 @@ export function getRequiredPermissionForPathname(
     normalized.startsWith("/dashboard/waste/")
   ) {
     return "opname_waste";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum" ||
+    normalized.startsWith("/dashboard/gudang-umum/")
+  ) {
+    return "gudang_umum";
   }
   if (
     normalized === "/dashboard/supplier" ||
@@ -490,7 +507,9 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
     normalized === "/dashboard/staf" ||
     normalized.startsWith("/dashboard/staf/") ||
     normalized === "/dashboard/audit" ||
-    normalized.startsWith("/dashboard/audit/")
+    normalized.startsWith("/dashboard/audit/") ||
+    normalized === "/dashboard/gudang-umum" ||
+    normalized.startsWith("/dashboard/gudang-umum/")
   );
 }
 

@@ -1,0 +1,1874 @@
+"use server";
+
+import { revalidatePath, revalidateTag } from "next/cache";
+import { z } from "zod";
+import {
+  allocatePoItemLandedUnitCosts,
+  calculateEffectiveUnitHpp,
+  calculatePurchaseOrderTotals,
+  calculateWeightedAverageUnitCost,
+  computeStockAfterDelta,
+  roundStockQty,
+  WAREHOUSE_UNITS,
+} from "@/lib/central-warehouse";
+import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
+import { roundRupiah } from "@/lib/money";
+import {
+  computeDefaultDueDateWib,
+  isImmediateSettlementPaymentType,
+  resolvePoPayoffCreditAccount,
+  resolvePoReceiveCreditAccount,
+} from "@/lib/supplier-po";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import type {
+  CentralIngredientRow,
+  CentralInventoryCategoryRow,
+  CentralOutletItemMappingRow,
+  CentralPurchaseOrderRow,
+  CentralStockMovementRow,
+  CentralStockOpnameRow,
+  CentralSupplierRow,
+  IngredientUnit,
+  PurchaseOrderItemJson,
+  StockOpnameItemJson,
+} from "@/lib/types/database";
+import { requireStaffRole, type ActionResult } from "./auth";
+
+function makeCentralDocNo(prefix: string, dateYmd?: string): string {
+  const ymd = (dateYmd ?? toWibDateString()).slice(2, 10).replace(/-/g, "");
+  const rnd = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${ymd}-${rnd}`;
+}
+
+function isMissingCentralSchemaError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("does not exist") ||
+    lower.includes("could not find the table") ||
+    lower.includes("schema cache")
+  );
+}
+
+function formatCentralSchemaHint(message: string): string {
+  if (isMissingCentralSchemaError(message)) {
+    return "Tabel Gudang Umum belum dimigrasi di Supabase. Jalankan file migrasi 20261218000026_central_warehouse_and_distribution.sql terlebih dahulu.";
+  }
+  return message;
+}
+
+function revalidateWarehousePaths(): void {
+  revalidateTag("sidebar_badges");
+  revalidatePath("/dashboard/gudang-umum");
+  revalidatePath("/dashboard/gudang-umum/supplier");
+  revalidatePath("/dashboard/gudang-umum/opname");
+  revalidatePath("/dashboard/gudang-umum/kartu-stok");
+  revalidatePath("/dashboard/gudang-umum/distribusi");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/opname");
+  revalidatePath("/dashboard/keuangan");
+}
+
+const unitEnumSchema = z.enum(
+  WAREHOUSE_UNITS as unknown as [IngredientUnit, ...IngredientUnit[]]
+);
+
+// ============================================================================
+// 1. MASTER KATEGORI, BARANG GUDANG UMUM, & PEMETAAN KE OUTLET
+// ============================================================================
+
+export interface CentralOutletMappingView extends CentralOutletItemMappingRow {
+  outlet_name: string;
+  outlet_stock: number;
+}
+
+export interface CentralCatalogData {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  categories: CentralInventoryCategoryRow[];
+  ingredients: CentralIngredientRow[];
+  mappings: CentralOutletMappingView[];
+  outlets: Array<{ id: string; name: string }>;
+  stats: {
+    totalItems: number;
+    lowStockCount: number;
+    totalAssetValue: number;
+    mappedOutletsCount: number;
+    pendingRequestsCount: number;
+    incomingCentralTransfersCount: number;
+  };
+}
+
+export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogData> {
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const [catRes, ingRes, mapRes, outletRes, outletIngRes, reqRes, incomingTrfRes] =
+    await Promise.all([
+      admin
+        .from("central_inventory_categories")
+        .select("*")
+        .is("deleted_at", null)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      admin
+        .from("central_ingredients")
+        .select("*")
+        .is("deleted_at", null)
+        .order("name", { ascending: true }),
+      admin
+        .from("central_outlet_item_mappings")
+        .select("*")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      admin
+        .from("outlets")
+        .select("id, name")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
+      admin
+        .from("ingredients")
+        .select("id, current_stock")
+        .is("deleted_at", null),
+      admin
+        .from("outlet_stock_requests")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending"),
+      admin
+        .from("warehouse_transfers")
+        .select("id", { count: "exact", head: true })
+        .eq("target_type", "central")
+        .eq("status", "pending_receipt"),
+    ]);
+
+  const firstErr =
+    catRes.error?.message ||
+    ingRes.error?.message ||
+    mapRes.error?.message ||
+    reqRes.error?.message ||
+    incomingTrfRes.error?.message;
+
+  const outlets = (outletRes.data ?? []).map((o) => ({
+    id: String(o.id),
+    name: String(o.name),
+  }));
+
+  if (firstErr && isMissingCentralSchemaError(firstErr)) {
+    return {
+      schemaReady: false,
+      schemaMessage: formatCentralSchemaHint(firstErr),
+      categories: [],
+      ingredients: [],
+      mappings: [],
+      outlets,
+      stats: {
+        totalItems: 0,
+        lowStockCount: 0,
+        totalAssetValue: 0,
+        mappedOutletsCount: 0,
+        pendingRequestsCount: 0,
+        incomingCentralTransfersCount: 0,
+      },
+    };
+  }
+
+  const outletNameMap = new Map(outlets.map((o) => [o.id, o.name]));
+  const outletStockMap = new Map<string, number>();
+  for (const row of outletIngRes.data ?? []) {
+    outletStockMap.set(String(row.id), Number(row.current_stock ?? 0));
+  }
+
+  const ingredients = ((ingRes.data ?? []) as CentralIngredientRow[]).map(
+    (item) => ({
+      ...item,
+      current_stock: Number(item.current_stock ?? 0),
+      min_stock: Number(item.min_stock ?? 0),
+      unit_cost: Number(item.unit_cost ?? 0),
+    })
+  );
+
+  const mappings: CentralOutletMappingView[] = (
+    (mapRes.data ?? []) as CentralOutletItemMappingRow[]
+  ).map((m) => ({
+    ...m,
+    outlet_name: outletNameMap.get(m.outlet_id) ?? "Outlet",
+    outlet_stock: outletStockMap.get(m.outlet_ingredient_id) ?? 0,
+  }));
+
+  const lowStockCount = ingredients.filter(
+    (i) => i.is_active && i.current_stock <= i.min_stock
+  ).length;
+  const totalAssetValue = ingredients.reduce(
+    (sum, i) => sum + Math.round(Math.max(0, i.current_stock) * i.unit_cost),
+    0
+  );
+
+  return {
+    schemaReady: true,
+    categories: (catRes.data ?? []) as CentralInventoryCategoryRow[],
+    ingredients,
+    mappings,
+    outlets,
+    stats: {
+      totalItems: ingredients.length,
+      lowStockCount,
+      totalAssetValue,
+      mappedOutletsCount: mappings.length,
+      pendingRequestsCount: reqRes.count ?? 0,
+      incomingCentralTransfersCount: incomingTrfRes.count ?? 0,
+    },
+  };
+}
+
+// --- CRUD Kategori Gudang Umum ---
+const centralCategorySchema = z.object({
+  id: z.string().uuid().optional(),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Nama kategori minimal 2 karakter.")
+    .max(60, "Nama kategori maksimal 60 karakter."),
+  description: z.string().trim().max(200).optional(),
+  sortOrder: z.number().int().min(0).max(999).default(0),
+});
+
+export async function upsertCentralCategoryAction(
+  rawInput: z.infer<typeof centralCategorySchema>
+): Promise<ActionResult> {
+  const parsed = centralCategorySchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data kategori tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const { id, name, description, sortOrder } = parsed.data;
+
+  // Cek duplikat nama (case-insensitive)
+  const { data: dupRows } = await admin
+    .from("central_inventory_categories")
+    .select("id, name")
+    .is("deleted_at", null);
+
+  const conflict = (dupRows ?? []).find(
+    (r) =>
+      String(r.name).trim().toLowerCase() === name.toLowerCase() &&
+      String(r.id) !== (id ?? "")
+  );
+  if (conflict) {
+    return {
+      ok: false,
+      message: `Kategori "${name}" sudah ada di Master Kategori Gudang Umum.`,
+    };
+  }
+
+  if (id) {
+    const { data: prev } = await admin
+      .from("central_inventory_categories")
+      .select("name")
+      .eq("id", id)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    const { error } = await admin
+      .from("central_inventory_categories")
+      .update({
+        name,
+        description: description || null,
+        sort_order: sortOrder,
+      })
+      .eq("id", id);
+
+    if (error) {
+      return { ok: false, message: formatCentralSchemaHint(error.message) };
+    }
+
+    if (prev && prev.name !== name) {
+      await Promise.all([
+        admin
+          .from("central_ingredients")
+          .update({ category: name })
+          .eq("category_id", id)
+          .is("deleted_at", null),
+        admin
+          .from("central_suppliers")
+          .update({ category: name })
+          .eq("category_id", id)
+          .is("deleted_at", null),
+      ]);
+    }
+
+    revalidateWarehousePaths();
+    return { ok: true, message: `Kategori "${name}" berhasil diperbarui.` };
+  }
+
+  const { error } = await admin.from("central_inventory_categories").insert({
+    name,
+    description: description || null,
+    sort_order: sortOrder,
+    is_active: true,
+    created_by: staff.userId,
+    created_by_name: staff.fullName,
+  });
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Kategori "${name}" ditambahkan ke Master Gudang Umum.`,
+  };
+}
+
+export async function deleteCentralCategoryAction(
+  categoryId: string
+): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(categoryId).success) {
+    return { ok: false, message: "ID kategori tidak valid." };
+  }
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const [ingUseRes, supUseRes] = await Promise.all([
+    admin
+      .from("central_ingredients")
+      .select("id", { count: "exact", head: true })
+      .eq("category_id", categoryId)
+      .is("deleted_at", null),
+    admin
+      .from("central_suppliers")
+      .select("id", { count: "exact", head: true })
+      .eq("category_id", categoryId)
+      .is("deleted_at", null),
+  ]);
+
+  const usedCount = (ingUseRes.count ?? 0) + (supUseRes.count ?? 0);
+  if (usedCount > 0) {
+    return {
+      ok: false,
+      message: `Kategori ini masih dipakai oleh ${usedCount} barang atau supplier aktif. Ubah kategorinya dulu sebelum menghapus.`,
+    };
+  }
+
+  const { error } = await admin
+    .from("central_inventory_categories")
+    .update({ deleted_at: new Date().toISOString(), is_active: false })
+    .eq("id", categoryId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return { ok: true, message: "Kategori Gudang Umum berhasil dihapus." };
+}
+
+// --- CRUD Master Barang Gudang Umum ---
+const centralIngredientSchema = z.object({
+  id: z.string().uuid().optional(),
+  sku: z.string().trim().max(40).optional(),
+  name: z.string().trim().min(2, "Nama barang minimal 2 karakter.").max(120),
+  categoryId: z.string().uuid("Pilih kategori Gudang Umum."),
+  unit: unitEnumSchema,
+  initialStock: z.number().min(0).default(0),
+  minStock: z.number().min(0).default(0),
+  unitCost: z.number().int().min(0, "HPP satuan tidak boleh negatif."),
+  purchasePrice: z.number().int().min(0).optional(),
+  purchaseDiscount: z.number().int().min(0).optional(),
+  shippingCost: z.number().int().min(0).optional(),
+  ppnAmount: z.number().int().min(0).optional(),
+  sellingPrice: z.number().int().min(0).optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+function isMissingPricingColumnError(message?: string | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("purchase_price") ||
+    lower.includes("purchase_discount") ||
+    lower.includes("shipping_cost") ||
+    lower.includes("ppn_amount") ||
+    lower.includes("selling_price") ||
+    lower.includes("subtotal_amount") ||
+    lower.includes("discount_amount") ||
+    lower.includes("schema cache")
+  );
+}
+
+export async function upsertCentralIngredientAction(
+  rawInput: z.infer<typeof centralIngredientSchema>
+): Promise<ActionResult> {
+  const parsed = centralIngredientSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data barang tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const data = parsed.data;
+
+  const { data: catRow } = await admin
+    .from("central_inventory_categories")
+    .select("id, name")
+    .eq("id", data.categoryId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!catRow) {
+    return {
+      ok: false,
+      message: "Kategori Gudang Umum yang dipilih tidak ditemukan.",
+    };
+  }
+
+  const purchasePrice = data.purchasePrice ?? data.unitCost;
+  const purchaseDiscount = data.purchaseDiscount ?? 0;
+  const shippingCost = data.shippingCost ?? 0;
+  const ppnAmount = data.ppnAmount ?? 0;
+  const sellingPrice = data.sellingPrice ?? 0;
+  const effectiveUnitCost =
+    data.purchasePrice !== undefined
+      ? calculateEffectiveUnitHpp({
+          purchasePrice,
+          purchaseDiscount,
+          shippingCost,
+          ppnAmount,
+        })
+      : data.unitCost;
+
+  if (data.id) {
+    const baseUpdate = {
+      sku: data.sku || null,
+      name: data.name,
+      category_id: catRow.id,
+      category: catRow.name,
+      unit: data.unit,
+      min_stock: roundStockQty(data.minStock),
+      unit_cost: effectiveUnitCost,
+      notes: data.notes || null,
+      updated_by: staff.userId,
+    };
+
+    let { error } = await admin
+      .from("central_ingredients")
+      .update({
+        ...baseUpdate,
+        purchase_price: purchasePrice,
+        purchase_discount: purchaseDiscount,
+        shipping_cost: shippingCost,
+        ppn_amount: ppnAmount,
+        selling_price: sellingPrice,
+      })
+      .eq("id", data.id)
+      .is("deleted_at", null);
+
+    if (error && isMissingPricingColumnError(error.message)) {
+      const retry = await admin
+        .from("central_ingredients")
+        .update(baseUpdate)
+        .eq("id", data.id)
+        .is("deleted_at", null);
+      error = retry.error;
+    }
+
+    if (error) {
+      return { ok: false, message: formatCentralSchemaHint(error.message) };
+    }
+
+    revalidateWarehousePaths();
+    return {
+      ok: true,
+      message: `Master barang "${data.name}" berhasil diperbarui.`,
+    };
+  }
+
+  const safeInitial = roundStockQty(data.initialStock);
+  const baseInsert = {
+    sku: data.sku || null,
+    name: data.name,
+    category_id: catRow.id,
+    category: catRow.name,
+    unit: data.unit,
+    current_stock: safeInitial,
+    min_stock: roundStockQty(data.minStock),
+    unit_cost: effectiveUnitCost,
+    notes: data.notes || null,
+    is_active: true,
+    created_by: staff.userId,
+    created_by_name: staff.fullName,
+    updated_by: staff.userId,
+  };
+
+  let { data: inserted, error } = await admin
+    .from("central_ingredients")
+    .insert({
+      ...baseInsert,
+      purchase_price: purchasePrice,
+      purchase_discount: purchaseDiscount,
+      shipping_cost: shippingCost,
+      ppn_amount: ppnAmount,
+      selling_price: sellingPrice,
+    })
+    .select("id")
+    .single();
+
+  if (error && isMissingPricingColumnError(error.message)) {
+    const retry = await admin
+      .from("central_ingredients")
+      .insert(baseInsert)
+      .select("id")
+      .single();
+    inserted = retry.data;
+    error = retry.error;
+  }
+
+  if (error || !inserted) {
+    return {
+      ok: false,
+      message: formatCentralSchemaHint(
+        error?.message ?? "Gagal menambahkan barang."
+      ),
+    };
+  }
+
+  if (safeInitial > 0) {
+    await admin.from("central_stock_movements").insert({
+      central_ingredient_id: inserted.id,
+      movement_type: "initial_stock",
+      qty_delta: safeInitial,
+      stock_before: 0,
+      stock_after: safeInitial,
+      unit_cost: effectiveUnitCost,
+      total_cost: roundRupiah(safeInitial * effectiveUnitCost),
+      reference_type: "central_ingredient",
+      reference_id: String(inserted.id),
+      reference_no: makeCentralDocNo("INIT"),
+      notes: `Stok awal saat registrasi barang Gudang Umum`,
+      created_by: staff.userId,
+      created_by_name: staff.fullName,
+    });
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Barang "${data.name}" berhasil ditambahkan ke Gudang Umum.`,
+  };
+}
+
+const adjustCentralStockSchema = z.object({
+  centralIngredientId: z.string().uuid("Barang tidak valid."),
+  direction: z.enum(["in", "out"]),
+  qty: z.number().positive("Jumlah harus lebih dari 0."),
+  unitCost: z.number().int().min(0).optional(),
+  reason: z.string().trim().min(3, "Alasan penyesuaian wajib diisi.").max(250),
+});
+
+export async function adjustCentralStockManualAction(
+  rawInput: z.infer<typeof adjustCentralStockSchema>
+): Promise<ActionResult> {
+  const parsed = adjustCentralStockSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Input tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const { centralIngredientId, direction, qty, unitCost, reason } = parsed.data;
+
+  const { data: ing } = await admin
+    .from("central_ingredients")
+    .select("*")
+    .eq("id", centralIngredientId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!ing) {
+    return { ok: false, message: "Barang Gudang Umum tidak ditemukan." };
+  }
+
+  const stockBefore = Number(ing.current_stock ?? 0);
+  const delta = direction === "in" ? roundStockQty(qty) : -roundStockQty(qty);
+  const stockAfter = computeStockAfterDelta(stockBefore, delta);
+
+  if (stockAfter < 0) {
+    return {
+      ok: false,
+      message: `Stok Gudang Umum tidak mencukupi (tersedia ${stockBefore} ${ing.unit}).`,
+    };
+  }
+
+  const effectiveCost = unitCost ?? Number(ing.unit_cost ?? 0);
+  const nextUnitCost =
+    direction === "in"
+      ? calculateWeightedAverageUnitCost({
+          existingQty: stockBefore,
+          existingUnitCost: Number(ing.unit_cost ?? 0),
+          incomingQty: qty,
+          incomingUnitCost: effectiveCost,
+        })
+      : Number(ing.unit_cost ?? 0);
+
+  const { error: updErr } = await admin
+    .from("central_ingredients")
+    .update({
+      current_stock: stockAfter,
+      unit_cost: nextUnitCost,
+      updated_by: staff.userId,
+    })
+    .eq("id", centralIngredientId);
+
+  if (updErr) {
+    return { ok: false, message: updErr.message };
+  }
+
+  await admin.from("central_stock_movements").insert({
+    central_ingredient_id: centralIngredientId,
+    movement_type: "manual_adjustment",
+    qty_delta: delta,
+    stock_before: stockBefore,
+    stock_after: stockAfter,
+    unit_cost: effectiveCost,
+    total_cost: roundRupiah(Math.abs(delta) * effectiveCost),
+    reference_type: "manual_adjustment",
+    reference_id: centralIngredientId,
+    reference_no: makeCentralDocNo("ADJ-CTR"),
+    notes: `${direction === "in" ? "Masuk Manual" : "Keluar Manual"}: ${reason}`,
+    created_by: staff.userId,
+    created_by_name: staff.fullName,
+  });
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Stok "${ing.name}" berhasil disesuaikan menjadi ${stockAfter} ${ing.unit}.`,
+  };
+}
+
+export async function deleteCentralIngredientAction(
+  centralIngredientId: string
+): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(centralIngredientId).success) {
+    return { ok: false, message: "ID barang tidak valid." };
+  }
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { error } = await admin
+    .from("central_ingredients")
+    .update({ deleted_at: new Date().toISOString(), is_active: false })
+    .eq("id", centralIngredientId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  await admin
+    .from("central_outlet_item_mappings")
+    .update({ deleted_at: new Date().toISOString(), is_active: false })
+    .eq("central_ingredient_id", centralIngredientId)
+    .is("deleted_at", null);
+
+  revalidateWarehousePaths();
+  return { ok: true, message: "Barang Gudang Umum dinonaktifkan." };
+}
+
+// --- Pemetaan Barang Gudang Umum -> Outlet ---
+const mapItemToOutletsSchema = z.object({
+  centralIngredientId: z.string().uuid("Barang Gudang Umum tidak valid."),
+  outletIds: z.array(z.string().uuid()).min(1, "Pilih minimal 1 outlet tujuan."),
+});
+
+export async function ensureOutletIngredientMappedForCentral(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  centralIngredient: {
+    id: string;
+    name: string;
+    category: string;
+    unit: string;
+    min_stock: number;
+    unit_cost: number;
+  };
+  outletId: string;
+  actorId: string;
+  actorName: string;
+}): Promise<{ outletIngredientId: string; createdNew: boolean }> {
+  const { admin, centralIngredient, outletId, actorId, actorName } = params;
+
+  const { data: existingMap } = await admin
+    .from("central_outlet_item_mappings")
+    .select("id, outlet_ingredient_id")
+    .eq("central_ingredient_id", centralIngredient.id)
+    .eq("outlet_id", outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (existingMap?.outlet_ingredient_id) {
+    return {
+      outletIngredientId: String(existingMap.outlet_ingredient_id),
+      createdNew: false,
+    };
+  }
+
+  // Cari apakah outlet sudah punya bahan baku aktif dengan nama & satuan sama
+  const { data: outletIngs } = await admin
+    .from("ingredients")
+    .select("id, name, unit")
+    .eq("outlet_id", outletId)
+    .is("deleted_at", null);
+
+  const matched = (outletIngs ?? []).find(
+    (ing) =>
+      String(ing.name).trim().toLowerCase() ===
+        centralIngredient.name.trim().toLowerCase() &&
+      String(ing.unit).trim().toLowerCase() ===
+        centralIngredient.unit.trim().toLowerCase()
+  );
+
+  let outletIngredientId = matched ? String(matched.id) : "";
+  let createdNew = false;
+
+  if (!outletIngredientId) {
+    const { data: createdIng, error: insIngErr } = await admin
+      .from("ingredients")
+      .insert({
+        outlet_id: outletId,
+        name: centralIngredient.name,
+        category: centralIngredient.category || "Bahan Umum",
+        unit: centralIngredient.unit,
+        current_stock: 0,
+        min_stock: Number(centralIngredient.min_stock ?? 0),
+        unit_cost: Number(centralIngredient.unit_cost ?? 0),
+        storage_stock: { gudang: 0, dapur: 0, bar: 0 },
+        is_active: true,
+      })
+      .select("id")
+      .single();
+
+    if (insIngErr || !createdIng) {
+      throw new Error(
+        insIngErr?.message ??
+          "Gagal membuat bahan baku baru di outlet target pemetaan."
+      );
+    }
+    outletIngredientId = String(createdIng.id);
+    createdNew = true;
+  }
+
+  // Pastikan kategori umum juga terdaftar di inventory_categories outlet agar dropdown sinkron
+  await admin
+    .from("inventory_categories")
+    .upsert(
+      {
+        outlet_id: outletId,
+        scope: "ingredient",
+        name: centralIngredient.category || "Bahan Umum",
+        sort_order: 20,
+        is_active: true,
+      },
+      { onConflict: "outlet_id,scope,lower(trim(name))", ignoreDuplicates: true }
+    )
+    .select("id");
+
+  await admin.from("central_outlet_item_mappings").insert({
+    central_ingredient_id: centralIngredient.id,
+    outlet_id: outletId,
+    outlet_ingredient_id: outletIngredientId,
+    is_active: true,
+    mapped_by: actorId,
+    mapped_by_name: actorName,
+  });
+
+  return { outletIngredientId, createdNew };
+}
+
+export async function assignCentralItemToOutletsAction(
+  rawInput: z.infer<typeof mapItemToOutletsSchema>
+): Promise<ActionResult> {
+  const parsed = mapItemToOutletsSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data pemetaan tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const { centralIngredientId, outletIds } = parsed.data;
+
+  const { data: centralIng } = await admin
+    .from("central_ingredients")
+    .select("id, name, category, unit, min_stock, unit_cost")
+    .eq("id", centralIngredientId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!centralIng) {
+    return { ok: false, message: "Barang Gudang Umum tidak ditemukan." };
+  }
+
+  let mappedCount = 0;
+  let createdOutletItems = 0;
+
+  try {
+    for (const outletId of outletIds) {
+      const res = await ensureOutletIngredientMappedForCentral({
+        admin,
+        centralIngredient: {
+          id: String(centralIng.id),
+          name: String(centralIng.name),
+          category: String(centralIng.category),
+          unit: String(centralIng.unit),
+          min_stock: Number(centralIng.min_stock ?? 0),
+          unit_cost: Number(centralIng.unit_cost ?? 0),
+        },
+        outletId,
+        actorId: staff.userId,
+        actorName: staff.fullName,
+      });
+      mappedCount += 1;
+      if (res.createdNew) createdOutletItems += 1;
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error ? err.message : "Gagal memetakan barang ke outlet.",
+    };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Barang "${centralIng.name}" berhasil dipetakan ke ${mappedCount} outlet (${createdOutletItems} item baru dibuat di gudang outlet).`,
+  };
+}
+
+export async function removeCentralOutletMappingAction(
+  mappingId: string
+): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(mappingId).success) {
+    return { ok: false, message: "ID pemetaan tidak valid." };
+  }
+
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { error } = await admin
+    .from("central_outlet_item_mappings")
+    .update({ deleted_at: new Date().toISOString(), is_active: false })
+    .eq("id", mappingId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: "Pemetaan barang ke outlet berhasil dilepas (stok existing outlet tetap aman).",
+  };
+}
+
+// ============================================================================
+// 2. MASTER SUPPLIER UMUM (KATEGORI UMUM + JENIS BAYAR & TEMPO) & PO PUSAT
+// ============================================================================
+
+export interface CentralSupplierAndPoData {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  categories: CentralInventoryCategoryRow[];
+  suppliers: CentralSupplierRow[];
+  purchaseOrders: CentralPurchaseOrderRow[];
+  ingredients: CentralIngredientRow[];
+}
+
+export async function getCentralSuppliersAndPosData(): Promise<CentralSupplierAndPoData> {
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const [catRes, supRes, poRes, ingRes] = await Promise.all([
+    admin
+      .from("central_inventory_categories")
+      .select("*")
+      .is("deleted_at", null)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    admin
+      .from("central_suppliers")
+      .select("*")
+      .is("deleted_at", null)
+      .order("name", { ascending: true }),
+    admin
+      .from("central_purchase_orders")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200),
+    admin
+      .from("central_ingredients")
+      .select("*")
+      .is("deleted_at", null)
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+  ]);
+
+  const errMsg =
+    catRes.error?.message ||
+    supRes.error?.message ||
+    poRes.error?.message ||
+    ingRes.error?.message;
+
+  if (errMsg && isMissingCentralSchemaError(errMsg)) {
+    return {
+      schemaReady: false,
+      schemaMessage: formatCentralSchemaHint(errMsg),
+      categories: [],
+      suppliers: [],
+      purchaseOrders: [],
+      ingredients: [],
+    };
+  }
+
+  return {
+    schemaReady: true,
+    categories: (catRes.data ?? []) as CentralInventoryCategoryRow[],
+    suppliers: (supRes.data ?? []) as CentralSupplierRow[],
+    purchaseOrders: (poRes.data ?? []) as CentralPurchaseOrderRow[],
+    ingredients: (ingRes.data ?? []) as CentralIngredientRow[],
+  };
+}
+
+const centralSupplierSchema = z.object({
+  id: z.string().uuid().optional(),
+  name: z.string().trim().min(2, "Nama supplier minimal 2 karakter.").max(120),
+  categoryId: z.string().uuid("Pilih kategori dari Master Kategori Gudang Umum."),
+  contact: z.string().trim().min(2, "Kontak wajib diisi.").max(80),
+  address: z.string().trim().max(250).default("-"),
+  bankAccount: z.string().trim().max(120).optional(),
+  paymentType: z.string().trim().min(2, "Pilih jenis pembayaran.").max(40),
+  defaultTempoDays: z.number().int().min(0).max(365).default(0),
+  tempoDueNotes: z.string().trim().max(200).optional(),
+  rating: z.number().int().min(1).max(5).default(5),
+});
+
+export async function upsertCentralSupplierAction(
+  rawInput: z.infer<typeof centralSupplierSchema>
+): Promise<ActionResult> {
+  const parsed = centralSupplierSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data supplier tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const data = parsed.data;
+
+  const { data: catRow } = await admin
+    .from("central_inventory_categories")
+    .select("id, name")
+    .eq("id", data.categoryId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!catRow) {
+    return {
+      ok: false,
+      message: "Kategori supplier tidak ditemukan pada Master Kategori Gudang Umum.",
+    };
+  }
+
+  const tempoDays = isImmediateSettlementPaymentType(data.paymentType)
+    ? 0
+    : data.defaultTempoDays;
+
+  if (data.id) {
+    const { error } = await admin
+      .from("central_suppliers")
+      .update({
+        name: data.name,
+        category_id: catRow.id,
+        category: catRow.name,
+        contact: data.contact,
+        address: data.address || "-",
+        bank_account: data.bankAccount || null,
+        payment_type: data.paymentType,
+        default_tempo_days: tempoDays,
+        tempo_due_notes: data.tempoDueNotes || null,
+        rating: data.rating,
+      })
+      .eq("id", data.id)
+      .is("deleted_at", null);
+
+    if (error) {
+      return { ok: false, message: formatCentralSchemaHint(error.message) };
+    }
+
+    revalidateWarehousePaths();
+    return { ok: true, message: `Supplier "${data.name}" berhasil diperbarui.` };
+  }
+
+  const { error } = await admin.from("central_suppliers").insert({
+    name: data.name,
+    category_id: catRow.id,
+    category: catRow.name,
+    contact: data.contact,
+    address: data.address || "-",
+    bank_account: data.bankAccount || null,
+    payment_type: data.paymentType,
+    default_tempo_days: tempoDays,
+    tempo_due_notes: data.tempoDueNotes || null,
+    rating: data.rating,
+    payable_balance: 0,
+    is_active: true,
+    created_by: staff.userId,
+    created_by_name: staff.fullName,
+  });
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Supplier "${data.name}" ditambahkan ke Master Supplier Umum.`,
+  };
+}
+
+export async function deleteCentralSupplierAction(
+  supplierId: string
+): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(supplierId).success) {
+    return { ok: false, message: "ID supplier tidak valid." };
+  }
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { error } = await admin
+    .from("central_suppliers")
+    .update({ deleted_at: new Date().toISOString(), is_active: false })
+    .eq("id", supplierId)
+    .is("deleted_at", null);
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return { ok: true, message: "Supplier berhasil dinonaktifkan." };
+}
+
+const createCentralPoSchema = z.object({
+  supplierId: z.string().uuid("Pilih supplier."),
+  orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal tidak valid."),
+  paymentType: z.string().trim().min(2).max(40),
+  tempoDays: z.number().int().min(0).max(365).default(0),
+  dueDate: z.string().optional().nullable(),
+  discountAmount: z.number().int().min(0).default(0),
+  shippingCost: z.number().int().min(0).default(0),
+  ppnAmount: z.number().int().min(0).default(0),
+  notes: z.string().trim().max(300).optional(),
+  items: z
+    .array(
+      z.object({
+        ingredientId: z.string().uuid(),
+        qty: z.number().positive(),
+        unitCost: z.number().int().min(0),
+      })
+    )
+    .min(1, "Minimal tambahkan 1 item pada PO."),
+});
+
+export async function createCentralPurchaseOrderAction(
+  rawInput: z.infer<typeof createCentralPoSchema>
+): Promise<ActionResult> {
+  const parsed = createCentralPoSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data PO tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const data = parsed.data;
+
+  const [{ data: sup }, { data: ings }] = await Promise.all([
+    admin
+      .from("central_suppliers")
+      .select("id, name, payment_type, default_tempo_days")
+      .eq("id", data.supplierId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+    admin
+      .from("central_ingredients")
+      .select("id, name, unit")
+      .in(
+        "id",
+        data.items.map((i) => i.ingredientId)
+      )
+      .is("deleted_at", null),
+  ]);
+
+  if (!sup) {
+    return { ok: false, message: "Supplier tidak ditemukan." };
+  }
+
+  const ingMap = new Map(
+    (ings ?? []).map((i) => [
+      String(i.id),
+      { name: String(i.name), unit: String(i.unit) },
+    ])
+  );
+
+  const itemsJson: PurchaseOrderItemJson[] = [];
+  let itemsSubtotal = 0;
+
+  for (const item of data.items) {
+    const ing = ingMap.get(item.ingredientId);
+    if (!ing) {
+      return { ok: false, message: "Salah satu barang tidak ditemukan." };
+    }
+    const subtotal = roundRupiah(item.qty * item.unitCost);
+    itemsSubtotal += subtotal;
+    itemsJson.push({
+      ingredient_id: item.ingredientId,
+      ingredient_name: ing.name,
+      qty: roundStockQty(item.qty),
+      unit: ing.unit,
+      unit_cost: item.unitCost,
+      subtotal,
+    });
+  }
+
+  const poTotals = calculatePurchaseOrderTotals({
+    subtotalAmount: itemsSubtotal,
+    discountAmount: data.discountAmount,
+    shippingCost: data.shippingCost,
+    ppnAmount: data.ppnAmount,
+  });
+
+  const immediate = isImmediateSettlementPaymentType(data.paymentType);
+  const resolvedDueDate = immediate
+    ? data.orderDate
+    : data.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(data.dueDate)
+      ? data.dueDate
+      : computeDefaultDueDateWib(data.orderDate, data.tempoDays);
+
+  const poNo = makeCentralDocNo("PO-CTR", data.orderDate);
+  const summary = itemsJson
+    .map((i) => `${i.ingredient_name} (${i.qty} ${i.unit})`)
+    .join(", ");
+
+  const basePoPayload = {
+    po_no: poNo,
+    supplier_id: sup.id,
+    supplier_name_snapshot: sup.name,
+    order_date: data.orderDate,
+    payment_type: data.paymentType,
+    tempo_days: immediate ? 0 : data.tempoDays,
+    due_date: resolvedDueDate || null,
+    status: "pending",
+    items_summary: summary,
+    items_json: itemsJson,
+    total_amount: poTotals.totalAmount,
+    paid_amount: 0,
+    notes: data.notes || null,
+    created_by: staff.userId,
+    created_by_name: staff.fullName,
+  };
+
+  let { error } = await admin.from("central_purchase_orders").insert({
+    ...basePoPayload,
+    subtotal_amount: poTotals.subtotalAmount,
+    discount_amount: poTotals.discountAmount,
+    shipping_cost: poTotals.shippingCost,
+    ppn_amount: poTotals.ppnAmount,
+  });
+
+  if (error && isMissingPricingColumnError(error.message)) {
+    const retry = await admin.from("central_purchase_orders").insert(basePoPayload);
+    error = retry.error;
+  }
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return { ok: true, message: `PO Gudang Umum ${poNo} berhasil dibuat.` };
+}
+
+export async function receiveCentralPurchaseOrderAction(
+  poId: string
+): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(poId).success) {
+    return { ok: false, message: "ID PO tidak valid." };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { data: po } = await admin
+    .from("central_purchase_orders")
+    .select("*")
+    .eq("id", poId)
+    .maybeSingle();
+
+  if (!po) {
+    return { ok: false, message: "PO Gudang Umum tidak ditemukan." };
+  }
+  if (po.status !== "pending" && po.status !== "dikirim") {
+    return { ok: false, message: "PO ini sudah diproses sebelumnya." };
+  }
+
+  const immediate = isImmediateSettlementPaymentType(String(po.payment_type));
+  const nextStatus = immediate ? "lunas" : "diterima";
+  const nowIso = new Date().toISOString();
+
+  const { data: lockedPo, error: lockErr } = await admin
+    .from("central_purchase_orders")
+    .update({
+      status: nextStatus,
+      paid_amount: immediate ? Number(po.total_amount) : Number(po.paid_amount ?? 0),
+      received_by: staff.userId,
+      received_by_name: staff.fullName,
+      received_at: nowIso,
+      paid_at: immediate ? nowIso : null,
+    })
+    .eq("id", poId)
+    .in("status", ["pending", "dikirim"])
+    .select("id")
+    .maybeSingle();
+
+  if (lockErr || !lockedPo) {
+    return {
+      ok: false,
+      message: lockErr?.message ?? "PO sudah diterima oleh pengguna lain.",
+    };
+  }
+
+  const items = (po.items_json ?? []) as PurchaseOrderItemJson[];
+  const itemIds = Array.from(new Set(items.map((i) => i.ingredient_id)));
+  const landedUnitCostMap = allocatePoItemLandedUnitCosts(
+    items.map((i) => ({
+      ingredientId: i.ingredient_id,
+      qty: Number(i.qty ?? 0),
+      subtotal: Number(i.subtotal ?? 0),
+      unitCost: Number(i.unit_cost ?? 0),
+    })),
+    {
+      discountAmount: Number(po.discount_amount ?? 0),
+      shippingCost: Number(po.shipping_cost ?? 0),
+      ppnAmount: Number(po.ppn_amount ?? 0),
+    }
+  );
+
+  const { data: dbIngs } =
+    itemIds.length > 0
+      ? await admin
+          .from("central_ingredients")
+          .select("id, current_stock, unit_cost")
+          .in("id", itemIds)
+      : { data: [] };
+
+  const ingStateMap = new Map(
+    (dbIngs ?? []).map((ing) => [
+      String(ing.id),
+      {
+        current_stock: Number(ing.current_stock ?? 0),
+        unit_cost: Number(ing.unit_cost ?? 0),
+      },
+    ])
+  );
+
+  const movementInserts: Array<Record<string, unknown>> = [];
+  const ingUpdatePromises: Array<PromiseLike<unknown>> = [];
+
+  for (const item of items) {
+    const ingState = ingStateMap.get(item.ingredient_id);
+    if (!ingState) continue;
+
+    const stockBefore = ingState.current_stock;
+    const qty = roundStockQty(Number(item.qty ?? 0));
+    const stockAfter = computeStockAfterDelta(stockBefore, qty);
+    const effectiveIncomingCost =
+      landedUnitCostMap.get(item.ingredient_id) ?? Number(item.unit_cost ?? 0);
+    const newUnitCost = calculateWeightedAverageUnitCost({
+      existingQty: stockBefore,
+      existingUnitCost: ingState.unit_cost,
+      incomingQty: qty,
+      incomingUnitCost: effectiveIncomingCost,
+    });
+
+    ingState.current_stock = stockAfter;
+    ingState.unit_cost = newUnitCost;
+
+    ingUpdatePromises.push(
+      admin
+        .from("central_ingredients")
+        .update({
+          current_stock: stockAfter,
+          unit_cost: newUnitCost,
+          updated_by: staff.userId,
+        })
+        .eq("id", item.ingredient_id)
+    );
+
+    movementInserts.push({
+      central_ingredient_id: item.ingredient_id,
+      movement_type: "po_receive",
+      qty_delta: qty,
+      stock_before: stockBefore,
+      stock_after: stockAfter,
+      unit_cost: effectiveIncomingCost,
+      total_cost: roundRupiah(qty * effectiveIncomingCost),
+      reference_type: "central_purchase_order",
+      reference_id: poId,
+      reference_no: String(po.po_no),
+      notes: `Terima PO Supplier ${po.supplier_name_snapshot}`,
+      created_by: staff.userId,
+      created_by_name: staff.fullName,
+    });
+  }
+
+  await Promise.all([
+    ...ingUpdatePromises,
+    movementInserts.length > 0
+      ? admin.from("central_stock_movements").insert(movementInserts)
+      : Promise.resolve({ error: null }),
+  ]);
+
+  if (!immediate && Number(po.total_amount) > 0) {
+    const { data: sup } = await admin
+      .from("central_suppliers")
+      .select("payable_balance")
+      .eq("id", po.supplier_id)
+      .maybeSingle();
+    if (sup) {
+      await admin
+        .from("central_suppliers")
+        .update({
+          payable_balance:
+            Number(sup.payable_balance ?? 0) + Number(po.total_amount),
+        })
+        .eq("id", po.supplier_id);
+    }
+  }
+
+  if (Number(po.total_amount) > 0) {
+    await admin.from("accounting_journals").insert({
+      outlet_id: null,
+      warehouse_scope: "central",
+      journal_no: makeCentralDocNo("JV-CTR"),
+      entry_date: toWibDateString(),
+      description: `Penerimaan PO Gudang Umum ${po.po_no} (${po.supplier_name_snapshot}) - ${po.payment_type}`,
+      debit_account: "Persediaan Gudang Umum",
+      credit_account: resolvePoReceiveCreditAccount(String(po.payment_type)),
+      amount: Number(po.total_amount),
+      source_type: "central_po_received",
+      reference_id: poId,
+      created_by: staff.userId,
+      created_by_name: staff.fullName,
+    });
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `PO ${po.po_no} diterima. Stok Gudang Umum & Kartu Stok telah diperbarui.`,
+  };
+}
+
+export async function payCentralPurchaseOrderAction(params: {
+  poId: string;
+  method: "cash" | "transfer";
+}): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(params.poId).success) {
+    return { ok: false, message: "ID PO tidak valid." };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { data: po } = await admin
+    .from("central_purchase_orders")
+    .select("*")
+    .eq("id", params.poId)
+    .maybeSingle();
+
+  if (!po || po.status !== "diterima") {
+    return { ok: false, message: "Hanya PO berstatus Diterima (Tempo) yang dapat dilunasi." };
+  }
+
+  const remaining = Math.max(
+    0,
+    Number(po.total_amount) - Number(po.paid_amount ?? 0)
+  );
+  const { error } = await admin
+    .from("central_purchase_orders")
+    .update({
+      status: "lunas",
+      paid_amount: Number(po.total_amount),
+      paid_at: new Date().toISOString(),
+    })
+    .eq("id", params.poId)
+    .eq("status", "diterima");
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  if (remaining > 0) {
+    const { data: sup } = await admin
+      .from("central_suppliers")
+      .select("payable_balance")
+      .eq("id", po.supplier_id)
+      .maybeSingle();
+    if (sup) {
+      await admin
+        .from("central_suppliers")
+        .update({
+          payable_balance: Math.max(
+            0,
+            Number(sup.payable_balance ?? 0) - remaining
+          ),
+        })
+        .eq("id", po.supplier_id);
+    }
+
+    await admin.from("accounting_journals").insert({
+      outlet_id: null,
+      warehouse_scope: "central",
+      journal_no: makeCentralDocNo("JV-CTR-PAY"),
+      entry_date: toWibDateString(),
+      description: `Pelunasan Hutang PO Gudang Umum ${po.po_no} (${po.supplier_name_snapshot})`,
+      debit_account: "Hutang Usaha",
+      credit_account: resolvePoPayoffCreditAccount(params.method),
+      amount: remaining,
+      source_type: "central_po_paid",
+      reference_id: params.poId,
+      created_by: staff.userId,
+      created_by_name: staff.fullName,
+    });
+  }
+
+  revalidateWarehousePaths();
+  return { ok: true, message: `PO ${po.po_no} berhasil ditandai Lunas.` };
+}
+
+// ============================================================================
+// 3. STOCK OPNAME (SO) GUDANG UMUM (BLIND COUNT + APPROVAL)
+// ============================================================================
+
+export interface CentralOpnamePageData {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  ingredients: Array<{
+    id: string;
+    sku: string | null;
+    name: string;
+    category: string;
+    unit: string;
+    unit_cost: number;
+  }>;
+  opnames: CentralStockOpnameRow[];
+}
+
+export async function getCentralOpnamesData(): Promise<CentralOpnamePageData> {
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const [ingRes, opRes] = await Promise.all([
+    admin
+      .from("central_ingredients")
+      .select("id, sku, name, category, unit, unit_cost")
+      .is("deleted_at", null)
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+    admin
+      .from("central_stock_opnames")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100),
+  ]);
+
+  const errMsg = ingRes.error?.message || opRes.error?.message;
+  if (errMsg && isMissingCentralSchemaError(errMsg)) {
+    return {
+      schemaReady: false,
+      schemaMessage: formatCentralSchemaHint(errMsg),
+      ingredients: [],
+      opnames: [],
+    };
+  }
+
+  return {
+    schemaReady: true,
+    ingredients: (ingRes.data ?? []) as CentralOpnamePageData["ingredients"],
+    opnames: (opRes.data ?? []) as CentralStockOpnameRow[],
+  };
+}
+
+const submitCentralOpnameSchema = z.object({
+  opnameDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  notes: z.string().trim().max(300).optional(),
+  counts: z
+    .array(
+      z.object({
+        ingredientId: z.string().uuid(),
+        physicalQty: z.number().min(0),
+      })
+    )
+    .min(1, "Minimal 1 barang dihitung pada Stock Opname."),
+});
+
+export async function submitCentralOpnameAction(
+  rawInput: z.infer<typeof submitCentralOpnameSchema>
+): Promise<ActionResult> {
+  const parsed = submitCentralOpnameSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data SO tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+  const data = parsed.data;
+
+  const { data: dbIngs } = await admin
+    .from("central_ingredients")
+    .select("id, name, unit, current_stock, unit_cost")
+    .in(
+      "id",
+      data.counts.map((c) => c.ingredientId)
+    )
+    .is("deleted_at", null);
+
+  const ingMap = new Map((dbIngs ?? []).map((i) => [String(i.id), i]));
+  const itemsJson: StockOpnameItemJson[] = [];
+  let totalVarianceAmount = 0;
+
+  for (const row of data.counts) {
+    const dbIng = ingMap.get(row.ingredientId);
+    if (!dbIng) continue;
+    const sysQty = roundStockQty(Number(dbIng.current_stock ?? 0));
+    const physQty = roundStockQty(row.physicalQty);
+    const varianceQty = roundStockQty(physQty - sysQty);
+    const unitCost = Number(dbIng.unit_cost ?? 0);
+    const varianceAmount = roundRupiah(varianceQty * unitCost);
+    totalVarianceAmount += varianceAmount;
+
+    itemsJson.push({
+      ingredient_id: String(dbIng.id),
+      ingredient_name: String(dbIng.name),
+      unit: String(dbIng.unit),
+      system_qty: sysQty,
+      physical_qty: physQty,
+      variance_qty: varianceQty,
+      unit_cost: unitCost,
+      variance_amount: varianceAmount,
+    });
+  }
+
+  if (itemsJson.length === 0) {
+    return { ok: false, message: "Tidak ada item valid untuk disubmit." };
+  }
+
+  const opnameNo = makeCentralDocNo("SO-CTR", data.opnameDate);
+  const { error } = await admin.from("central_stock_opnames").insert({
+    opname_no: opnameNo,
+    opname_date: data.opnameDate,
+    status: "waiting_approval",
+    items_json: itemsJson,
+    total_variance_amount: totalVarianceAmount,
+    notes: data.notes || null,
+    submitted_by_name: staff.fullName,
+    created_by: staff.userId,
+  });
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `Stock Opname Gudang Umum ${opnameNo} dikirim & menunggu approval.`,
+  };
+}
+
+export async function approveOrRejectCentralOpnameAction(params: {
+  opnameId: string;
+  decision: "approved" | "rejected";
+  notes?: string;
+}): Promise<ActionResult> {
+  if (!z.string().uuid().safeParse(params.opnameId).success) {
+    return { ok: false, message: "ID Stock Opname tidak valid." };
+  }
+
+  const staff = await requireStaffRole(["owner"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const { data: op } = await admin
+    .from("central_stock_opnames")
+    .select("*")
+    .eq("id", params.opnameId)
+    .maybeSingle();
+
+  if (!op || op.status !== "waiting_approval") {
+    return { ok: false, message: "SO tidak ditemukan atau sudah diproses." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: locked, error: updErr } = await admin
+    .from("central_stock_opnames")
+    .update({
+      status: params.decision,
+      approved_by: staff.userId,
+      approved_by_name: staff.fullName,
+      approved_at: nowIso,
+      notes: params.notes ? `${op.notes ? `${op.notes} | ` : ""}${params.notes}` : op.notes,
+    })
+    .eq("id", params.opnameId)
+    .eq("status", "waiting_approval")
+    .select("id")
+    .maybeSingle();
+
+  if (updErr || !locked) {
+    return {
+      ok: false,
+      message: updErr?.message ?? "SO sudah diproses di perangkat lain.",
+    };
+  }
+
+  if (params.decision === "approved") {
+    const items = (op.items_json ?? []) as StockOpnameItemJson[];
+    const itemIds = Array.from(new Set(items.map((i) => i.ingredient_id)));
+    const { data: dbIngs } =
+      itemIds.length > 0
+        ? await admin
+            .from("central_ingredients")
+            .select("id, current_stock, unit_cost")
+            .in("id", itemIds)
+        : { data: [] };
+
+    const ingMap = new Map(
+      (dbIngs ?? []).map((ing) => [
+        String(ing.id),
+        {
+          current_stock: Number(ing.current_stock ?? 0),
+          unit_cost: Number(ing.unit_cost ?? 0),
+        },
+      ])
+    );
+
+    const updatePromises: Array<PromiseLike<unknown>> = [];
+    const movementRows: Array<Record<string, unknown>> = [];
+
+    for (const item of items) {
+      const ing = ingMap.get(item.ingredient_id);
+      if (!ing) continue;
+
+      const stockBefore = ing.current_stock;
+      const stockAfter = roundStockQty(item.physical_qty);
+      const delta = roundStockQty(stockAfter - stockBefore);
+
+      updatePromises.push(
+        admin
+          .from("central_ingredients")
+          .update({
+            current_stock: stockAfter,
+            updated_by: staff.userId,
+          })
+          .eq("id", item.ingredient_id)
+      );
+
+      if (delta !== 0) {
+        const effUnitCost = Number(ing.unit_cost ?? item.unit_cost ?? 0);
+        movementRows.push({
+          central_ingredient_id: item.ingredient_id,
+          movement_type: "opname_adjustment",
+          qty_delta: delta,
+          stock_before: stockBefore,
+          stock_after: stockAfter,
+          unit_cost: effUnitCost,
+          total_cost: roundRupiah(Math.abs(delta) * effUnitCost),
+          reference_type: "central_stock_opname",
+          reference_id: params.opnameId,
+          reference_no: String(op.opname_no),
+          notes: `Approval SO Gudang Umum oleh ${staff.fullName}`,
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+        });
+      }
+    }
+
+    await Promise.all([
+      ...updatePromises,
+      movementRows.length > 0
+        ? admin.from("central_stock_movements").insert(movementRows)
+        : Promise.resolve({ error: null }),
+    ]);
+
+    const totalVar = Number(op.total_variance_amount ?? 0);
+    if (totalVar !== 0) {
+      await admin.from("accounting_journals").insert({
+        outlet_id: null,
+        warehouse_scope: "central",
+        journal_no: makeCentralDocNo("JV-SO-CTR"),
+        entry_date: toWibDateString(),
+        description: `Penyesuaian Stock Opname Gudang Umum ${op.opname_no}`,
+        debit_account:
+          totalVar > 0 ? "Persediaan Gudang Umum" : "Beban Selisih Stok",
+        credit_account:
+          totalVar > 0 ? "Pendapatan Selisih Stok" : "Persediaan Gudang Umum",
+        amount: Math.abs(totalVar),
+        source_type: "central_opname",
+        reference_id: params.opnameId,
+        created_by: staff.userId,
+        created_by_name: staff.fullName,
+      });
+    }
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message:
+      params.decision === "approved"
+        ? `SO ${op.opname_no} disetujui & stok Gudang Umum diperbarui.`
+        : `SO ${op.opname_no} ditolak.`,
+  };
+}
+
+// ============================================================================
+// 4. KARTU STOK GUDANG UMUM & KARTU STOK OUTLET (DENGAN USER + DATETIME WIB)
+// ============================================================================
+
+export interface CentralStockCardRowView extends CentralStockMovementRow {
+  ingredient_name: string;
+  sku: string | null;
+  unit: string;
+  category: string;
+}
+
+export interface CentralStockCardData {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  ingredients: Array<{ id: string; name: string; unit: string; current_stock: number }>;
+  movements: CentralStockCardRowView[];
+  filterLabel: string;
+}
+
+export async function getCentralStockCardData(params?: {
+  ingredientId?: string;
+  startDate?: string;
+  endDate?: string;
+  movementType?: string;
+}): Promise<CentralStockCardData> {
+  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const [ingRes, movRes] = await Promise.all([
+    admin
+      .from("central_ingredients")
+      .select("id, sku, name, unit, category, current_stock")
+      .is("deleted_at", null)
+      .order("name", { ascending: true }),
+    (() => {
+      let q = admin
+        .from("central_stock_movements")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(500);
+      if (params?.ingredientId && params.ingredientId !== "all") {
+        q = q.eq("central_ingredient_id", params.ingredientId);
+      }
+      if (params?.movementType && params.movementType !== "all") {
+        q = q.eq("movement_type", params.movementType);
+      }
+      const range = parseWibDateRange(params?.startDate, params?.endDate);
+      if (range) {
+        q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+      }
+      return q;
+    })(),
+  ]);
+
+  const errMsg = ingRes.error?.message || movRes.error?.message;
+  if (errMsg && isMissingCentralSchemaError(errMsg)) {
+    return {
+      schemaReady: false,
+      schemaMessage: formatCentralSchemaHint(errMsg),
+      ingredients: [],
+      movements: [],
+      filterLabel: "Semua Periode",
+    };
+  }
+
+  const ingLookup = new Map(
+    (ingRes.data ?? []).map((i) => [
+      String(i.id),
+      {
+        name: String(i.name),
+        sku: (i.sku as string | null) ?? null,
+        unit: String(i.unit),
+        category: String(i.category ?? "Bahan Umum"),
+        current_stock: Number(i.current_stock ?? 0),
+      },
+    ])
+  );
+
+  const movements: CentralStockCardRowView[] = (
+    (movRes.data ?? []) as CentralStockMovementRow[]
+  ).map((m) => {
+    const meta = ingLookup.get(m.central_ingredient_id);
+    return {
+      ...m,
+      qty_delta: Number(m.qty_delta ?? 0),
+      stock_before: Number(m.stock_before ?? 0),
+      stock_after: Number(m.stock_after ?? 0),
+      ingredient_name: meta?.name ?? "Barang Dihapus",
+      sku: meta?.sku ?? null,
+      unit: meta?.unit ?? "pcs",
+      category: meta?.category ?? "Bahan Umum",
+    };
+  });
+
+  const range = parseWibDateRange(params?.startDate, params?.endDate);
+  return {
+    schemaReady: true,
+    ingredients: (ingRes.data ?? []).map((i) => ({
+      id: String(i.id),
+      name: String(i.name),
+      unit: String(i.unit),
+      current_stock: Number(i.current_stock ?? 0),
+    })),
+    movements,
+    filterLabel: range?.label ?? "500 Transaksi Terakhir",
+  };
+}
