@@ -467,6 +467,22 @@ export function InventoryManager({
       </div>
 
       {/* Alert Banner Bahan di Bawah Minimum */}
+      {!initialData.pricingSchemaReady ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-l-4 border-amber-600 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-950 dark:text-amber-200 shadow-2xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Kolom Harga Jual, Diskon, Ongkir &amp; PPN belum aktif di database.</strong>{" "}
+              Jalankan migrasi{" "}
+              <code className="rounded bg-amber-100 dark:bg-amber-900/60 px-1.5 py-0.5 text-xs font-bold">
+                supabase/migrations/20261219000027_inventory_pricing_and_margin_columns.sql
+              </code>{" "}
+              di Supabase SQL Editor agar nominal Harga Jual tersimpan dan tampil.
+            </span>
+          </div>
+        </div>
+      ) : null}
+
       {lowStockItems.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-l-4 border-red-600 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-950 dark:text-red-200 shadow-2xs">
           <div className="flex items-center gap-2">

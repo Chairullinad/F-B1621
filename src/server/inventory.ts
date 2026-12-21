@@ -205,6 +205,7 @@ export const getStaffSidebarBadges = unstable_cache(
 // ============================================================================
 
 export interface InventoryPageData {
+  pricingSchemaReady: boolean;
   categories: InventoryCategoryRow[];
   ingredients: IngredientRow[];
   movements: Array<StockMovementRow & { ingredient_name: string; unit: string }>;
@@ -333,6 +334,12 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
     (ingRes.data ?? []) as Array<Record<string, unknown>>
   ).map(normalizeIngredientRow);
 
+  const pricingSchemaReady =
+    ingRes.data && ingRes.data.length > 0
+      ? Object.prototype.hasOwnProperty.call(ingRes.data[0], "selling_price")
+      : !(await admin.from("ingredients").select("selling_price").limit(1))
+          .error;
+
   const categories = await fetchInventoryCategoriesForOutlet({
     admin,
     outletId: staff.outletId,
@@ -389,6 +396,7 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
   });
 
   return {
+    pricingSchemaReady,
     categories,
     ingredients,
     movements,
@@ -728,6 +736,18 @@ export async function createIngredientAction(
     .single();
 
   if (error && isMissingOutletPricingColumnError(error.message)) {
+    if (
+      sellingPrice > 0 ||
+      purchaseDiscount > 0 ||
+      shippingCost > 0 ||
+      ppnAmount > 0
+    ) {
+      return {
+        ok: false,
+        message:
+          "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+      };
+    }
     const retry = await admin
       .from("ingredients")
       .insert(basePayload)
@@ -850,6 +870,18 @@ export async function updateIngredientAction(
     .eq("outlet_id", staff.outletId);
 
   if (error && isMissingOutletPricingColumnError(error.message)) {
+    if (
+      sellingPrice > 0 ||
+      purchaseDiscount > 0 ||
+      shippingCost > 0 ||
+      ppnAmount > 0
+    ) {
+      return {
+        ok: false,
+        message:
+          "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+      };
+    }
     const retry = await admin
       .from("ingredients")
       .update(baseUpdate)

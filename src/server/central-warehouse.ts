@@ -474,6 +474,18 @@ export async function upsertCentralIngredientAction(
       .is("deleted_at", null);
 
     if (error && isMissingPricingColumnError(error.message)) {
+      if (
+        sellingPrice > 0 ||
+        purchaseDiscount > 0 ||
+        shippingCost > 0 ||
+        ppnAmount > 0
+      ) {
+        return {
+          ok: false,
+          message:
+            "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+        };
+      }
       const retry = await admin
         .from("central_ingredients")
         .update(baseUpdate)
@@ -524,6 +536,18 @@ export async function upsertCentralIngredientAction(
     .single();
 
   if (error && isMissingPricingColumnError(error.message)) {
+    if (
+      sellingPrice > 0 ||
+      purchaseDiscount > 0 ||
+      shippingCost > 0 ||
+      ppnAmount > 0
+    ) {
+      return {
+        ok: false,
+        message:
+          "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+      };
+    }
     const retry = await admin
       .from("central_ingredients")
       .insert(baseInsert)
