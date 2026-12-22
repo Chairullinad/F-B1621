@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   Ban,
   ClipboardList,
+  History,
   LayoutGrid,
   ShoppingBag,
   Wallet,
@@ -14,6 +15,7 @@ import {
 export type ClosingShiftView =
   | "all"
   | "kas"
+  | "riwayat"
   | "pemasukan"
   | "pengeluaran"
   | "pembukuan"
@@ -32,6 +34,11 @@ export const CLOSING_SHIFT_SUBMENU_TABS: ReadonlyArray<{
     key: "kas",
     href: "/closing-shift/kas",
     label: "Kas Awal, Kas Akhir & Penutup",
+  },
+  {
+    key: "riwayat",
+    href: "/closing-shift/riwayat",
+    label: "Riwayat Closing Shift",
   },
   {
     key: "pembukuan-masuk",
@@ -61,6 +68,8 @@ function renderSubmenuIcon(key: ClosingShiftView) {
       return <LayoutGrid className="h-4 w-4" />;
     case "kas":
       return <Wallet className="h-4 w-4" />;
+    case "riwayat":
+      return <History className="h-4 w-4" />;
     case "pemasukan":
     case "pembukuan-masuk":
       return <ArrowDownCircle className="h-4 w-4" />;

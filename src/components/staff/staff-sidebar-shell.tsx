@@ -368,6 +368,7 @@ export function StaffSidebarShell({
         roles: ["owner", "cashier"],
         items: [
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
+          { href: "/closing-shift/riwayat", label: "Riwayat Closing Shift" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
@@ -611,6 +612,7 @@ export function StaffSidebarShell({
         roles: [staff.role],
         items: [
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
+          { href: "/closing-shift/riwayat", label: "Riwayat Closing Shift" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },

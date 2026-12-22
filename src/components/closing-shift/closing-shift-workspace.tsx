@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -93,6 +94,7 @@ import {
   deleteBookkeepingEntryAction,
   deleteShiftExpenseCategoryAction,
   getShiftCashAdjustmentsByRangeAction,
+  getShiftClosingHistoryByRangeAction,
   getShiftClosingPreviewAction,
   getTransferBookkeepingByRangeAction,
   saveShiftClosingReportAction,
@@ -210,6 +212,16 @@ export function ClosingShiftWorkspace({
   const [recentReports, setRecentReports] = React.useState<
     SavedShiftClosingReport[]
   >(initialData.recentReports);
+  const [historyRangeStart, setHistoryRangeStart] = React.useState<string>(
+    initialData.recentReportsRange.startDate
+  );
+  const [historyRangeEnd, setHistoryRangeEnd] = React.useState<string>(
+    initialData.recentReportsRange.endDate
+  );
+  const [isLoadingHistoryRange, setIsLoadingHistoryRange] =
+    React.useState(false);
+  const [historyPageSize, setHistoryPageSize] = React.useState<number>(5);
+  const [historyPage, setHistoryPage] = React.useState<number>(1);
   const [activeReportNo, setActiveReportNo] = React.useState<string>("DRAFT");
   const [draftUpdatedAt, setDraftUpdatedAt] = React.useState<string | null>(
     draft.updatedAt
@@ -392,6 +404,9 @@ export function ClosingShiftWorkspace({
     setMetrics(initialData.currentMetrics);
     setSalesMetrics(initialData.salesMetrics ?? initialData.currentMetrics);
     setRecentReports(initialData.recentReports);
+    setHistoryRangeStart(initialData.recentReportsRange.startDate);
+    setHistoryRangeEnd(initialData.recentReportsRange.endDate);
+    setHistoryPage(1);
     setTransferEntries(initialData.transferBookkeepingEntries);
     setBookkeepingEntries(initialData.bookkeepingEntries);
     setTfRangeStart(initialData.bookkeepingRange.startDate);
@@ -934,6 +949,29 @@ export function ClosingShiftWorkspace({
       setClosedAdjustmentShifts(res.closedShifts);
     } finally {
       setIsLoadingAdjRange(false);
+    }
+  }
+
+  async function handleApplyHistoryDateRange(start: string, end: string) {
+    if (!start || !end) return;
+    const [resolvedStart, resolvedEnd] =
+      start <= end ? [start, end] : [end, start];
+    setHistoryRangeStart(resolvedStart);
+    setHistoryRangeEnd(resolvedEnd);
+    setIsLoadingHistoryRange(true);
+    try {
+      const res = await getShiftClosingHistoryByRangeAction({
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+      });
+      if (!res.ok || !res.reports) {
+        toast.error(res.message);
+        return;
+      }
+      setRecentReports(res.reports);
+      setHistoryPage(1);
+    } finally {
+      setIsLoadingHistoryRange(false);
     }
   }
 
@@ -3103,54 +3141,302 @@ export function ClosingShiftWorkspace({
     );
   };
 
-  const renderRecentHistoryCard = () =>
-    recentReports.length > 0 ? (
+  const renderRecentHistoryCard = () => {
+    const todayWibYmd = toWibYmd();
+    const todayReports = recentReports.filter(
+      (rep) => toWibYmd(rep.closedAtIso) === todayWibYmd
+    );
+
+    return (
       <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
         <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base font-bold">
-            <History className="h-4 w-4 text-slate-600 dark:text-slate-400" />
-            Riwayat Closing Shift Terakhir ({recentReports.length})
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base font-bold">
+              <History className="h-4 w-4 text-slate-600 dark:text-slate-400" />
+              Riwayat Closing Shift Hari Ini ({todayReports.length})
+            </CardTitle>
+            <Link
+              href="/closing-shift/riwayat"
+              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 text-xs font-semibold text-[#1B5E86] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Semua Riwayat &rarr;
+            </Link>
+          </div>
+          <CardDescription className="text-xs">
+            Hanya menampilkan tutup shift hari ini (WIB) agar halaman ringan.
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
-            {recentReports.map((rep) => (
-              <div
-                key={rep.reportId}
-                className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
+          {todayReports.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4 text-center space-y-2.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Belum ada laporan closing shift yang ditutup hari ini.
+              </p>
+              <Link
+                href="/closing-shift/riwayat"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
-                <div>
-                  <p className="font-bold text-slate-900 dark:text-slate-100">
-                    #{rep.reportNo} &bull; {rep.shiftInCashierName} &rarr;{" "}
-                    {rep.shiftOutCashierName}
-                  </p>
-                  <p className="text-slate-500 dark:text-slate-400 tabular-nums">
-                    Ditutup: {formatDateTimeWIB(rep.closedAtIso)} &bull; Kas
-                    Akhir: {formatRupiah(rep.actualClosingCash)} (
-                    {rep.cashDifference === 0
-                      ? "Pas"
-                      : rep.cashDifference > 0
-                        ? `+${formatRupiah(rep.cashDifference)}`
-                        : `-${formatRupiah(Math.abs(rep.cashDifference))}`}
-                    )
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleLoadSavedReport(rep, true)}
-                  className="min-h-10"
+                <History className="h-3.5 w-3.5" />
+                Lihat Riwayat Tanggal Sebelumnya
+              </Link>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+              {todayReports.map((rep) => (
+                <div
+                  key={rep.reportId}
+                  className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
                 >
-                  <Printer className="mr-1.5 h-3.5 w-3.5" />
-                  Lihat &amp; Cetak Struk
-                </Button>
-              </div>
-            ))}
-          </div>
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-slate-100">
+                      #{rep.reportNo} &bull; {rep.shiftInCashierName} &rarr;{" "}
+                      {rep.shiftOutCashierName}
+                    </p>
+                    <p className="text-slate-500 dark:text-slate-400 tabular-nums">
+                      Ditutup: {formatDateTimeWIB(rep.closedAtIso)} &bull; Kas
+                      Akhir: {formatRupiah(rep.actualClosingCash)} (
+                      {rep.cashDifference === 0
+                        ? "Pas"
+                        : rep.cashDifference > 0
+                          ? `+${formatRupiah(rep.cashDifference)}`
+                          : `-${formatRupiah(Math.abs(rep.cashDifference))}`}
+                      )
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleLoadSavedReport(rep, true)}
+                    className="min-h-10"
+                  >
+                    <Printer className="mr-1.5 h-3.5 w-3.5" />
+                    Lihat &amp; Cetak Struk
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
-    ) : null;
+    );
+  };
+
+  const renderClosingShiftHistoryCard = () => {
+    const todayRange = getDefaultTodayRangeWIB();
+    const todayYmd = todayRange.startDate;
+    const sevenDaysStart = toWibYmd(
+      new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
+    );
+    const monthRange = getDefaultMonthToDateRangeWIB();
+    const isDefaultToday =
+      historyRangeStart === todayYmd && historyRangeEnd === todayYmd;
+
+    const totalActualClosingCash = recentReports.reduce(
+      (sum, rep) => sum + (rep.actualClosingCash ?? 0),
+      0
+    );
+    const totalPages = Math.max(
+      1,
+      Math.ceil(recentReports.length / Math.max(1, historyPageSize))
+    );
+    const safePage = Math.min(Math.max(1, historyPage), totalPages);
+    const paginatedReports = recentReports.slice(
+      (safePage - 1) * historyPageSize,
+      safePage * historyPageSize
+    );
+
+    return (
+      <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base font-bold">
+                <History className="h-4 w-4 text-[#1B5E86]" />
+                Riwayat Closing Shift ({recentReports.length})
+              </CardTitle>
+              <CardDescription className="mt-0.5 text-xs">
+                Default menampilkan closing shift hari ini (WIB) agar pemuatan
+                data ringan. Pilih rentang tanggal untuk melihat riwayat tutup
+                shift sebelumnya.
+              </CardDescription>
+            </div>
+            <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 px-3.5 py-2 text-right">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                Total Kas Akhir ({historyRangeStart} s/d {historyRangeEnd})
+              </div>
+              <div className="text-base font-extrabold tabular-nums text-[#1B5E86] dark:text-sky-300">
+                {formatRupiah(totalActualClosingCash)}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {recentReports.length} laporan tutup shift
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30 p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <CalendarRange className="h-3.5 w-3.5 text-[#1E88E5]" />
+                Periode:
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant={isDefaultToday ? "default" : "outline"}
+                disabled={isLoadingHistoryRange}
+                onClick={() => void handleApplyHistoryDateRange(todayYmd, todayYmd)}
+                className="min-h-10 text-xs"
+              >
+                Hari Ini
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  historyRangeStart === sevenDaysStart &&
+                  historyRangeEnd === todayYmd
+                    ? "default"
+                    : "outline"
+                }
+                disabled={isLoadingHistoryRange}
+                onClick={() =>
+                  void handleApplyHistoryDateRange(sevenDaysStart, todayYmd)
+                }
+                className="min-h-10 text-xs"
+              >
+                7 Hari
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  historyRangeStart === monthRange.startDate &&
+                  historyRangeEnd === monthRange.endDate &&
+                  monthRange.startDate !== todayYmd
+                    ? "default"
+                    : "outline"
+                }
+                disabled={isLoadingHistoryRange}
+                onClick={() =>
+                  void handleApplyHistoryDateRange(
+                    monthRange.startDate,
+                    monthRange.endDate
+                  )
+                }
+                className="min-h-10 text-xs"
+              >
+                Bulan Ini
+              </Button>
+            </div>
+
+            <DateRangeFilter
+              startDate={historyRangeStart}
+              endDate={historyRangeEnd}
+              hasActiveCustomRange={!isDefaultToday}
+              disabled={isLoadingHistoryRange}
+              onApply={(range) =>
+                void handleApplyHistoryDateRange(range.startDate, range.endDate)
+              }
+              onReset={() => void handleApplyHistoryDateRange(todayYmd, todayYmd)}
+            />
+          </div>
+
+          {isLoadingHistoryRange ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              Memuat riwayat closing shift ({historyRangeStart} s/d{" "}
+              {historyRangeEnd})...
+            </div>
+          ) : paginatedReports.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              Belum ada laporan closing shift pada rentang tanggal{" "}
+              <strong>
+                {historyRangeStart} s/d {historyRangeEnd}
+              </strong>
+              .
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+              {paginatedReports.map((rep) => {
+                const isSelected = activeReportNo === rep.reportNo;
+                const diffLabel =
+                  rep.cashDifference === 0
+                    ? "Pas"
+                    : rep.cashDifference > 0
+                      ? `+${formatRupiah(rep.cashDifference)}`
+                      : `-${formatRupiah(Math.abs(rep.cashDifference))}`;
+                const diffBadgeClass =
+                  rep.cashDifference === 0
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                    : rep.cashDifference > 0
+                      ? "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800"
+                      : "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800";
+
+                return (
+                  <div
+                    key={rep.reportId}
+                    className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 text-xs transition-colors ${
+                      isSelected
+                        ? "bg-sky-50/60 dark:bg-sky-950/25"
+                        : "hover:bg-slate-50/70 dark:hover:bg-slate-900/50"
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-extrabold text-slate-900 dark:text-slate-100">
+                          #{rep.reportNo}
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                          {rep.shiftInCashierName} &rarr; {rep.shiftOutCashierName}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums ${diffBadgeClass}`}
+                        >
+                          Selisih: {diffLabel}
+                        </span>
+                      </div>
+                      <p className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        Ditutup: {formatDateTimeWIB(rep.closedAtIso)} &bull;
+                        Kas Awal: {formatRupiah(rep.openingCash)} &bull; Kas
+                        Akhir: <strong>{formatRupiah(rep.actualClosingCash)}</strong>
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        Omzet Tunai: {formatRupiah(rep.metrics.cashRevenue)}{" "}
+                        &bull; QRIS: {formatRupiah(rep.metrics.qrisRevenue)}{" "}
+                        &bull; Keluar Kas: {formatRupiah(rep.totalExpenses)}
+                      </p>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleLoadSavedReport(rep, true)}
+                      className="min-h-11 shrink-0"
+                    >
+                      <Printer className="mr-1.5 h-3.5 w-3.5" />
+                      Lihat &amp; Cetak Struk
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <TablePagination
+            totalItems={recentReports.length}
+            pageSize={historyPageSize}
+            onPageSizeChange={setHistoryPageSize}
+            currentPage={safePage}
+            onPageChange={setHistoryPage}
+            itemLabel="laporan closing shift"
+          />
+        </CardContent>
+      </Card>
+    );
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 font-sans">
@@ -3388,6 +3674,17 @@ export function ClosingShiftWorkspace({
           </div>
           <div className="space-y-4 lg:col-span-5">
             <div className="print:hidden">{renderRecentHistoryCard()}</div>
+            {renderReceiptPreview(printDialogSource)}
+          </div>
+        </div>
+      )}
+
+      {activeView === "riwayat" && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 print:block">
+          <div className="space-y-4 lg:col-span-7 print:hidden">
+            {renderClosingShiftHistoryCard()}
+          </div>
+          <div className="space-y-4 lg:col-span-5">
             {renderReceiptPreview(printDialogSource)}
           </div>
         </div>
@@ -3740,7 +4037,9 @@ export function ClosingShiftWorkspace({
         </div>
       )}
       {/* Pratinjau cetak tersembunyi bila dialog cetak dibuka dari submenu tab tanpa kolom kanan */}
-      {activeView !== "all" && activeView !== "kas" && (
+      {activeView !== "all" &&
+        activeView !== "kas" &&
+        activeView !== "riwayat" && (
         <div className="hidden print:block">
           {renderReceiptPreview(printDialogSource)}
         </div>
