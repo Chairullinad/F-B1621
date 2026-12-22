@@ -71,12 +71,6 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
     description: "Mencatat pembukuan uang masuk dan uang keluar per shift/harian.",
   },
   {
-    key: "closing_so",
-    module: "Closing Shift",
-    label: "SO Shift (Stock Opname Shift)",
-    description: "Melakukan Stock Opname barang/menu yang ada pada shift berjalan.",
-  },
-  {
     key: "dapur",
     module: "Kitchen & Antar",
     label: "Layar Kitchen (KDS)",
@@ -101,10 +95,16 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
     description: "Mengatur batas minimal stok acuan outlet dan melihat kartu stok outlet.",
   },
   {
+    key: "inventory_opname",
+    module: "Inventory",
+    label: "Stock Opname Outlet (Kasir & Owner)",
+    description: "Melakukan input stock opname blind count & TTD Digital di menu Inventory.",
+  },
+  {
     key: "opname_waste",
     module: "Inventory",
-    label: "Stock Opname & Barang Rusak (Waste) Outlet",
-    description: "Melakukan input stock opname outlet dan pencatatan barang rusak (waste).",
+    label: "Barang Rusak (Waste) Outlet",
+    description: "Melakukan pencatatan barang rusak (waste) outlet.",
   },
   {
     key: "inventory_transfer",
@@ -207,6 +207,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     antar: true,
     menu_kedai: true,
     inventory: true,
+    inventory_opname: true,
     opname_waste: true,
     inventory_transfer: true,
     inventory_request: true,
@@ -232,11 +233,12 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     order_manual: true,
     closing_shift: true,
     closing_bookkeeping: true,
-    closing_so: true,
+    closing_so: false,
     dapur: false,
     antar: false,
     menu_kedai: true,
     inventory: false,
+    inventory_opname: true,
     opname_waste: false,
     inventory_transfer: false,
     inventory_request: false,
@@ -267,6 +269,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     antar: false,
     menu_kedai: false,
     inventory: false,
+    inventory_opname: false,
     opname_waste: false,
     inventory_transfer: false,
     inventory_request: false,
@@ -297,6 +300,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     antar: false,
     menu_kedai: false,
     inventory: false,
+    inventory_opname: false,
     opname_waste: false,
     inventory_transfer: false,
     inventory_request: false,
@@ -327,6 +331,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     antar: true,
     menu_kedai: false,
     inventory: false,
+    inventory_opname: false,
     opname_waste: false,
     inventory_transfer: false,
     inventory_request: false,
@@ -370,6 +375,7 @@ const LEGACY_PERMISSION_FALLBACK: Partial<
   closing_shift: "kasir",
   closing_bookkeeping: "kasir",
   closing_so: "kasir",
+  inventory_opname: "opname_waste",
   inventory_transfer: "inventory",
   inventory_request: "inventory",
   gudang_min_stock: "gudang_umum",
@@ -501,7 +507,11 @@ export function getRequiredPermissionForPathname(
   }
   if (
     normalized === "/dashboard/opname" ||
-    normalized.startsWith("/dashboard/opname/") ||
+    normalized.startsWith("/dashboard/opname/")
+  ) {
+    return "inventory_opname";
+  }
+  if (
     normalized === "/dashboard/waste" ||
     normalized.startsWith("/dashboard/waste/")
   ) {

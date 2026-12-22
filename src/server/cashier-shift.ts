@@ -1029,7 +1029,6 @@ export async function getShiftClosingWorkspaceData(options?: {
     expenseCategoryState,
     printerStations,
     cashAdjustmentRes,
-    shiftIngRes,
   ] = await Promise.all([
     admin
       .from("outlets")
@@ -1075,13 +1074,6 @@ export async function getShiftClosingWorkspaceData(options?: {
       cashAdjustmentRange.startDate,
       cashAdjustmentRange.endDate
     ),
-    admin
-      .from("ingredients")
-      .select("id, name, category, unit, current_stock, min_stock")
-      .eq("outlet_id", staff.outletId)
-      .is("deleted_at", null)
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
   ]);
 
   let resolvedOutletRow = outletRes.data as Record<string, unknown> | null;
@@ -1251,14 +1243,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     cashAdjustmentRange,
     expenseCategories: expenseCategoryState.categories,
     expenseCategoryTableReady: expenseCategoryState.tableReady,
-    shiftOpnameItems: (shiftIngRes.data ?? []).map((row) => ({
-      id: String(row.id),
-      name: String(row.name),
-      category: String(row.category ?? "Bahan Umum"),
-      unit: String(row.unit ?? "pcs"),
-      currentStock: Number(row.current_stock ?? 0),
-      minStock: Number(row.min_stock ?? 0),
-    })),
+    shiftOpnameItems: [],
     activeDraft,
     draftTableReady,
     printerStations,

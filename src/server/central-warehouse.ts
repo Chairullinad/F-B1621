@@ -456,22 +456,67 @@ export async function getCentralWarehouseCatalogData(
     requiredPermission
   );
   const admin = createSupabaseAdminClient();
+  const isCatalogMain = requiredPermission === "gudang_umum";
+  const emptyRes = Promise.resolve({ data: [], error: null, count: 0 });
 
-  const [initialCountRes, preMapRes] = await Promise.all([
+  const [
+    catRes,
+    initialIngRes,
+    initialMapRes,
+    outletRes,
+    outletIngRes,
+    reqRes,
+    incomingTrfRes,
+  ] = await Promise.all([
+    admin
+      .from("central_inventory_categories")
+      .select("*")
+      .is("deleted_at", null)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
     admin
       .from("central_ingredients")
-      .select("id", { count: "exact", head: true })
-      .is("deleted_at", null),
+      .select("*")
+      .is("deleted_at", null)
+      .order("name", { ascending: true }),
     admin
       .from("central_outlet_item_mappings")
-      .select("central_ingredient_id")
-      .is("deleted_at", null),
+      .select("*")
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false }),
+    admin
+      .from("outlets")
+      .select("id, name")
+      .is("deleted_at", null)
+      .order("created_at", { ascending: true }),
+    isCatalogMain
+      ? admin
+          .from("ingredients")
+          .select("id, current_stock, min_stock, unit_cost")
+          .is("deleted_at", null)
+      : emptyRes,
+    isCatalogMain
+      ? admin
+          .from("outlet_stock_requests")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "pending")
+      : emptyRes,
+    isCatalogMain
+      ? admin
+          .from("warehouse_transfers")
+          .select("id", { count: "exact", head: true })
+          .eq("target_type", "central")
+          .eq("status", "pending_receipt")
+      : emptyRes,
   ]);
 
+  let ingRes = initialIngRes;
+  let mapRes = initialMapRes;
+
   let hasMultiOutletMapping = false;
-  if (!preMapRes.error && preMapRes.data) {
+  if (!mapRes.error && mapRes.data) {
     const seen = new Set<string>();
-    for (const row of preMapRes.data) {
+    for (const row of mapRes.data) {
       const cid = String(row.central_ingredient_id);
       if (seen.has(cid)) {
         hasMultiOutletMapping = true;
@@ -482,24 +527,16 @@ export async function getCentralWarehouseCatalogData(
   }
 
   if (
-    (!initialCountRes.error && (initialCountRes.count ?? 0) === 0) ||
-    hasMultiOutletMapping
+    isCatalogMain &&
+    ((!ingRes.error && (ingRes.data?.length ?? 0) === 0) ||
+      hasMultiOutletMapping)
   ) {
     await syncOutletIngredientsToCentralInternal({
       admin,
       actorId: staff.userId,
       actorName: staff.fullName,
     });
-  }
-
-  const [catRes, ingRes, mapRes, outletRes, outletIngRes, reqRes, incomingTrfRes] =
-    await Promise.all([
-      admin
-        .from("central_inventory_categories")
-        .select("*")
-        .is("deleted_at", null)
-        .order("sort_order", { ascending: true })
-        .order("name", { ascending: true }),
+    const [refetchedIng, refetchedMap] = await Promise.all([
       admin
         .from("central_ingredients")
         .select("*")
@@ -510,25 +547,10 @@ export async function getCentralWarehouseCatalogData(
         .select("*")
         .is("deleted_at", null)
         .order("created_at", { ascending: false }),
-      admin
-        .from("outlets")
-        .select("id, name")
-        .is("deleted_at", null)
-        .order("created_at", { ascending: true }),
-      admin
-        .from("ingredients")
-        .select("id, current_stock, min_stock, unit_cost")
-        .is("deleted_at", null),
-      admin
-        .from("outlet_stock_requests")
-        .select("id", { count: "exact", head: true })
-        .eq("status", "pending"),
-      admin
-        .from("warehouse_transfers")
-        .select("id", { count: "exact", head: true })
-        .eq("target_type", "central")
-        .eq("status", "pending_receipt"),
     ]);
+    ingRes = refetchedIng;
+    mapRes = refetchedMap;
+  }
 
   const firstErr =
     catRes.error?.message ||
@@ -2060,32 +2082,40 @@ export async function getCentralSuppliersAndPosData(params?: {
     .from("central_purchase_orders")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(250);
+    .limit(200);
   if (!useAllDates) {
     poQuery = poQuery
       .gte("order_date", activeStartDate)
       .lte("order_date", activeEndDate);
   }
 
+  const needSuppliersOnly = params?.scope === "suppliers";
+  const needPoOnly = params?.scope === "po";
+  const emptyListRes = Promise.resolve({ data: [], error: null });
+
   const [catRes, supRes, poRes, ingRes] = await Promise.all([
-    admin
-      .from("central_inventory_categories")
-      .select("*")
-      .is("deleted_at", null)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true }),
+    !needPoOnly
+      ? admin
+          .from("central_inventory_categories")
+          .select("id, name")
+          .is("deleted_at", null)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true })
+      : emptyListRes,
     admin
       .from("central_suppliers")
       .select("*")
       .is("deleted_at", null)
       .order("name", { ascending: true }),
-    poQuery,
-    admin
-      .from("central_ingredients")
-      .select("*")
-      .is("deleted_at", null)
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
+    !needSuppliersOnly ? poQuery : emptyListRes,
+    !needSuppliersOnly
+      ? admin
+          .from("central_ingredients")
+          .select("id, name, unit, unit_cost")
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("name", { ascending: true })
+      : emptyListRes,
   ]);
 
   const errMsg =

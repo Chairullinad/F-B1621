@@ -72,7 +72,8 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/transfer-stok"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/request-barang"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/supplier"), false);
-    assert.equal(canRoleAccessPathname("cashier", "/dashboard/opname"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/opname"), true);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/waste"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/gudang-umum"), false);
 
     // Staff Gudang (role warehouse) hanya melihat Gudang Umum (Pusat), tidak bisa membuka Inventori Outlet
@@ -153,13 +154,17 @@ describe("src/lib/auth.ts", () => {
     assert.equal(hasUserPermission("cashier", null, "dapur"), false);
     assert.equal(hasUserPermission("cashier", null, "antar"), false);
     assert.equal(hasUserPermission("cashier", null, "inventory"), false);
+    assert.equal(hasUserPermission("cashier", null, "inventory_opname"), true);
     assert.equal(hasUserPermission("cashier", null, "opname_waste"), false);
     assert.equal(hasUserPermission("cashier", null, "supplier_po"), false);
     assert.equal(hasUserPermission("cashier", null, "gudang_umum"), false);
     assert.equal(hasUserPermission("warehouse", null, "inventory"), false);
+    assert.equal(hasUserPermission("warehouse", null, "inventory_opname"), false);
     assert.equal(hasUserPermission("warehouse", null, "opname_waste"), false);
     assert.equal(hasUserPermission("warehouse", null, "supplier_po"), false);
     assert.equal(hasUserPermission("warehouse", null, "gudang_umum"), true);
+    assert.equal(hasUserPermission("warehouse", null, "gudang_min_stock"), true);
+    assert.equal(hasUserPermission("warehouse", null, "gudang_restok_alert"), true);
     assert.equal(hasUserPermission("warehouse", null, "gudang_kategori"), true);
     assert.equal(hasUserPermission("warehouse", null, "gudang_supplier"), true);
     assert.equal(hasUserPermission("warehouse", null, "gudang_po"), true);

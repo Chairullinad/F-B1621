@@ -159,7 +159,7 @@ export const getStaffSidebarBadges = unstable_cache(
         .eq("status", "pending_receipt"),
       admin
         .from("ingredients")
-        .select("id, name, current_stock, min_stock, unit")
+        .select("current_stock, min_stock")
         .eq("outlet_id", outletId)
         .eq("is_active", true)
         .is("deleted_at", null),
@@ -171,23 +171,12 @@ export const getStaffSidebarBadges = unstable_cache(
       })),
     ]);
 
-    const allIngredients = (ingredientsRes.data ?? []) as Array<{
-      id: string;
-      name: string;
+    const lowStockCount = ((ingredientsRes.data ?? []) as Array<{
       current_stock: number;
       min_stock: number;
-      unit: string;
-    }>;
-
-    const lowStockItems = allIngredients
-      .map((item) => ({
-        id: item.id,
-        name: item.name,
-        current_stock: Number(item.current_stock),
-        min_stock: Number(item.min_stock),
-        unit: item.unit,
-      }))
-      .filter((item) => item.current_stock <= item.min_stock);
+    }>).filter(
+      (item) => Number(item.current_stock ?? 0) <= Number(item.min_stock ?? 0)
+    ).length;
 
     const incomingWarehouseCount = incomingWarehouseRes.error
       ? 0
@@ -202,12 +191,12 @@ export const getStaffSidebarBadges = unstable_cache(
       incoming_central_transfers: centralBadges.incoming_central_transfers,
       central_pending_opnames: centralBadges.central_pending_opnames,
       central_low_stock: centralBadges.central_low_stock,
-      low_stock: lowStockItems.length,
-      lowStockItems,
+      low_stock: lowStockCount,
+      lowStockItems: [],
     };
   },
   ["staff_sidebar_badges"],
-  { revalidate: 10, tags: ["sidebar_badges"] }
+  { revalidate: 20, tags: ["sidebar_badges"] }
 );
 
 // ============================================================================
@@ -2911,24 +2900,31 @@ export interface StockOpnamePageData {
 }
 
 export async function getStockOpnamePageDataForStaff(
-  staff: Pick<AuthenticatedStaff, "outletId" | "role">
+  staff: Pick<AuthenticatedStaff, "outletId" | "role"> &
+    Partial<Pick<AuthenticatedStaff, "selectedOutletId">>
 ): Promise<StockOpnamePageData> {
   const admin = createSupabaseAdminClient();
+  const targetOutletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId ?? null,
+    }) ?? staff.outletId;
 
   const [ingRes, opnRes] = await Promise.all([
     admin
       .from("ingredients")
       .select("id, name, category, unit, current_stock, unit_cost, storage_stock")
-      .eq("outlet_id", staff.outletId)
+      .eq("outlet_id", targetOutletId)
       .eq("is_active", true)
       .is("deleted_at", null)
       .order("name", { ascending: true }),
     admin
       .from("stock_opnames")
       .select("*")
-      .eq("outlet_id", staff.outletId)
+      .eq("outlet_id", targetOutletId)
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(150),
   ]);
 
   const ingredients = (ingRes.data ?? []).map((r) => {
@@ -2951,7 +2947,7 @@ export async function getStockOpnamePageDataForStaff(
   });
 
   return {
-    outletId: staff.outletId,
+    outletId: targetOutletId,
     ingredients,
     unsyncedCount: ingredients.filter((i) => !i.is_synced).length,
     opnames: ((opnRes.data ?? []) as StockOpnameRow[]).map((opn) => ({
@@ -2963,7 +2959,10 @@ export async function getStockOpnamePageDataForStaff(
 }
 
 export async function getStockOpnamePageData(): Promise<StockOpnamePageData> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory_opname"
+  );
   return getStockOpnamePageDataForStaff(staff);
 }
 
@@ -3100,7 +3099,8 @@ async function applyApprovedOpnameToIngredients(params: {
 }
 
 export async function submitBlindStockOpnameForStaff(
-  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role" | "fullName">,
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role" | "fullName"> &
+    Partial<Pick<AuthenticatedStaff, "selectedOutletId">>,
   input: z.infer<typeof submitOpnameSchema>
 ): Promise<ActionResult & { opnameId?: string; opnameNo?: string }> {
   const parsed = submitOpnameSchema.safeParse(input);
@@ -3112,10 +3112,17 @@ export async function submitBlindStockOpnameForStaff(
   }
 
   const admin = createSupabaseAdminClient();
+  const targetOutletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId ?? null,
+    }) ?? staff.outletId;
+
   const { data: ingRows } = await admin
     .from("ingredients")
     .select("*")
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .is("deleted_at", null);
 
   const ingMap = new Map(
@@ -3190,7 +3197,7 @@ export async function submitBlindStockOpnameForStaff(
   const { data: insertedRow, error } = await admin
     .from("stock_opnames")
     .insert({
-      outlet_id: staff.outletId,
+      outlet_id: targetOutletId,
       opname_no: opnameNo,
       opname_date: nowIso.slice(0, 10),
       opname_phase: opnamePhase,
@@ -3219,7 +3226,7 @@ export async function submitBlindStockOpnameForStaff(
   if (shouldAutoApprove) {
     await applyApprovedOpnameToIngredients({
       admin,
-      outletId: staff.outletId,
+      outletId: targetOutletId,
       userId: staff.userId,
       opnameNo,
       items: itemsJson,
@@ -3228,11 +3235,10 @@ export async function submitBlindStockOpnameForStaff(
   }
 
   revalidatePath("/dashboard/opname");
-  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/min-stok");
+  revalidatePath("/dashboard/request-barang");
   revalidatePath("/dashboard/stok-menu");
-  revalidatePath("/dashboard/transfer-stok");
   revalidatePath("/dashboard/keuangan");
-  revalidatePath("/dashboard");
   return {
     ok: true,
     opnameId: insertedRow ? String(insertedRow.id) : undefined,
@@ -3246,12 +3252,16 @@ export async function submitBlindStockOpnameForStaff(
 export async function submitBlindStockOpnameAction(
   input: z.infer<typeof submitOpnameSchema>
 ): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory_opname"
+  );
   return submitBlindStockOpnameForStaff(staff, input);
 }
 
 export async function reviewStockOpnameForStaff(
-  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role">,
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "role"> &
+    Partial<Pick<AuthenticatedStaff, "selectedOutletId">>,
   input: {
     opnameId: string;
     decision: "approved" | "rejected";
@@ -3264,12 +3274,18 @@ export async function reviewStockOpnameForStaff(
     };
   }
   const admin = createSupabaseAdminClient();
+  const targetOutletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId ?? null,
+    }) ?? staff.outletId;
 
   const { data: opname, error: fetchErr } = await admin
     .from("stock_opnames")
     .select("*")
     .eq("id", input.opnameId)
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .single();
 
   if (fetchErr || !opname) {
@@ -3292,7 +3308,6 @@ export async function reviewStockOpnameForStaff(
       .eq("id", opname.id);
 
     revalidatePath("/dashboard/opname");
-    revalidatePath("/dashboard");
     return {
       ok: true,
       message: `Stock Opname ${opname.opname_no} ditolak.`,
@@ -3303,7 +3318,7 @@ export async function reviewStockOpnameForStaff(
   const netVariance = Number(opname.total_variance_amount);
   await applyApprovedOpnameToIngredients({
     admin,
-    outletId: staff.outletId,
+    outletId: targetOutletId,
     userId: staff.userId,
     opnameNo: String(opname.opname_no),
     items,
@@ -3321,11 +3336,10 @@ export async function reviewStockOpnameForStaff(
     .eq("id", opname.id);
 
   revalidatePath("/dashboard/opname");
-  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/min-stok");
+  revalidatePath("/dashboard/request-barang");
   revalidatePath("/dashboard/stok-menu");
-  revalidatePath("/dashboard/transfer-stok");
   revalidatePath("/dashboard/keuangan");
-  revalidatePath("/dashboard");
   return {
     ok: true,
     message: `Stock Opname ${opname.opname_no} di-approve! Stok total, rincian Gudang/Dapur/Bar, Stok Menu & jurnal akuntansi telah disinkronkan otomatis.`,
@@ -3347,14 +3361,23 @@ export async function approveOrRejectStockOpnameAction(input: {
 export async function syncIngredientStorageStockAction(rawInput?: {
   mode?: "total_to_location" | "location_to_total";
 }): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory_opname"
+  );
   const admin = createSupabaseAdminClient();
   const mode = rawInput?.mode ?? "total_to_location";
+  const targetOutletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId ?? null,
+    }) ?? staff.outletId;
 
   const { data: ingRows, error } = await admin
     .from("ingredients")
     .select("id, name, unit_cost, current_stock, storage_stock")
-    .eq("outlet_id", staff.outletId)
+    .eq("outlet_id", targetOutletId)
     .is("deleted_at", null);
 
   if (error) {

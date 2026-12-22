@@ -125,6 +125,18 @@ export async function getWarehouseDistributionData(params?: {
     staff.role === "owner" ||
     Boolean(staff.customPermissions?.gudang_umum ?? staff.role === "warehouse");
 
+  const isOutletTransferOnly =
+    requestedScope === "outlet" && params?.mode === "transfer";
+  const isOutletRequestOnly =
+    requestedScope === "outlet" && params?.mode === "request";
+  const needsTransfers = !isOutletRequestOnly;
+  const needsRequests = !isOutletTransferOnly;
+  const needsCentralCatalog = !isOutletTransferOnly;
+  const needsOutletIngredients = !isOutletTransferOnly;
+  const needsCategories = requestedScope === "central";
+
+  const emptyListRes = Promise.resolve({ data: [], error: null });
+
   const [
     outletsRes,
     centralCatRes,
@@ -140,25 +152,37 @@ export async function getWarehouseDistributionData(params?: {
       .select("id, name")
       .is("deleted_at", null)
       .order("created_at", { ascending: true }),
-    admin
-      .from("central_inventory_categories")
-      .select("id, name")
-      .is("deleted_at", null)
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true })
-      .order("name", { ascending: true }),
-    admin
-      .from("central_ingredients")
-      .select("*")
-      .is("deleted_at", null)
-      .eq("is_active", true)
-      .order("name", { ascending: true }),
-    admin
-      .from("central_outlet_item_mappings")
-      .select("central_ingredient_id, outlet_id, outlet_ingredient_id")
-      .is("deleted_at", null)
-      .eq("is_active", true),
-    canManageCentral
+    needsCategories
+      ? admin
+          .from("central_inventory_categories")
+          .select("id, name")
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("sort_order", { ascending: true })
+          .order("name", { ascending: true })
+      : emptyListRes,
+    needsCentralCatalog
+      ? admin
+          .from("central_ingredients")
+          .select("*")
+          .is("deleted_at", null)
+          .eq("is_active", true)
+          .order("name", { ascending: true })
+      : emptyListRes,
+    needsCentralCatalog
+      ? (() => {
+          let mq = admin
+            .from("central_outlet_item_mappings")
+            .select("central_ingredient_id, outlet_id, outlet_ingredient_id")
+            .is("deleted_at", null)
+            .eq("is_active", true);
+          if (requestedScope === "outlet" && activeOutletId) {
+            mq = mq.eq("outlet_id", activeOutletId);
+          }
+          return mq;
+        })()
+      : emptyListRes,
+    needsCategories
       ? admin
           .from("inventory_categories")
           .select("outlet_id, name")
@@ -166,24 +190,9 @@ export async function getWarehouseDistributionData(params?: {
           .is("deleted_at", null)
           .order("sort_order", { ascending: true })
           .order("name", { ascending: true })
-      : activeOutletId
-        ? admin
-            .from("inventory_categories")
-            .select("outlet_id, name")
-            .eq("outlet_id", activeOutletId)
-            .eq("scope", "ingredient")
-            .is("deleted_at", null)
-            .order("sort_order", { ascending: true })
-            .order("name", { ascending: true })
-        : Promise.resolve({ data: [], error: null }),
-    canManageCentral
-      ? admin
-          .from("ingredients")
-          .select("*")
-          .is("deleted_at", null)
-          .eq("is_active", true)
-          .order("name", { ascending: true })
-      : activeOutletId
+      : emptyListRes,
+    needsOutletIngredients
+      ? requestedScope === "outlet" && activeOutletId
         ? admin
             .from("ingredients")
             .select("*")
@@ -191,17 +200,43 @@ export async function getWarehouseDistributionData(params?: {
             .is("deleted_at", null)
             .eq("is_active", true)
             .order("name", { ascending: true })
-        : Promise.resolve({ data: [], error: null }),
-    admin
-      .from("warehouse_transfers")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(150),
-    admin
-      .from("outlet_stock_requests")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(150),
+        : canManageCentral
+          ? admin
+              .from("ingredients")
+              .select("*")
+              .is("deleted_at", null)
+              .eq("is_active", true)
+              .order("name", { ascending: true })
+          : emptyListRes
+      : emptyListRes,
+    needsTransfers
+      ? (() => {
+          let tq = admin
+            .from("warehouse_transfers")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(120);
+          if (requestedScope === "outlet" && activeOutletId) {
+            tq = tq.or(
+              `source_outlet_id.eq.${activeOutletId},target_outlet_id.eq.${activeOutletId}`
+            );
+          }
+          return tq;
+        })()
+      : emptyListRes,
+    needsRequests
+      ? (() => {
+          let rq = admin
+            .from("outlet_stock_requests")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(120);
+          if (requestedScope === "outlet" && activeOutletId) {
+            rq = rq.eq("outlet_id", activeOutletId);
+          }
+          return rq;
+        })()
+      : emptyListRes,
   ]);
 
   const errMsg =

@@ -148,6 +148,16 @@ export function StaffSidebarShell({
       return;
     }
 
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRealtimeRefresh = () => {
+      if (!active) return;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (active) router.refresh();
+      }, 500);
+    };
+
     const channel = supabase
       .channel(`warehouse-alerts-${activeOutletId ?? "holding"}`)
       .on(
@@ -177,14 +187,14 @@ export function StaffSidebarShell({
               `Ada retur kiriman masuk ${row.transfer_no ?? ""} ke Gudang Umum.`
             );
           }
-          router.refresh();
+          scheduleRealtimeRefresh();
         }
       )
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "warehouse_transfers" },
         () => {
-          if (active) router.refresh();
+          scheduleRealtimeRefresh();
         }
       )
       .on(
@@ -204,13 +214,14 @@ export function StaffSidebarShell({
               `Request barang baru ${row.request_no ?? ""} dari ${row.outlet_name_snapshot ?? "Outlet"}!`
             );
           }
-          router.refresh();
+          scheduleRealtimeRefresh();
         }
       )
       .subscribe();
 
     return () => {
       active = false;
+      if (refreshTimer) clearTimeout(refreshTimer);
       if (supabase) {
         void supabase.removeChannel(channel);
       }
@@ -360,7 +371,6 @@ export function StaffSidebarShell({
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
-          { href: "/closing-shift/so-shift", label: "SO Shift" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
           { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],
@@ -605,7 +615,6 @@ export function StaffSidebarShell({
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
-          { href: "/closing-shift/so-shift", label: "SO Shift" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
           { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],

@@ -45,11 +45,6 @@ export const CLOSING_SHIFT_SUBMENU_TABS: ReadonlyArray<{
     label: "Pembukuan Uang Keluar",
   },
   {
-    key: "so-shift",
-    href: "/closing-shift/so-shift",
-    label: "SO Shift",
-  },
-  {
     key: "penjualan",
     href: "/closing-shift/penjualan",
     label: "Penjualan Menu",

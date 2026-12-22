@@ -34,6 +34,7 @@ export type PermissionKey =
   | "antar"
   | "menu_kedai"
   | "inventory"
+  | "inventory_opname"
   | "opname_waste"
   | "inventory_transfer"
   | "inventory_request"
