@@ -39,89 +39,100 @@ WHERE i.deleted_at IS NULL
 ON CONFLICT DO NOTHING;
 
 -- Backfill barang yang sudah ada di seluruh outlet ke Master Barang Gudang Pusat (central_ingredients)
+-- Aturan 1 barang Gudang Umum = 1 Outlet agar pembagian stok & mutasi per cabang jelas.
 -- Info yang tidak ada di data outlet (SKU, max_stock, catatan, toleransi) dibiarkan kosong/0 agar disesuaikan tim gudang.
-INSERT INTO public.central_ingredients (
-  sku,
-  name,
-  category_id,
-  category,
-  unit,
-  current_stock,
-  min_stock,
-  max_stock,
-  unit_cost,
-  purchase_price,
-  purchase_discount,
-  shipping_cost,
-  ppn_amount,
-  selling_price,
-  loss_tolerance_percent,
-  notes,
-  is_active,
-  created_by_name
-)
-SELECT DISTINCT ON (lower(trim(i.name)), i.unit)
-  NULL,
-  trim(i.name),
-  cic.id,
-  COALESCE(cic.name, trim(i.category), 'Bahan Umum'),
-  i.unit,
-  0,
-  0,
-  0,
-  GREATEST(0, COALESCE(i.unit_cost, 0)),
-  GREATEST(0, COALESCE(i.purchase_price, i.unit_cost, 0)),
-  GREATEST(0, COALESCE(i.purchase_discount, 0)),
-  GREATEST(0, COALESCE(i.shipping_cost, 0)),
-  GREATEST(0, COALESCE(i.ppn_amount, 0)),
-  GREATEST(0, COALESCE(i.selling_price, 0)),
-  0,
-  NULL,
-  true,
-  'Sinkronisasi Awal Outlet'
-FROM public.ingredients i
-LEFT JOIN public.central_inventory_categories cic
-  ON cic.deleted_at IS NULL
-  AND lower(trim(cic.name)) = lower(trim(COALESCE(i.category, 'Bahan Umum')))
-WHERE i.deleted_at IS NULL
-  AND char_length(trim(COALESCE(i.name, ''))) >= 1
-  AND NOT EXISTS (
-    SELECT 1
-    FROM public.central_ingredients ci
-    WHERE ci.deleted_at IS NULL
-      AND lower(trim(ci.name)) = lower(trim(i.name))
-      AND ci.unit = i.unit
-  )
-ORDER BY lower(trim(i.name)), i.unit, i.created_at ASC;
+DO $$
+DECLARE
+  r record;
+  v_central_id uuid;
+  v_cat_id uuid;
+  v_cat_name text;
+  v_buy_price integer;
+BEGIN
+  FOR r IN
+    SELECT
+      i.*,
+      trim(COALESCE(i.category, 'Bahan Umum')) AS resolved_cat
+    FROM public.ingredients i
+    WHERE i.deleted_at IS NULL
+      AND char_length(trim(COALESCE(i.name, ''))) >= 1
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.central_outlet_item_mappings m
+        WHERE m.deleted_at IS NULL
+          AND m.outlet_ingredient_id = i.id
+      )
+    ORDER BY i.created_at ASC
+  LOOP
+    SELECT id, name
+    INTO v_cat_id, v_cat_name
+    FROM public.central_inventory_categories
+    WHERE deleted_at IS NULL
+      AND lower(trim(name)) = lower(r.resolved_cat)
+    LIMIT 1;
 
--- Petakan otomatis barang outlet ke central_ingredients terkait
-INSERT INTO public.central_outlet_item_mappings (
-  central_ingredient_id,
-  outlet_id,
-  outlet_ingredient_id,
-  is_active,
-  mapped_by_name
-)
-SELECT
-  ci.id,
-  i.outlet_id,
-  i.id,
-  true,
-  'Sinkronisasi Awal Outlet'
-FROM public.ingredients i
-JOIN public.central_ingredients ci
-  ON ci.deleted_at IS NULL
-  AND lower(trim(ci.name)) = lower(trim(i.name))
-  AND ci.unit = i.unit
-WHERE i.deleted_at IS NULL
-  AND NOT EXISTS (
-    SELECT 1
-    FROM public.central_outlet_item_mappings m
-    WHERE m.deleted_at IS NULL
-      AND m.central_ingredient_id = ci.id
-      AND m.outlet_id = i.outlet_id
-  )
-ON CONFLICT DO NOTHING;
+    v_buy_price := GREATEST(0, COALESCE(NULLIF(r.purchase_price, 0), r.unit_cost, 0));
+
+    INSERT INTO public.central_ingredients (
+      sku,
+      name,
+      category_id,
+      category,
+      unit,
+      current_stock,
+      min_stock,
+      max_stock,
+      unit_cost,
+      purchase_price,
+      purchase_discount,
+      shipping_cost,
+      ppn_amount,
+      selling_price,
+      loss_tolerance_percent,
+      notes,
+      is_active,
+      created_by_name
+    )
+    VALUES (
+      NULL,
+      trim(r.name),
+      v_cat_id,
+      COALESCE(v_cat_name, r.resolved_cat, 'Bahan Umum'),
+      r.unit,
+      0,
+      GREATEST(0, COALESCE(r.min_stock, 0)),
+      GREATEST(0, COALESCE(r.max_stock, 0)),
+      GREATEST(0, COALESCE(r.unit_cost, 0)),
+      v_buy_price,
+      GREATEST(0, COALESCE(r.purchase_discount, 0)),
+      GREATEST(0, COALESCE(r.shipping_cost, 0)),
+      GREATEST(0, COALESCE(r.ppn_amount, 0)),
+      GREATEST(0, COALESCE(r.selling_price, 0)),
+      GREATEST(0, COALESCE(r.loss_tolerance_percent, 0)),
+      NULL,
+      true,
+      'Sinkronisasi Awal Outlet'
+    )
+    RETURNING id INTO v_central_id;
+
+    INSERT INTO public.central_outlet_item_mappings (
+      central_ingredient_id,
+      outlet_id,
+      outlet_ingredient_id,
+      is_active,
+      mapped_by_name
+    )
+    VALUES (
+      v_central_id,
+      r.outlet_id,
+      r.id,
+      true,
+      'Sinkronisasi Awal Outlet'
+    )
+    ON CONFLICT DO NOTHING;
+  END LOOP;
+END
+$$;
 
 -- ----------------------------------------------------------------------------
 -- 2. HUBUNGKAN MENU & KEDAI DENGAN MASTER BARANG OUTLET & STOK PRODUK

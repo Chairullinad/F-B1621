@@ -420,10 +420,6 @@ export function StaffSidebarShell({
             href: "/dashboard/waste",
             label: "Barang Rusak (Waste)",
           },
-          {
-            href: "/dashboard/supplier",
-            label: "Supplier & Purchase Order",
-          },
         ],
       },
       {
@@ -656,7 +652,6 @@ export function StaffSidebarShell({
             label: "Request Barang ke Gudang Umum",
           },
           { href: "/dashboard/waste", label: "Barang Rusak (Waste)" },
-          { href: "/dashboard/supplier", label: "Supplier & Purchase Order" },
         ],
       },
       {

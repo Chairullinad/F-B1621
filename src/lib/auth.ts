@@ -119,12 +119,6 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
     description: "Mengajukan permintaan barang dari outlet ke Gudang Umum (Pusat).",
   },
   {
-    key: "supplier_po",
-    module: "Inventori Outlet",
-    label: "Supplier & Purchase Order (Outlet)",
-    description: "Mengelola data supplier dan PO khusus cabang outlet.",
-  },
-  {
     key: "gudang_umum",
     module: "Gudang Umum (Pusat)",
     label: "Master Barang Gudang Umum (Min/Max & Toleransi %)",

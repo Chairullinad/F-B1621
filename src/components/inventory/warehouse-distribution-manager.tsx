@@ -141,17 +141,37 @@ export function WarehouseDistributionManager({
       const catFilter = selectedCategoryFilter.startsWith("CENTRAL_CAT:")
         ? selectedCategoryFilter.replace("CENTRAL_CAT:", "").toLowerCase()
         : null;
+      const outletNameById = new Map(
+        initialData.outlets.map((o) => [o.id, o.name])
+      );
+      const mappedOutletByCentralId = new Map<string, string>();
+      for (const m of initialData.outletMappings) {
+        if (!mappedOutletByCentralId.has(m.central_ingredient_id)) {
+          mappedOutletByCentralId.set(m.central_ingredient_id, m.outlet_id);
+        }
+      }
       return initialData.centralIngredients
         .filter((i) =>
           catFilter ? i.category.trim().toLowerCase() === catFilter : true
         )
-        .map((i) => ({
-          id: i.id,
-          name: i.name,
-          category: i.category,
-          unit: i.unit,
-          stock: i.current_stock,
-        }));
+        .filter((i) => {
+          if (targetType !== "outlet" || !targetOutletId) return true;
+          const mappedOutlet = mappedOutletByCentralId.get(i.id);
+          return !mappedOutlet || mappedOutlet === targetOutletId;
+        })
+        .map((i) => {
+          const mappedOutlet = mappedOutletByCentralId.get(i.id);
+          const outletLabel = mappedOutlet
+            ? outletNameById.get(mappedOutlet) ?? "Outlet"
+            : "Belum Dipetakan";
+          return {
+            id: i.id,
+            name: `${i.name} (${outletLabel})`,
+            category: i.category,
+            unit: i.unit,
+            stock: i.current_stock,
+          };
+        });
     }
 
     const catPrefix = `OUTLET_CAT:${sourceOutletId}::`;
@@ -176,9 +196,13 @@ export function WarehouseDistributionManager({
   }, [
     sourceType,
     sourceOutletId,
+    targetType,
+    targetOutletId,
     selectedCategoryFilter,
     initialData.centralIngredients,
     initialData.outletIngredients,
+    initialData.outletMappings,
+    initialData.outlets,
   ]);
 
   const categoryFilterOutlets = React.useMemo(() => {

@@ -61,6 +61,8 @@ export function CentralWarehouseManager({
   const [search, setSearch] = React.useState("");
   const [selectedCategoryFilter, setSelectedCategoryFilter] =
     React.useState<string>("all");
+  const [selectedOutletFilter, setSelectedOutletFilter] =
+    React.useState<string>("all");
   const [pageSize, setPageSize] = React.useState<number>(5);
   const [currentPage, setCurrentPage] = React.useState<number>(1);
 
@@ -80,6 +82,7 @@ export function CentralWarehouseManager({
     initialData.categories[0]?.id ?? ""
   );
   const [itemUnit, setItemUnit] = React.useState<IngredientUnit>("kg");
+  const [itemOutletId, setItemOutletId] = React.useState<string>("");
   const [itemInitialStock, setItemInitialStock] = React.useState("0");
   const [itemMinStock, setItemMinStock] = React.useState("5");
   const [itemMaxStock, setItemMaxStock] = React.useState("0");
@@ -165,6 +168,14 @@ export function CentralWarehouseManager({
       ) {
         return false;
       }
+      if (selectedOutletFilter !== "all") {
+        const itemMaps = mappingsByCentralId.get(item.id) ?? [];
+        if (selectedOutletFilter === "unmapped") {
+          if (itemMaps.length > 0) return false;
+        } else if (!itemMaps.some((m) => m.outlet_id === selectedOutletFilter)) {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -172,7 +183,13 @@ export function CentralWarehouseManager({
         item.category.toLowerCase().includes(q)
       );
     });
-  }, [initialData.ingredients, search, selectedCategoryFilter]);
+  }, [
+    initialData.ingredients,
+    mappingsByCentralId,
+    search,
+    selectedCategoryFilter,
+    selectedOutletFilter,
+  ]);
 
   const paginatedIngredients = React.useMemo(() => {
     const start = (Math.max(1, currentPage) - 1) * pageSize;
@@ -181,7 +198,7 @@ export function CentralWarehouseManager({
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [search, selectedCategoryFilter]);
+  }, [search, selectedCategoryFilter, selectedOutletFilter]);
 
   function openNewItemModal() {
     setEditingItem(null);
@@ -189,6 +206,11 @@ export function CentralWarehouseManager({
     setItemName("");
     setItemCatId(initialData.categories[0]?.id ?? "");
     setItemUnit("kg");
+    setItemOutletId(
+      selectedOutletFilter !== "all" && selectedOutletFilter !== "unmapped"
+        ? selectedOutletFilter
+        : ""
+    );
     setItemInitialStock("0");
     setItemMinStock("5");
     setItemMaxStock("0");
@@ -209,6 +231,7 @@ export function CentralWarehouseManager({
       setItemName("");
       setItemCatId(initialData.categories[0]?.id ?? "");
       setItemUnit("kg");
+      setItemOutletId("");
       setItemInitialStock("0");
       setItemMinStock("5");
       setItemMaxStock("0");
@@ -225,15 +248,22 @@ export function CentralWarehouseManager({
   }, [initialAction, initialData.schemaReady, initialData.categories, router]);
 
   function openEditItemModal(item: CentralIngredientRow) {
+    const itemMaps = mappingsByCentralId.get(item.id) ?? [];
+    const resolvedBuyPrice =
+      Number(item.purchase_price ?? 0) > 0
+        ? Number(item.purchase_price)
+        : Number(item.unit_cost ?? 0);
+
     setEditingItem(item);
     setItemSku(item.sku ?? "");
     setItemName(item.name);
     setItemCatId(item.category_id ?? initialData.categories[0]?.id ?? "");
     setItemUnit(item.unit);
-    setItemInitialStock(String(item.current_stock));
-    setItemMinStock(String(item.min_stock));
+    setItemOutletId(itemMaps[0]?.outlet_id ?? "");
+    setItemInitialStock(String(item.current_stock ?? 0));
+    setItemMinStock(String(item.min_stock ?? 0));
     setItemMaxStock(String(item.max_stock ?? 0));
-    setItemPurchasePrice(String(item.purchase_price ?? item.unit_cost ?? 0));
+    setItemPurchasePrice(String(resolvedBuyPrice));
     setItemDiscount(String(item.purchase_discount ?? 0));
     setItemShipping(String(item.shipping_cost ?? 0));
     setItemPpn(String(item.ppn_amount ?? 0));
@@ -246,7 +276,7 @@ export function CentralWarehouseManager({
   function openMappingModal(item: CentralIngredientRow) {
     const existing = mappingsByCentralId.get(item.id) ?? [];
     setMapTargetItem(item);
-    setSelectedOutletIds(existing.map((m) => m.outlet_id));
+    setSelectedOutletIds(existing[0] ? [existing[0].outlet_id] : []);
   }
 
   function openAdjustModal(item: CentralIngredientRow) {
@@ -299,6 +329,7 @@ export function CentralWarehouseManager({
         name: itemName,
         categoryId: itemCatId,
         unit: itemUnit,
+        outletId: itemOutletId || null,
         initialStock: Number(itemInitialStock || 0),
         minStock: Number(itemMinStock || 0),
         maxStock: Math.max(0, Number(itemMaxStock || 0)),
@@ -326,14 +357,10 @@ export function CentralWarehouseManager({
 
   function handleSaveMapping() {
     if (!mapTargetItem) return;
-    if (selectedOutletIds.length === 0) {
-      toast.error("Pilih minimal 1 outlet tujuan pemetaan.");
-      return;
-    }
     startTransition(async () => {
       const res = await assignCentralItemToOutletsAction({
         centralIngredientId: mapTargetItem.id,
-        outletIds: selectedOutletIds,
+        outletIds: selectedOutletIds.slice(0, 1),
       });
       if (!res.ok) {
         toast.error(res.message);
@@ -518,6 +545,7 @@ export function CentralWarehouseManager({
             />
           </div>
           <select
+            aria-label="Filter kategori Gudang Umum"
             value={selectedCategoryFilter}
             onChange={(e) => setSelectedCategoryFilter(e.target.value)}
             className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-medium"
@@ -526,6 +554,20 @@ export function CentralWarehouseManager({
             {initialData.categories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filter outlet pada master barang"
+            value={selectedOutletFilter}
+            onChange={(e) => setSelectedOutletFilter(e.target.value)}
+            className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-medium"
+          >
+            <option value="all">Semua Outlet ({initialData.outlets.length})</option>
+            <option value="unmapped">Belum Dipetakan</option>
+            {initialData.outlets.map((o) => (
+              <option key={o.id} value={o.id}>
+                Outlet: {o.name}
               </option>
             ))}
           </select>
@@ -919,7 +961,7 @@ export function CentralWarehouseManager({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
                     Kategori Master Umum *
@@ -953,24 +995,39 @@ export function CentralWarehouseManager({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Outlet Tujuan (1 Barang = 1 Outlet)
+                  </label>
+                  <select
+                    value={itemOutletId}
+                    onChange={(e) => setItemOutletId(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                  >
+                    <option value="">-- Belum Dipetakan --</option>
+                    {initialData.outlets.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {!editingItem && (
-                  <div>
-                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                      Stok Awal Pusat
-                    </label>
-                    <Input
-                      type="number"
-                      step="0.001"
-                      min="0"
-                      value={itemInitialStock}
-                      onChange={(e) => setItemInitialStock(e.target.value)}
-                      className="mt-1 min-h-[44px]"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    {editingItem ? "Stok Pusat Saat Ini" : "Stok Awal Pusat"}
+                  </label>
+                  <Input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={itemInitialStock}
+                    onChange={(e) => setItemInitialStock(e.target.value)}
+                    className="mt-1 min-h-[44px]"
+                  />
+                </div>
                 <div>
                   <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
                     Batas Minimum (Min)
@@ -1180,11 +1237,11 @@ export function CentralWarehouseManager({
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
-                  Petakan Barang ke Outlet
+                  Petakan Barang ke 1 Outlet
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Pilih outlet yang akan menerima/menggunakan{" "}
-                  <strong>{mapTargetItem.name}</strong> ({mapTargetItem.unit}).
+                  Aturan 1 barang = 1 outlet. Pilih outlet pemilik{" "}
+                  <strong>{mapTargetItem.name}</strong> ({mapTargetItem.unit}) agar stok &amp; mutasi tercatat jelas.
                 </p>
               </div>
               <button
@@ -1197,8 +1254,26 @@ export function CentralWarehouseManager({
             </div>
 
             <div className="space-y-2 max-h-64 overflow-y-auto">
+              <label
+                className={`flex items-center justify-between rounded-xl border p-3.5 cursor-pointer min-h-[48px] transition ${
+                  selectedOutletIds.length === 0
+                    ? "border-slate-500 bg-slate-50 dark:bg-slate-800/60"
+                    : "border-slate-200 dark:border-slate-800 hover:bg-slate-50"
+                }`}
+              >
+                <span className="font-semibold text-sm text-slate-600 dark:text-slate-300">
+                  Belum Dipetakan (Lepas Pemetaan Outlet)
+                </span>
+                <input
+                  type="radio"
+                  name="central-single-outlet-map"
+                  checked={selectedOutletIds.length === 0}
+                  onChange={() => setSelectedOutletIds([])}
+                  className="h-4 w-4 text-sky-600"
+                />
+              </label>
               {initialData.outlets.map((outlet) => {
-                const checked = selectedOutletIds.includes(outlet.id);
+                const checked = selectedOutletIds[0] === outlet.id;
                 return (
                   <label
                     key={outlet.id}
@@ -1215,18 +1290,11 @@ export function CentralWarehouseManager({
                       </span>
                     </div>
                     <input
-                      type="checkbox"
+                      type="radio"
+                      name="central-single-outlet-map"
                       checked={checked}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setSelectedOutletIds((prev) => [...prev, outlet.id]);
-                        } else {
-                          setSelectedOutletIds((prev) =>
-                            prev.filter((id) => id !== outlet.id)
-                          );
-                        }
-                      }}
-                      className="h-5 w-5 rounded border-slate-300 text-sky-600"
+                      onChange={() => setSelectedOutletIds([outlet.id])}
+                      className="h-4 w-4 text-sky-600"
                     />
                   </label>
                 );

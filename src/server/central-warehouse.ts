@@ -122,12 +122,14 @@ async function syncOutletIngredientsToCentralInternal(params: {
         .is("deleted_at", null),
       admin
         .from("central_ingredients")
-        .select("id, name, unit")
-        .is("deleted_at", null),
+        .select("*")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
       admin
         .from("central_outlet_item_mappings")
-        .select("central_ingredient_id, outlet_id")
-        .is("deleted_at", null),
+        .select("*")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
     ]);
 
   if (!outletIngs || outletIngs.length === 0) {
@@ -166,28 +168,27 @@ async function syncOutletIngredientsToCentralInternal(params: {
     }
   }
 
-  const centralByKey = new Map<string, string>();
-  for (const c of centralIngs ?? []) {
-    centralByKey.set(
-      `${String(c.name).trim().toLowerCase()}::${String(c.unit).trim().toLowerCase()}`,
-      String(c.id)
-    );
-  }
+  const outletIngById = new Map(
+    outletIngs.map((row) => [String(row.id), row as Record<string, unknown>])
+  );
 
-  let insertedCount = 0;
-  for (const row of outletIngs) {
+  const centralById = new Map(
+    (centralIngs ?? []).map((row) => [String(row.id), row as Record<string, unknown>])
+  );
+
+  // Helper untuk membuat 1 central_ingredient baru milik 1 outlet
+  const createCentralFromOutletIng = async (
+    row: Record<string, unknown>
+  ): Promise<string | null> => {
     const ingName = String(row.name ?? "").trim();
     const ingUnit = String(row.unit ?? "pcs").trim();
-    if (!ingName) continue;
-    const itemKey = `${ingName.toLowerCase()}::${ingUnit.toLowerCase()}`;
-    if (centralByKey.has(itemKey)) continue;
+    if (!ingName) return null;
 
     const catName = String(row.category ?? "Bahan Umum").trim() || "Bahan Umum";
     const catMeta = catByKey.get(catName.toLowerCase());
-    const buyPrice = Math.max(
-      0,
-      Number(row.purchase_price ?? row.unit_cost ?? 0)
-    );
+    const unitCost = Math.max(0, Number(row.unit_cost ?? 0));
+    const rawBuy = Math.max(0, Number(row.purchase_price ?? 0));
+    const buyPrice = rawBuy > 0 ? rawBuy : unitCost;
     const sellPrice = Math.max(0, Number(row.selling_price ?? 0));
 
     const basePayload = {
@@ -197,8 +198,8 @@ async function syncOutletIngredientsToCentralInternal(params: {
       category: catMeta?.name ?? catName,
       unit: ingUnit,
       current_stock: 0,
-      min_stock: 0,
-      unit_cost: Math.max(0, Number(row.unit_cost ?? 0)),
+      min_stock: Math.max(0, Number(row.min_stock ?? 0)),
+      unit_cost: unitCost,
       notes: null,
       is_active: true,
       created_by: actorId,
@@ -215,8 +216,11 @@ async function syncOutletIngredientsToCentralInternal(params: {
         shipping_cost: Math.max(0, Number(row.shipping_cost ?? 0)),
         ppn_amount: Math.max(0, Number(row.ppn_amount ?? 0)),
         selling_price: sellPrice,
-        max_stock: 0,
-        loss_tolerance_percent: 0,
+        max_stock: Math.max(0, Number(row.max_stock ?? 0)),
+        loss_tolerance_percent: Math.max(
+          0,
+          Number(row.loss_tolerance_percent ?? 0)
+        ),
       })
       .select("id")
       .maybeSingle();
@@ -231,43 +235,128 @@ async function syncOutletIngredientsToCentralInternal(params: {
       insErr = retry.error;
     }
 
-    if (!insErr && inserted?.id) {
-      centralByKey.set(itemKey, String(inserted.id));
-      insertedCount++;
+    return !insErr && inserted?.id ? String(inserted.id) : null;
+  };
+
+  let insertedCount = 0;
+  let mappedCount = 0;
+
+  // 1. Jika ada 1 central_ingredient terpetakan ke lebih dari 1 outlet,
+  //    pisahkan pemetaan ke-2, ke-3, dst agar aturan 1 barang = 1 outlet terpenuhi.
+  const usedCentralIds = new Set<string>();
+  const mappedOutletIngIds = new Set<string>();
+
+  for (const m of existingMaps ?? []) {
+    const mapId = String(m.id);
+    const cId = String(m.central_ingredient_id);
+    const oIngId = String(m.outlet_ingredient_id);
+    const outletIng = outletIngById.get(oIngId);
+
+    if (!usedCentralIds.has(cId)) {
+      usedCentralIds.add(cId);
+      mappedOutletIngIds.add(oIngId);
+
+      // Lengkapi data kosong (min_stock / purchase_price / unit_cost / selling_price) dari item outlet jika masih 0
+      const existingCentral = centralById.get(cId);
+      if (existingCentral && outletIng) {
+        const curMin = Number(existingCentral.min_stock ?? 0);
+        const outMin = Math.max(0, Number(outletIng.min_stock ?? 0));
+        const curUnitCost = Number(existingCentral.unit_cost ?? 0);
+        const outUnitCost = Math.max(0, Number(outletIng.unit_cost ?? 0));
+        const curBuy = Number(existingCentral.purchase_price ?? 0);
+        const outBuy =
+          Number(outletIng.purchase_price ?? 0) > 0
+            ? Number(outletIng.purchase_price)
+            : outUnitCost;
+        const curSell = Number(existingCentral.selling_price ?? 0);
+        const outSell = Math.max(0, Number(outletIng.selling_price ?? 0));
+
+        const patch: Record<string, unknown> = {};
+        if (curMin === 0 && outMin > 0) patch.min_stock = outMin;
+        if (curUnitCost === 0 && outUnitCost > 0) patch.unit_cost = outUnitCost;
+        if (curBuy === 0 && (curUnitCost > 0 || outBuy > 0)) {
+          patch.purchase_price = curUnitCost > 0 ? curUnitCost : outBuy;
+        }
+        if (curSell === 0 && outSell > 0) patch.selling_price = outSell;
+
+        if (Object.keys(patch).length > 0) {
+          await admin.from("central_ingredients").update(patch).eq("id", cId);
+        }
+      }
+      continue;
+    }
+
+    // Duplikat outlet pada 1 central_ingredient -> buat central_ingredient baru 1-to-1
+    if (outletIng) {
+      const splitCentralId = await createCentralFromOutletIng(outletIng);
+      if (splitCentralId) {
+        await admin
+          .from("central_outlet_item_mappings")
+          .update({
+            central_ingredient_id: splitCentralId,
+            mapped_by: actorId,
+            mapped_by_name: actorName,
+          })
+          .eq("id", mapId);
+        usedCentralIds.add(splitCentralId);
+        mappedOutletIngIds.add(oIngId);
+        insertedCount += 1;
+      }
     }
   }
 
-  const mapSet = new Set(
-    (existingMaps ?? []).map(
-      (m) => `${String(m.central_ingredient_id)}::${String(m.outlet_id)}`
-    )
-  );
+  // 2. Backfill barang outlet yang belum memiliki pemetaan sama sekali: 1 barang outlet = 1 barang Gudang Umum
+  const unmappedCentralByKey = new Map<string, string>();
+  for (const c of centralIngs ?? []) {
+    const cid = String(c.id);
+    if (usedCentralIds.has(cid)) continue;
+    unmappedCentralByKey.set(
+      `${String(c.name).trim().toLowerCase()}::${String(c.unit).trim().toLowerCase()}`,
+      cid
+    );
+  }
+
   const newMappings: Array<Record<string, unknown>> = [];
   for (const row of outletIngs) {
+    const oIngId = String(row.id);
+    if (mappedOutletIngIds.has(oIngId)) continue;
+
     const ingName = String(row.name ?? "").trim();
     const ingUnit = String(row.unit ?? "pcs").trim();
-    const centralId = centralByKey.get(
-      `${ingName.toLowerCase()}::${ingUnit.toLowerCase()}`
-    );
-    if (!centralId) continue;
-    const mapKey = `${centralId}::${String(row.outlet_id)}`;
-    if (mapSet.has(mapKey)) continue;
-    mapSet.add(mapKey);
+    if (!ingName) continue;
+    const itemKey = `${ingName.toLowerCase()}::${ingUnit.toLowerCase()}`;
+
+    let targetCentralId = unmappedCentralByKey.get(itemKey);
+    if (targetCentralId) {
+      unmappedCentralByKey.delete(itemKey);
+      usedCentralIds.add(targetCentralId);
+    } else {
+      const createdId = await createCentralFromOutletIng(
+        row as Record<string, unknown>
+      );
+      if (!createdId) continue;
+      targetCentralId = createdId;
+      usedCentralIds.add(targetCentralId);
+      insertedCount += 1;
+    }
+
+    mappedOutletIngIds.add(oIngId);
     newMappings.push({
-      central_ingredient_id: centralId,
+      central_ingredient_id: targetCentralId,
       outlet_id: String(row.outlet_id),
-      outlet_ingredient_id: String(row.id),
+      outlet_ingredient_id: oIngId,
       is_active: true,
       mapped_by: actorId,
       mapped_by_name: actorName,
     });
+    mappedCount += 1;
   }
 
   if (newMappings.length > 0) {
     await admin.from("central_outlet_item_mappings").insert(newMappings);
   }
 
-  return { insertedCount, mappedCount: newMappings.length };
+  return { insertedCount, mappedCount };
 }
 
 export async function syncOutletIngredientsToCentralWarehouseAction(): Promise<ActionResult> {
@@ -357,12 +446,34 @@ export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogDa
   const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
   const admin = createSupabaseAdminClient();
 
-  const initialCountRes = await admin
-    .from("central_ingredients")
-    .select("id", { count: "exact", head: true })
-    .is("deleted_at", null);
+  const [initialCountRes, preMapRes] = await Promise.all([
+    admin
+      .from("central_ingredients")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null),
+    admin
+      .from("central_outlet_item_mappings")
+      .select("central_ingredient_id")
+      .is("deleted_at", null),
+  ]);
 
-  if (!initialCountRes.error && (initialCountRes.count ?? 0) === 0) {
+  let hasMultiOutletMapping = false;
+  if (!preMapRes.error && preMapRes.data) {
+    const seen = new Set<string>();
+    for (const row of preMapRes.data) {
+      const cid = String(row.central_ingredient_id);
+      if (seen.has(cid)) {
+        hasMultiOutletMapping = true;
+        break;
+      }
+      seen.add(cid);
+    }
+  }
+
+  if (
+    (!initialCountRes.error && (initialCountRes.count ?? 0) === 0) ||
+    hasMultiOutletMapping
+  ) {
     await syncOutletIngredientsToCentralInternal({
       admin,
       actorId: staff.userId,
@@ -395,7 +506,7 @@ export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogDa
         .order("created_at", { ascending: true }),
       admin
         .from("ingredients")
-        .select("id, current_stock")
+        .select("id, current_stock, min_stock, unit_cost")
         .is("deleted_at", null),
       admin
         .from("outlet_stock_requests")
@@ -441,28 +552,18 @@ export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogDa
 
   const outletNameMap = new Map(outlets.map((o) => [o.id, o.name]));
   const outletStockMap = new Map<string, number>();
+  const outletMetaMap = new Map<
+    string,
+    { minStock: number; unitCost: number }
+  >();
   for (const row of outletIngRes.data ?? []) {
-    outletStockMap.set(String(row.id), Number(row.current_stock ?? 0));
+    const idStr = String(row.id);
+    outletStockMap.set(idStr, Number(row.current_stock ?? 0));
+    outletMetaMap.set(idStr, {
+      minStock: Number(row.min_stock ?? 0),
+      unitCost: Number(row.unit_cost ?? 0),
+    });
   }
-
-  const ingredients = ((ingRes.data ?? []) as CentralIngredientRow[]).map(
-    (item) => ({
-      ...item,
-      current_stock: Number(item.current_stock ?? 0),
-      min_stock: Number(item.min_stock ?? 0),
-      max_stock: Number(item.max_stock ?? 0),
-      unit_cost: Number(item.unit_cost ?? 0),
-      purchase_price:
-        item.purchase_price !== undefined && item.purchase_price !== null
-          ? Number(item.purchase_price)
-          : Number(item.unit_cost ?? 0),
-      purchase_discount: Number(item.purchase_discount ?? 0),
-      shipping_cost: Number(item.shipping_cost ?? 0),
-      ppn_amount: Number(item.ppn_amount ?? 0),
-      selling_price: Number(item.selling_price ?? 0),
-      loss_tolerance_percent: Number(item.loss_tolerance_percent ?? 0),
-    })
-  );
 
   const mappings: CentralOutletMappingView[] = (
     (mapRes.data ?? []) as CentralOutletItemMappingRow[]
@@ -471,6 +572,52 @@ export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogDa
     outlet_name: outletNameMap.get(m.outlet_id) ?? "Outlet",
     outlet_stock: outletStockMap.get(m.outlet_ingredient_id) ?? 0,
   }));
+
+  const primaryOutletMetaByCentral = new Map<
+    string,
+    { minStock: number; unitCost: number }
+  >();
+  for (const m of mappings) {
+    if (!primaryOutletMetaByCentral.has(m.central_ingredient_id)) {
+      const meta = outletMetaMap.get(m.outlet_ingredient_id);
+      if (meta) primaryOutletMetaByCentral.set(m.central_ingredient_id, meta);
+    }
+  }
+
+  const ingredients = ((ingRes.data ?? []) as CentralIngredientRow[]).map(
+    (item) => {
+      const linkedMeta = primaryOutletMetaByCentral.get(item.id);
+      const rawUnitCost = Number(item.unit_cost ?? 0);
+      const unitCost =
+        rawUnitCost > 0 ? rawUnitCost : linkedMeta?.unitCost ?? 0;
+      const rawBuy = Number(item.purchase_price ?? 0);
+      const rawDisc = Number(item.purchase_discount ?? 0);
+      const rawShip = Number(item.shipping_cost ?? 0);
+      const rawPpn = Number(item.ppn_amount ?? 0);
+      const resolvedBuy =
+        rawBuy > 0
+          ? rawBuy
+          : rawDisc === 0 && rawShip === 0 && rawPpn === 0
+            ? unitCost
+            : 0;
+      const rawMin = Number(item.min_stock ?? 0);
+      const resolvedMin = rawMin > 0 ? rawMin : linkedMeta?.minStock ?? 0;
+
+      return {
+        ...item,
+        current_stock: Number(item.current_stock ?? 0),
+        min_stock: resolvedMin,
+        max_stock: Number(item.max_stock ?? 0),
+        unit_cost: unitCost,
+        purchase_price: resolvedBuy,
+        purchase_discount: rawDisc,
+        shipping_cost: rawShip,
+        ppn_amount: rawPpn,
+        selling_price: Number(item.selling_price ?? 0),
+        loss_tolerance_percent: Number(item.loss_tolerance_percent ?? 0),
+      };
+    }
+  );
 
   const lowStockCount = ingredients.filter(
     (i) => i.is_active && i.current_stock <= i.min_stock
@@ -653,6 +800,7 @@ const centralIngredientSchema = z.object({
   name: z.string().trim().min(2, "Nama barang minimal 2 karakter.").max(120),
   categoryId: z.string().uuid("Pilih kategori Gudang Umum."),
   unit: unitEnumSchema,
+  outletId: z.string().uuid().nullable().optional(),
   initialStock: z.number().min(0).default(0),
   minStock: z.number().min(0).default(0),
   maxStock: z.number().min(0).default(0),
@@ -694,7 +842,7 @@ export async function upsertCentralIngredientAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_supplier");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
@@ -728,12 +876,23 @@ export async function upsertCentralIngredientAction(
       : data.unitCost;
 
   if (data.id) {
+    const { data: prevCentral } = await admin
+      .from("central_ingredients")
+      .select("id, current_stock")
+      .eq("id", data.id)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    const nextStockQty = roundStockQty(data.initialStock);
+    const prevStockQty = Number(prevCentral?.current_stock ?? 0);
+
     const baseUpdate = {
       sku: data.sku || null,
       name: data.name,
       category_id: catRow.id,
       category: catRow.name,
       unit: data.unit,
+      current_stock: nextStockQty,
       min_stock: roundStockQty(data.minStock),
       unit_cost: effectiveUnitCost,
       notes: data.notes || null,
@@ -780,6 +939,57 @@ export async function upsertCentralIngredientAction(
 
     if (error) {
       return { ok: false, message: formatCentralSchemaHint(error.message) };
+    }
+
+    if (prevCentral && nextStockQty !== prevStockQty) {
+      const delta = computeStockAfterDelta(nextStockQty, -prevStockQty);
+      await admin.from("central_stock_movements").insert({
+        central_ingredient_id: data.id,
+        movement_type: "adjustment",
+        qty_delta: delta,
+        stock_before: prevStockQty,
+        stock_after: nextStockQty,
+        unit_cost: effectiveUnitCost,
+        total_cost: roundRupiah(Math.abs(delta) * effectiveUnitCost),
+        reference_type: "manual_edit",
+        reference_no: makeCentralDocNo("EDIT-CTR"),
+        notes: "Pembaruan stok saat Edit Barang Gudang Umum",
+        created_by: staff.userId,
+        created_by_name: staff.fullName,
+      });
+    }
+
+    // Sinkronkan 1 Barang = 1 Outlet apabila dropdown Outlet dipilih / diubah
+    if (data.outletId !== undefined) {
+      const nowIso = new Date().toISOString();
+      if (data.outletId === null) {
+        await admin
+          .from("central_outlet_item_mappings")
+          .update({ deleted_at: nowIso, is_active: false })
+          .eq("central_ingredient_id", data.id)
+          .is("deleted_at", null);
+      } else {
+        await admin
+          .from("central_outlet_item_mappings")
+          .update({ deleted_at: nowIso, is_active: false })
+          .eq("central_ingredient_id", data.id)
+          .neq("outlet_id", data.outletId)
+          .is("deleted_at", null);
+        await ensureOutletIngredientMappedForCentral({
+          admin,
+          centralIngredient: {
+            id: data.id,
+            name: data.name,
+            category: catRow.name,
+            unit: data.unit,
+            min_stock: roundStockQty(data.minStock),
+            unit_cost: effectiveUnitCost,
+          },
+          outletId: data.outletId,
+          actorId: staff.userId,
+          actorName: staff.fullName,
+        });
+      }
     }
 
     revalidateWarehousePaths();
@@ -1000,10 +1210,12 @@ export async function deleteCentralIngredientAction(
   return { ok: true, message: "Barang Gudang Umum dinonaktifkan." };
 }
 
-// --- Pemetaan Barang Gudang Umum -> Outlet ---
+// --- Pemetaan Barang Gudang Umum -> Outlet (1 Barang = 1 Outlet) ---
 const mapItemToOutletsSchema = z.object({
   centralIngredientId: z.string().uuid("Barang Gudang Umum tidak valid."),
-  outletIds: z.array(z.string().uuid()).min(1, "Pilih minimal 1 outlet tujuan."),
+  outletIds: z
+    .array(z.string().uuid())
+    .max(1, "Aturan Gudang Umum: 1 Barang hanya dapat dipetakan ke maksimal 1 Outlet."),
 });
 
 export async function ensureOutletIngredientMappedForCentral(params: {
@@ -1036,6 +1248,15 @@ export async function ensureOutletIngredientMappedForCentral(params: {
       createdNew: false,
     };
   }
+
+  // Cek apakah centralIngredient ini sudah memiliki pemetaan eksklusif ke outlet lain
+  const { data: otherMap } = await admin
+    .from("central_outlet_item_mappings")
+    .select("id")
+    .eq("central_ingredient_id", centralIngredient.id)
+    .neq("outlet_id", outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
 
   // Cari apakah outlet sudah punya bahan baku aktif dengan nama & satuan sama
   const { data: outletIngs } = await admin
@@ -1097,14 +1318,17 @@ export async function ensureOutletIngredientMappedForCentral(params: {
     )
     .select("id");
 
-  await admin.from("central_outlet_item_mappings").insert({
-    central_ingredient_id: centralIngredient.id,
-    outlet_id: outletId,
-    outlet_ingredient_id: outletIngredientId,
-    is_active: true,
-    mapped_by: actorId,
-    mapped_by_name: actorName,
-  });
+  // Hanya buat pemetaan jika barang pusat belum dipetakan ke outlet lain (1 barang = 1 outlet)
+  if (!otherMap) {
+    await admin.from("central_outlet_item_mappings").insert({
+      central_ingredient_id: centralIngredient.id,
+      outlet_id: outletId,
+      outlet_ingredient_id: outletIngredientId,
+      is_active: true,
+      mapped_by: actorId,
+      mapped_by_name: actorName,
+    });
+  }
 
   return { outletIngredientId, createdNew };
 }
@@ -1123,6 +1347,7 @@ export async function assignCentralItemToOutletsAction(
   const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
   const admin = createSupabaseAdminClient();
   const { centralIngredientId, outletIds } = parsed.data;
+  const targetOutletId = outletIds[0] ?? null;
 
   const { data: centralIng } = await admin
     .from("central_ingredients")
@@ -1135,28 +1360,45 @@ export async function assignCentralItemToOutletsAction(
     return { ok: false, message: "Barang Gudang Umum tidak ditemukan." };
   }
 
-  let mappedCount = 0;
-  let createdOutletItems = 0;
+  const nowIso = new Date().toISOString();
+  if (!targetOutletId) {
+    await admin
+      .from("central_outlet_item_mappings")
+      .update({ deleted_at: nowIso, is_active: false })
+      .eq("central_ingredient_id", centralIngredientId)
+      .is("deleted_at", null);
+    revalidateWarehousePaths();
+    return {
+      ok: true,
+      message: `Pemetaan outlet untuk "${centralIng.name}" telah dilepas.`,
+    };
+  }
 
+  // Nonaktifkan pemetaan outlet lain agar selalu tepat 1 barang = 1 outlet
+  await admin
+    .from("central_outlet_item_mappings")
+    .update({ deleted_at: nowIso, is_active: false })
+    .eq("central_ingredient_id", centralIngredientId)
+    .neq("outlet_id", targetOutletId)
+    .is("deleted_at", null);
+
+  let createdOutletItems = 0;
   try {
-    for (const outletId of outletIds) {
-      const res = await ensureOutletIngredientMappedForCentral({
-        admin,
-        centralIngredient: {
-          id: String(centralIng.id),
-          name: String(centralIng.name),
-          category: String(centralIng.category),
-          unit: String(centralIng.unit),
-          min_stock: Number(centralIng.min_stock ?? 0),
-          unit_cost: Number(centralIng.unit_cost ?? 0),
-        },
-        outletId,
-        actorId: staff.userId,
-        actorName: staff.fullName,
-      });
-      mappedCount += 1;
-      if (res.createdNew) createdOutletItems += 1;
-    }
+    const res = await ensureOutletIngredientMappedForCentral({
+      admin,
+      centralIngredient: {
+        id: String(centralIng.id),
+        name: String(centralIng.name),
+        category: String(centralIng.category),
+        unit: String(centralIng.unit),
+        min_stock: Number(centralIng.min_stock ?? 0),
+        unit_cost: Number(centralIng.unit_cost ?? 0),
+      },
+      outletId: targetOutletId,
+      actorId: staff.userId,
+      actorName: staff.fullName,
+    });
+    if (res.createdNew) createdOutletItems += 1;
   } catch (err) {
     return {
       ok: false,
@@ -1168,7 +1410,7 @@ export async function assignCentralItemToOutletsAction(
   revalidateWarehousePaths();
   return {
     ok: true,
-    message: `Barang "${centralIng.name}" berhasil dipetakan ke ${mappedCount} outlet (${createdOutletItems} item baru dibuat di gudang outlet).`,
+    message: `Barang "${centralIng.name}" berhasil dipetakan ke 1 outlet tujuan (${createdOutletItems} item baru dibuat di gudang outlet).`,
   };
 }
 
@@ -1320,7 +1562,7 @@ export async function upsertCentralSupplierAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_supplier");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
