@@ -16,6 +16,7 @@ import {
 import { roundRupiah } from "@/lib/money";
 import { resolveWritableOutletId } from "@/lib/outlets";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { hasUserPermission } from "@/lib/auth";
 import type {
   CentralIngredientRow,
   IngredientRow,
@@ -94,12 +95,19 @@ export interface WarehouseDistributionPageData {
 
 export async function getWarehouseDistributionData(params?: {
   scope?: "central" | "outlet";
+  mode?: "transfer" | "request";
 }): Promise<WarehouseDistributionPageData> {
   const requestedScope = params?.scope ?? "outlet";
+  const requiredPerm =
+    requestedScope === "central"
+      ? "gudang_distribusi"
+      : params?.mode === "request"
+        ? "inventory_request"
+        : "inventory_transfer";
   const staff =
     requestedScope === "central"
-      ? await requireStaffRole(["owner", "warehouse"], "gudang_umum")
-      : await requireStaffRole(["owner", "warehouse", "cashier"], "inventory");
+      ? await requireStaffRole(["owner", "warehouse"], requiredPerm)
+      : await requireStaffRole(["owner", "warehouse", "cashier"], requiredPerm);
 
   const admin = createSupabaseAdminClient();
   const activeOutletId =
@@ -414,8 +422,11 @@ export async function createWarehouseTransferAction(
   const data = parsed.data;
   const staff =
     data.sourceType === "central"
-      ? await requireStaffRole(["owner", "warehouse"], "gudang_umum")
-      : await requireStaffRole(["owner", "warehouse", "cashier"], "inventory");
+      ? await requireStaffRole(["owner", "warehouse"], "gudang_distribusi")
+      : await requireStaffRole(
+          ["owner", "warehouse", "cashier"],
+          "inventory_transfer"
+        );
 
   const resolvedSourceOutletId =
     data.sourceType === "outlet"
@@ -906,10 +917,7 @@ export async function respondWarehouseTransferAction(
     };
   }
 
-  const staff = await requireStaffRole(
-    ["owner", "warehouse", "cashier"],
-    "inventory"
-  );
+  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
   const admin = createSupabaseAdminClient();
 
   const { data: trf } = await admin
@@ -920,6 +928,15 @@ export async function respondWarehouseTransferAction(
 
   if (!trf) {
     return { ok: false, message: "Dokumen mutasi tidak ditemukan." };
+  }
+  const requiredPerm =
+    trf.target_type === "central" ? "gudang_distribusi" : "inventory_transfer";
+  if (!hasUserPermission(staff.role, staff.customPermissions, requiredPerm)) {
+    return {
+      ok: false,
+      message:
+        "Anda tidak memiliki izin memverifikasi mutasi barang di tujuan ini.",
+    };
   }
   if (trf.status !== "pending_receipt") {
     return {
@@ -1409,7 +1426,7 @@ export async function createOutletStockRequestAction(
 
   const staff = await requireStaffRole(
     ["owner", "warehouse", "cashier"],
-    "inventory"
+    "inventory_request"
   );
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
@@ -1525,7 +1542,7 @@ export async function rejectOutletStockRequestAction(params: {
     return { ok: false, message: "Alasan penolakan minimal 5 karakter." };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_distribusi");
   const admin = createSupabaseAdminClient();
 
   const { data: updated, error } = await admin

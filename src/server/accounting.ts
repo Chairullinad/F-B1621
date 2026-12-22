@@ -12,6 +12,7 @@ import {
   type BookkeepingMethod,
   type ComputedFinancialStatementsOutput,
 } from "@/lib/bookkeeping";
+import { evaluateMarginVsTolerance } from "@/lib/central-warehouse";
 import {
   getWibPeriodBounds,
   normalizeFinancialPeriod,
@@ -34,6 +35,19 @@ function makeJournalNo(prefix = "JV", entryDateYmd?: string): string {
   return `${prefix}-${ymd}-${rnd}`;
 }
 
+export interface FinancialToleranceItemView {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  purchaseCost: number;
+  sellingPrice: number;
+  lossTolerancePercent: number;
+  minProfitThreshold: number;
+  actualMarkupPercent: number;
+  status: "profit" | "loss" | "unset";
+}
+
 export interface FinancialReportData {
   periodLabel: string;
   activePeriod: FinancialPeriodKey;
@@ -50,6 +64,11 @@ export interface FinancialReportData {
   balanceSheet: ComputedFinancialStatementsOutput["balanceSheet"];
   cashFlow: ComputedFinancialStatementsOutput["cashFlow"];
   taxSummary: ComputedFinancialStatementsOutput["taxSummary"];
+  toleranceAnalysis: {
+    rows: FinancialToleranceItemView[];
+    profitCount: number;
+    lossCount: number;
+  };
 }
 
 export async function getFinancialReportData(params?: {
@@ -149,7 +168,9 @@ export async function getFinancialReportData(params?: {
 
   let ingredientsQuery = admin
     .from("ingredients")
-    .select("current_stock, unit_cost")
+    .select(
+      "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+    )
     .is("deleted_at", null);
   if (selectedOutletId !== "ALL") {
     ingredientsQuery = ingredientsQuery.eq("outlet_id", selectedOutletId);
@@ -207,9 +228,16 @@ export async function getFinancialReportData(params?: {
     selectedOutletId === "ALL"
       ? admin
           .from("central_ingredients")
-          .select("current_stock, unit_cost")
+          .select(
+            "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+          )
           .is("deleted_at", null)
-      : Promise.resolve({ data: [], error: null }),
+      : admin
+          .from("central_ingredients")
+          .select(
+            "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+          )
+          .is("deleted_at", null),
     selectedOutletId === "ALL"
       ? admin
           .from("central_suppliers")
@@ -249,6 +277,64 @@ export async function getFinancialReportData(params?: {
     is_entertain?: boolean;
   }>;
 
+  let resolvedIngredientsRows = (ingredientsRes.data ?? []) as Array<
+    Record<string, unknown>
+  >;
+  if (ingredientsRes.error) {
+    let fbIng = admin
+      .from("ingredients")
+      .select("id, name, category, unit, current_stock, unit_cost")
+      .is("deleted_at", null);
+    if (selectedOutletId !== "ALL") {
+      fbIng = fbIng.eq("outlet_id", selectedOutletId);
+    }
+    const { data: fbRows } = await fbIng;
+    resolvedIngredientsRows = (fbRows ?? []) as Array<Record<string, unknown>>;
+  }
+
+  const centralRows = centralIngredientsRes.error
+    ? []
+    : ((centralIngredientsRes.data ?? []) as Array<Record<string, unknown>>);
+
+  const valuationIngredients =
+    selectedOutletId === "ALL"
+      ? [...resolvedIngredientsRows, ...centralRows]
+      : resolvedIngredientsRows;
+
+  const toleranceSourceRows =
+    selectedOutletId === "ALL"
+      ? centralRows.length > 0
+        ? centralRows
+        : resolvedIngredientsRows
+      : resolvedIngredientsRows.some(
+            (r) => Number(r.loss_tolerance_percent ?? 0) > 0
+          )
+        ? resolvedIngredientsRows
+        : centralRows;
+
+  const toleranceRows: FinancialToleranceItemView[] = toleranceSourceRows
+    .map((row) => {
+      const purchaseCost = Math.round(Number(row.unit_cost ?? 0));
+      const sellingPrice = Math.round(Number(row.selling_price ?? 0));
+      const lossTolerancePercent = Number(row.loss_tolerance_percent ?? 0);
+      const evalRes = evaluateMarginVsTolerance({
+        purchaseCost,
+        sellingPrice,
+        lossTolerancePercent,
+      });
+      return {
+        id: String(row.id ?? row.name ?? Math.random()),
+        name: String(row.name ?? "Barang"),
+        category: String(row.category ?? "Umum"),
+        unit: String(row.unit ?? "pcs"),
+        ...evalRes,
+      };
+    })
+    .filter((r) => r.sellingPrice > 0 || r.lossTolerancePercent > 0);
+
+  const profitCount = toleranceRows.filter((r) => r.status === "profit").length;
+  const lossCount = toleranceRows.filter((r) => r.status === "loss").length;
+
   const statements = computeFinancialStatements({
     journals,
     paidOrders: paidOrders.map((o) => ({
@@ -262,10 +348,7 @@ export async function getFinancialReportData(params?: {
       (s, r) => s + Number(r.amount ?? 0),
       0
     ),
-    ingredients: [
-      ...(ingredientsRes.data ?? []),
-      ...(centralIngredientsRes.error ? [] : (centralIngredientsRes.data ?? [])),
-    ].map((i) => ({
+    ingredients: valuationIngredients.map((i) => ({
       current_stock: Number(i.current_stock ?? 0),
       unit_cost: Number(i.unit_cost ?? 0),
     })),
@@ -303,6 +386,11 @@ export async function getFinancialReportData(params?: {
     selectedOutletId,
     isHoldingMode,
     outlets,
+    toleranceAnalysis: {
+      rows: toleranceRows,
+      profitCount,
+      lossCount,
+    },
   };
 }
 

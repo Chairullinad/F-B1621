@@ -14,7 +14,7 @@ describe("src/lib/auth.ts", () => {
   it("mengembalikan rute default yang tepat untuk setiap role", () => {
     assert.equal(getDefaultRouteForRole("owner"), "/dashboard");
     assert.equal(getDefaultRouteForRole("cashier"), "/kasir");
-    assert.equal(getDefaultRouteForRole("warehouse"), "/dashboard/inventory");
+    assert.equal(getDefaultRouteForRole("warehouse"), "/dashboard/gudang-umum");
     assert.equal(getDefaultRouteForRole("kitchen"), "/dapur");
     assert.equal(getDefaultRouteForRole("waiter"), "/antar");
   });
@@ -70,19 +70,26 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canRoleAccessPathname("cashier", "/antar"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/inventory"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/transfer-stok"), false);
+    assert.equal(canRoleAccessPathname("cashier", "/dashboard/request-barang"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/supplier"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/opname"), false);
     assert.equal(canRoleAccessPathname("cashier", "/dashboard/gudang-umum"), false);
 
-    // Staff Gudang hanya bisa mengakses inventory, opname, waste, supplier, dan transfer
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory"), true);
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory/tambah"), true);
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/opname"), true);
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/waste"), true);
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/supplier"), true);
-    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/transfer-stok"), true);
+    // Staff Gudang (role warehouse) hanya melihat Gudang Umum (Pusat), tidak bisa membuka Inventori Outlet
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/kategori"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/supplier"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/po"), true);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/distribusi"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/opname"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/gudang-umum/kartu-stok"), true);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/inventory/tambah"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/opname"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/waste"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/supplier"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/transfer-stok"), false);
+    assert.equal(canRoleAccessPathname("warehouse", "/dashboard/request-barang"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/produk"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/kategori"), false);
     assert.equal(canRoleAccessPathname("warehouse", "/dashboard/printer"), false);
@@ -126,10 +133,10 @@ describe("src/lib/auth.ts", () => {
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/audit"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/gudang-umum"), true);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/gudang-umum/kartu-stok"), true);
-    assert.equal(canOwnerAccessWithoutOutlet("/dashboard/inventory/tambah"), true);
 
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/produk"), false);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/inventory"), false);
+    assert.equal(canOwnerAccessWithoutOutlet("/dashboard/inventory/tambah"), false);
     assert.equal(canOwnerAccessWithoutOutlet("/dashboard/pengaturan"), false);
     assert.equal(canOwnerAccessWithoutOutlet("/kasir"), false);
     assert.equal(canOwnerAccessWithoutOutlet("/dapur"), false);
@@ -149,10 +156,13 @@ describe("src/lib/auth.ts", () => {
     assert.equal(hasUserPermission("cashier", null, "opname_waste"), false);
     assert.equal(hasUserPermission("cashier", null, "supplier_po"), false);
     assert.equal(hasUserPermission("cashier", null, "gudang_umum"), false);
-    assert.equal(hasUserPermission("warehouse", null, "inventory"), true);
-    assert.equal(hasUserPermission("warehouse", null, "opname_waste"), true);
-    assert.equal(hasUserPermission("warehouse", null, "supplier_po"), true);
+    assert.equal(hasUserPermission("warehouse", null, "inventory"), false);
+    assert.equal(hasUserPermission("warehouse", null, "opname_waste"), false);
+    assert.equal(hasUserPermission("warehouse", null, "supplier_po"), false);
     assert.equal(hasUserPermission("warehouse", null, "gudang_umum"), true);
+    assert.equal(hasUserPermission("warehouse", null, "gudang_kategori"), true);
+    assert.equal(hasUserPermission("warehouse", null, "gudang_supplier"), true);
+    assert.equal(hasUserPermission("warehouse", null, "gudang_po"), true);
 
     // Owner bisa mengaktifkan izin tambahan atau membatasi izin default secara per-user
     const customCashier = {

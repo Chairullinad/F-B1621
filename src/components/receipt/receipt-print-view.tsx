@@ -1020,7 +1020,11 @@ export function ReceiptPrintView({
               <div className="flex justify-between">
                 <span>Metode Bayar:</span>
                 <span className="font-bold uppercase">
-                  {receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI"}
+                  {receipt.paymentMethod === "split"
+                    ? "SPLIT (TUNAI+QRIS)"
+                    : receipt.paymentMethod === "qris"
+                      ? "QRIS"
+                      : "TUNAI"}
                 </span>
               </div>
             </div>
@@ -1111,7 +1115,13 @@ export function ReceiptPrintView({
                 <>
                   <div className="flex justify-between pt-0.5">
                     <span>
-                      Bayar ({receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})
+                      Bayar (
+                      {receipt.paymentMethod === "split"
+                        ? "Split Tunai+QRIS"
+                        : receipt.paymentMethod === "qris"
+                          ? "QRIS"
+                          : "Tunai"}
+                      )
                     </span>
                     <span>{formatRupiah(receipt.amountReceived)}</span>
                   </div>

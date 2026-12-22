@@ -4,9 +4,12 @@ import {
   allocatePoItemLandedUnitCosts,
   calculateEffectiveUnitHpp,
   calculateItemMargin,
+  calculateProfitThresholdFromPurchaseCost,
   calculatePurchaseOrderTotals,
   calculateWeightedAverageUnitCost,
   computeStockAfterDelta,
+  evaluateMarginVsTolerance,
+  evaluateMaxMinStockStatus,
   formatStockQty,
   validateTransferEndpoints,
 } from "../central-warehouse.ts";
@@ -115,6 +118,45 @@ describe("src/lib/central-warehouse.ts", () => {
         targetType: "central",
       }).ok,
       false
+    );
+  });
+
+  it("menghitung batas toleransi rugi (%) dan status kontrol Min/Max stok", () => {
+    // Contoh bisnis: Beli 10.000, Jual target 20.000, Toleransi 50% -> Batas Untung 15.000
+    assert.equal(
+      calculateProfitThresholdFromPurchaseCost({
+        purchaseCost: 10000,
+        lossTolerancePercent: 50,
+      }),
+      15000
+    );
+
+    const safeEval = evaluateMarginVsTolerance({
+      purchaseCost: 10000,
+      sellingPrice: 15000,
+      lossTolerancePercent: 50,
+    });
+    assert.equal(safeEval.status, "profit");
+    assert.equal(safeEval.minProfitThreshold, 15000);
+
+    const lossEval = evaluateMarginVsTolerance({
+      purchaseCost: 10000,
+      sellingPrice: 14000,
+      lossTolerancePercent: 50,
+    });
+    assert.equal(lossEval.status, "loss");
+
+    assert.equal(
+      evaluateMaxMinStockStatus({ currentStock: 3, minStock: 5, maxStock: 20 }),
+      "low"
+    );
+    assert.equal(
+      evaluateMaxMinStockStatus({ currentStock: 12, minStock: 5, maxStock: 20 }),
+      "normal"
+    );
+    assert.equal(
+      evaluateMaxMinStockStatus({ currentStock: 25, minStock: 5, maxStock: 20 }),
+      "overstock"
     );
   });
 });

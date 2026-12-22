@@ -251,3 +251,50 @@ export function calculateCashChange(
   return amountReceived - total;
 }
 
+export interface SplitPaymentValidationResult {
+  cashAmount: number;
+  cashReceived: number;
+  qrisAmount: number;
+  changeAmount: number;
+}
+
+/**
+ * Validasi Split Payment (Tunai + QRIS dalam 1 bill).
+ * Memastikan nominal tunai > 0, nominal QRIS > 0, jumlah tepat sama dengan total tagihan,
+ * dan uang tunai yang diterima tidak kurang dari porsi tunai.
+ */
+export function validateSplitPayment(params: {
+  total: number;
+  cashAmount: number;
+  cashReceived: number;
+  qrisAmount: number;
+}): SplitPaymentValidationResult {
+  assertIntegerRupiah(params.total, "Total tagihan");
+  assertIntegerRupiah(params.cashAmount, "Nominal porsi Tunai");
+  assertIntegerRupiah(params.cashReceived, "Uang Tunai diterima");
+  assertIntegerRupiah(params.qrisAmount, "Nominal porsi QRIS");
+
+  if (params.cashAmount <= 0 || params.qrisAmount <= 0) {
+    throw new Error(
+      "Split pembayaran wajib mengisi nominal Tunai (> Rp 0) dan QRIS (> Rp 0)."
+    );
+  }
+  if (params.cashAmount + params.qrisAmount !== params.total) {
+    throw new Error(
+      `Total Split (${formatRupiah(params.cashAmount + params.qrisAmount)}) harus sama dengan Total Tagihan (${formatRupiah(params.total)}).`
+    );
+  }
+  if (params.cashReceived < params.cashAmount) {
+    throw new Error(
+      `Uang tunai diterima (${formatRupiah(params.cashReceived)}) kurang dari porsi Tunai (${formatRupiah(params.cashAmount)}).`
+    );
+  }
+
+  return {
+    cashAmount: params.cashAmount,
+    cashReceived: params.cashReceived,
+    qrisAmount: params.qrisAmount,
+    changeAmount: params.cashReceived - params.cashAmount,
+  };
+}
+

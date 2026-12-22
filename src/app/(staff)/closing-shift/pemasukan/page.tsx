@@ -1,9 +1,5 @@
-import { ClosingShiftWorkspace } from "@/components/closing-shift/closing-shift-workspace";
-import { getShiftClosingWorkspaceData } from "@/server/cashier-shift";
+import { redirect } from "next/navigation";
 
-export const dynamic = "force-dynamic";
-
-export default async function ClosingShiftPemasukanPage() {
-  const data = await getShiftClosingWorkspaceData();
-  return <ClosingShiftWorkspace initialData={data} activeView="pemasukan" />;
+export default function ClosingShiftPemasukanRedirectPage() {
+  redirect("/closing-shift/pembukuan-masuk");
 }

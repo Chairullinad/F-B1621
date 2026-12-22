@@ -330,7 +330,10 @@ async function fetchInventoryCategoriesForOutlet(params: {
 }
 
 export async function getInventoryPageData(): Promise<InventoryPageData> {
-  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory"
+  );
   const admin = createSupabaseAdminClient();
 
   const [ingRes, movRes, prodRes, recRes] = await Promise.all([
@@ -1729,6 +1732,23 @@ export async function updateIngredientAction(
     return { ok: false, message: `Gagal mengubah bahan: ${error.message}` };
   }
 
+  // Sinkronkan harga jual Menu Kedai jika harga jual master barang di outlet diubah
+  if (sellingPrice > 0) {
+    try {
+      await admin
+        .from("products")
+        .update({
+          price: sellingPrice,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("outlet_id", staff.outletId)
+        .eq("linked_ingredient_id", id)
+        .is("deleted_at", null);
+    } catch {
+      // Abaikan jika kolom linked_ingredient_id belum dimigrasi
+    }
+  }
+
   // Perbarui cogs_estimate pada produk yang memakai bahan ini
   const { data: affectedRecipes } = await admin
     .from("product_recipes")
@@ -2409,7 +2429,9 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   orderId: string;
   orderNo: string;
   orderTotal: number;
-  paymentMethod: "cash" | "qris";
+  paymentMethod: "cash" | "qris" | "split";
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   actorUserId: string;
   isEntertain?: boolean;
   entertainReason?: string | null;
@@ -2585,20 +2607,49 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
           created_by: params.actorUserId,
         },
       ]
-    : [
-        {
-          outlet_id: params.outletId,
-          journal_no: makeRefCode("JV-POS"),
-          entry_date: entryDateWib,
-          description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
-          debit_account: cashAccount,
-          credit_account: "Pendapatan Penjualan",
-          amount: params.orderTotal,
-          source_type: "order_paid",
-          reference_id: params.orderNo,
-          created_by: params.actorUserId,
-        },
-      ];
+    : params.paymentMethod === "split" &&
+        typeof params.splitCashAmount === "number" &&
+        typeof params.splitQrisAmount === "number"
+      ? [
+          {
+            outlet_id: params.outletId,
+            journal_no: makeRefCode("JV-POS"),
+            entry_date: entryDateWib,
+            description: `Penjualan Order #${params.orderNo} (SPLIT TUNAI)`,
+            debit_account: "Kas Tunai",
+            credit_account: "Pendapatan Penjualan",
+            amount: params.splitCashAmount,
+            source_type: "order_paid",
+            reference_id: params.orderNo,
+            created_by: params.actorUserId,
+          },
+          {
+            outlet_id: params.outletId,
+            journal_no: makeRefCode("JV-POS"),
+            entry_date: entryDateWib,
+            description: `Penjualan Order #${params.orderNo} (SPLIT QRIS)`,
+            debit_account: "Bank / Kas QRIS",
+            credit_account: "Pendapatan Penjualan",
+            amount: params.splitQrisAmount,
+            source_type: "order_paid",
+            reference_id: params.orderNo,
+            created_by: params.actorUserId,
+          },
+        ]
+      : [
+          {
+            outlet_id: params.outletId,
+            journal_no: makeRefCode("JV-POS"),
+            entry_date: entryDateWib,
+            description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
+            debit_account: cashAccount,
+            credit_account: "Pendapatan Penjualan",
+            amount: params.orderTotal,
+            source_type: "order_paid",
+            reference_id: params.orderNo,
+            created_by: params.actorUserId,
+          },
+        ];
 
   if (totalOrderCogs > 0) {
     journalRows.push({
@@ -3007,6 +3058,21 @@ async function applyApprovedOpnameToIngredients(params: {
         notes: `Penyesuaian Stock Opname ${opnameNo} (G:${nextStorage.gudang} | D:${nextStorage.dapur} | B:${nextStorage.bar})`,
         created_by: userId,
       });
+    }
+
+    try {
+      const roundedProdQty = Math.max(0, Math.round(item.physical_qty));
+      await admin
+        .from("products")
+        .update({
+          stock_qty: roundedProdQty,
+          is_available: roundedProdQty > 0,
+        })
+        .eq("outlet_id", outletId)
+        .eq("linked_ingredient_id", item.ingredient_id)
+        .is("deleted_at", null);
+    } catch {
+      // Abaikan jika kolom linked_ingredient_id belum dimigrasi
     }
   }
 
@@ -4178,7 +4244,10 @@ export interface StockTransferPageData {
 }
 
 export async function getStockTransferPageData(): Promise<StockTransferPageData> {
-  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory_transfer"
+  );
   const admin = createSupabaseAdminClient();
 
   const [ingRes, trfRes] = await Promise.all([
@@ -4529,9 +4598,19 @@ export async function getOutletStockCardData(params?: {
   startDate?: string;
   endDate?: string;
   movementType?: string;
-}): Promise<OutletStockCardData> {
-  const staff = await requireStaffRole(["owner", "warehouse", "cashier"]);
+  showAllDates?: boolean;
+}): Promise<
+  OutletStockCardData & { activeStartDate: string; activeEndDate: string }
+> {
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory"
+  );
   const admin = createSupabaseAdminClient();
+  const todayWib = toWibDateString();
+  const useAllDates = params?.showAllDates === true;
+  const resolvedStart = useAllDates ? "" : params?.startDate || todayWib;
+  const resolvedEnd = useAllDates ? "" : params?.endDate || resolvedStart;
 
   const [outletRes, ingRes, movRes] = await Promise.all([
     admin.from("outlets").select("name").eq("id", staff.outletId).maybeSingle(),
@@ -4554,9 +4633,11 @@ export async function getOutletStockCardData(params?: {
       if (params?.movementType && params.movementType !== "all") {
         q = q.eq("movement_type", params.movementType);
       }
-      const range = parseWibDateRange(params?.startDate, params?.endDate);
-      if (range) {
-        q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+      if (!useAllDates) {
+        const range = parseWibDateRange(resolvedStart, resolvedEnd);
+        if (range) {
+          q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+        }
       }
       return q;
     })(),
@@ -4589,7 +4670,9 @@ export async function getOutletStockCardData(params?: {
     ])
   );
 
-  const range = parseWibDateRange(params?.startDate, params?.endDate);
+  const range = useAllDates
+    ? null
+    : parseWibDateRange(resolvedStart, resolvedEnd);
   return {
     outletName: String(outletRes.data?.name ?? "Outlet Aktif"),
     ingredients: (ingRes.data ?? []).map((i) => ({
@@ -4614,7 +4697,11 @@ export async function getOutletStockCardData(params?: {
         category: ing?.category ?? "Bahan Umum",
       };
     }),
-    filterLabel: range?.label ?? "500 Transaksi Terakhir",
+    filterLabel: useAllDates
+      ? "Semua Tanggal (500 Transaksi Terakhir)"
+      : range?.label ?? `Hari Ini (${resolvedStart})`,
+    activeStartDate: resolvedStart,
+    activeEndDate: resolvedEnd,
   };
 }
 

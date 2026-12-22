@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { TablePagination } from "@/components/shared/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { calculatePurchaseOrderTotals } from "@/lib/central-warehouse";
@@ -40,14 +41,36 @@ import { CentralSchemaAlert } from "./central-schema-alert";
 
 export function CentralSupplierPoManager({
   initialData,
+  mode = "all",
 }: {
   initialData: CentralSupplierAndPoData;
+  mode?: "suppliers" | "po" | "all";
 }) {
   const router = useRouter();
   const [isPending, startTransition] = React.useTransition();
   const [activeTab, setActiveTab] = React.useState<"suppliers" | "po">(
-    "suppliers"
+    mode === "po" ? "po" : "suppliers"
   );
+  const [supPageSize, setSupPageSize] = React.useState<number>(5);
+  const [supPage, setSupPage] = React.useState<number>(1);
+  const [poPageSize, setPoPageSize] = React.useState<number>(5);
+  const [poPage, setPoPage] = React.useState<number>(1);
+  const [filterStartDate, setFilterStartDate] = React.useState<string>(
+    initialData.activeStartDate
+  );
+  const [filterEndDate, setFilterEndDate] = React.useState<string>(
+    initialData.activeEndDate
+  );
+
+  React.useEffect(() => {
+    setFilterStartDate(initialData.activeStartDate);
+    setFilterEndDate(initialData.activeEndDate);
+  }, [initialData.activeStartDate, initialData.activeEndDate]);
+
+  React.useEffect(() => {
+    if (mode === "suppliers") setActiveTab("suppliers");
+    else if (mode === "po") setActiveTab("po");
+  }, [mode]);
 
   // Modal Supplier
   const [supModalOpen, setSupModalOpen] = React.useState(false);
@@ -292,17 +315,52 @@ export function CentralSupplierPoManager({
     (sum, s) => sum + Number(s.payable_balance ?? 0),
     0
   );
+  const paginatedSuppliers = initialData.suppliers.slice(
+    (supPage - 1) * supPageSize,
+    supPage * supPageSize
+  );
+  const paginatedPos = initialData.purchaseOrders.slice(
+    (poPage - 1) * poPageSize,
+    poPage * poPageSize
+  );
+
+  const pageTitle =
+    mode === "suppliers"
+      ? "Master Supplier Gudang Umum"
+      : mode === "po"
+        ? "PO Masuk Gudang Umum"
+        : "Master Supplier & PO Gudang Umum";
+  const pageSubtitle =
+    mode === "suppliers"
+      ? "Daftar supplier Gudang Umum berdasarkan kategori barang umum, metode pembayaran & tempo jatuh tempo."
+      : mode === "po"
+        ? `Riwayat Purchase Order (PO) masuk Gudang Umum (${filterStartDate} s/d ${filterEndDate}).`
+        : "Kategori supplier mengikuti Master Kategori Gudang Umum, lengkap dengan jenis pembayaran & tempo jatuh tempo.";
+
+  function applyPoDateFilter(start: string, end: string, showAll = false) {
+    setPoPage(1);
+    const params = new URLSearchParams();
+    if (showAll) {
+      params.set("all", "1");
+    } else {
+      if (start) params.set("startDate", start);
+      if (end) params.set("endDate", end);
+    }
+    const basePath =
+      mode === "po"
+        ? "/dashboard/gudang-umum/po"
+        : "/dashboard/gudang-umum/supplier";
+    router.push(`${basePath}?${params.toString()}`);
+  }
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-100">
-            Master Supplier & PO Gudang Umum
+            {pageTitle}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Kategori supplier mengikuti Master Kategori Gudang Umum, lengkap dengan jenis pembayaran & tempo jatuh tempo.
-          </p>
+          <p className="text-xs sm:text-sm text-slate-500">{pageSubtitle}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <a
@@ -312,23 +370,31 @@ export function CentralSupplierPoManager({
             <FileSpreadsheet className="h-4 w-4" />
             Export Excel (.xlsx)
           </a>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={openNewSupplier}
-            className="min-h-[44px] gap-2 font-bold"
-          >
-            <Building2 className="h-4 w-4" />
-            Tambah Supplier
-          </Button>
-          <Button
-            type="button"
-            onClick={openNewPoModal}
-            className="min-h-[44px] gap-2 bg-[#0284C7] hover:bg-[#0369a1] text-white font-bold"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            Buat PO Gudang Umum
-          </Button>
+          {mode !== "po" && (
+            <Button
+              type="button"
+              variant={mode === "suppliers" ? "default" : "outline"}
+              onClick={openNewSupplier}
+              className={`min-h-[44px] gap-2 font-bold ${
+                mode === "suppliers"
+                  ? "bg-[#0284C7] hover:bg-[#0369a1] text-white"
+                  : ""
+              }`}
+            >
+              <Building2 className="h-4 w-4" />
+              Tambah Supplier
+            </Button>
+          )}
+          {mode !== "suppliers" && (
+            <Button
+              type="button"
+              onClick={openNewPoModal}
+              className="min-h-[44px] gap-2 bg-[#0284C7] hover:bg-[#0369a1] text-white font-bold"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              Buat PO Gudang Umum
+            </Button>
+          )}
         </div>
       </div>
 
@@ -354,34 +420,36 @@ export function CentralSupplierPoManager({
         </div>
       </div>
 
-      {/* Switcher Tab */}
-      <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
-        <button
-          type="button"
-          onClick={() => setActiveTab("suppliers")}
-          className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
-            activeTab === "suppliers"
-              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-              : "text-slate-500 hover:text-slate-800"
-          }`}
-        >
-          Master Supplier ({initialData.suppliers.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("po")}
-          className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
-            activeTab === "po"
-              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-              : "text-slate-500 hover:text-slate-800"
-          }`}
-        >
-          Purchase Order Masuk ({initialData.purchaseOrders.length})
-        </button>
-      </div>
+      {/* Switcher Tab (hanya saat mode === "all") */}
+      {mode === "all" && (
+        <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("suppliers")}
+            className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
+              activeTab === "suppliers"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            Master Supplier ({initialData.suppliers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("po")}
+            className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
+              activeTab === "po"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            Purchase Order Masuk ({initialData.purchaseOrders.length})
+          </button>
+        </div>
+      )}
 
-      {activeTab === "suppliers" ? (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto">
+      {(mode === "suppliers" || (mode === "all" && activeTab === "suppliers")) ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
@@ -394,14 +462,14 @@ export function CentralSupplierPoManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.suppliers.length === 0 ? (
+              {paginatedSuppliers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
                     Belum ada Master Supplier Umum.
                   </td>
                 </tr>
               ) : (
-                initialData.suppliers.map((sup) => (
+                paginatedSuppliers.map((sup) => (
                   <tr key={sup.id}>
                     <td className="px-3 py-3">
                       <div className="font-bold text-slate-900 dark:text-slate-100">
@@ -468,9 +536,56 @@ export function CentralSupplierPoManager({
               )}
             </tbody>
           </table>
+          <TablePagination
+            totalItems={initialData.suppliers.length}
+            pageSize={supPageSize}
+            onPageSizeChange={setSupPageSize}
+            currentPage={supPage}
+            onPageChange={setSupPage}
+            itemLabel="supplier"
+          />
         </div>
       ) : (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="date"
+              value={filterStartDate}
+              onChange={(e) => setFilterStartDate(e.target.value)}
+              className="min-h-[44px] w-40 text-xs"
+            />
+            <span className="text-xs text-slate-400">s/d</span>
+            <Input
+              type="date"
+              value={filterEndDate}
+              onChange={(e) => setFilterEndDate(e.target.value)}
+              className="min-h-[44px] w-40 text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => applyPoDateFilter(filterStartDate, filterEndDate)}
+              className="min-h-[44px] text-xs font-bold"
+            >
+              Terapkan Tanggal
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => applyPoDateFilter(todayWib, todayWib)}
+              className="min-h-[44px] text-xs font-bold"
+            >
+              Hari Ini
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => applyPoDateFilter("", "", true)}
+              className="min-h-[44px] text-xs font-bold text-slate-600"
+            >
+              Tampilkan Semua
+            </Button>
+          </div>
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
@@ -484,14 +599,14 @@ export function CentralSupplierPoManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.purchaseOrders.length === 0 ? (
+              {paginatedPos.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Belum ada Purchase Order Gudang Umum.
+                    Belum ada Purchase Order Gudang Umum pada rentang tanggal ini.
                   </td>
                 </tr>
               ) : (
-                initialData.purchaseOrders.map((po) => {
+                paginatedPos.map((po) => {
                   const dueStatus = evaluatePoDueDateStatus({
                     dueDate: po.due_date,
                     status: po.status,
@@ -605,6 +720,14 @@ export function CentralSupplierPoManager({
               )}
             </tbody>
           </table>
+          <TablePagination
+            totalItems={initialData.purchaseOrders.length}
+            pageSize={poPageSize}
+            onPageSizeChange={setPoPageSize}
+            currentPage={poPage}
+            onPageChange={setPoPage}
+            itemLabel="PO masuk"
+          />
         </div>
       )}
 

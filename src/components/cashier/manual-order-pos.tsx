@@ -140,6 +140,8 @@ export function ManualOrderPos({
   const [discountReason, setDiscountReason] = useState<string>("");
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [splitCashInput, setSplitCashInput] = useState<string>("");
+  const [splitQrisInput, setSplitQrisInput] = useState<string>("");
   const [isEntertainMode, setIsEntertainMode] = useState<boolean>(false);
   const [entertainReason, setEntertainReason] = useState<string>("");
   const [cashReceivedInput, setCashReceivedInput] = useState<string>("");
@@ -247,14 +249,35 @@ export function ManualOrderPos({
     return Number(clean);
   }, [cashReceivedInput, totalsPreview.total]);
 
+  const parsedSplitCash = useMemo(() => {
+    const clean = splitCashInput.replace(/[^\d]/g, "");
+    return clean ? Number(clean) : 0;
+  }, [splitCashInput]);
+
+  const parsedSplitQris = useMemo(() => {
+    const clean = splitQrisInput.replace(/[^\d]/g, "");
+    return clean ? Number(clean) : 0;
+  }, [splitQrisInput]);
+
+  const splitInvalid =
+    paymentMethod === "split" &&
+    (parsedSplitCash <= 0 ||
+      parsedSplitQris <= 0 ||
+      parsedSplitCash + parsedSplitQris !== totalsPreview.total ||
+      parsedCashReceived < parsedSplitCash);
+
   const cashShortfall =
     paymentMethod === "cash"
       ? Math.max(0, totalsPreview.total - parsedCashReceived)
-      : 0;
+      : paymentMethod === "split"
+        ? Math.max(0, parsedSplitCash - parsedCashReceived)
+        : 0;
   const cashChange =
     paymentMethod === "cash"
       ? Math.max(0, parsedCashReceived - totalsPreview.total)
-      : 0;
+      : paymentMethod === "split"
+        ? Math.max(0, parsedCashReceived - parsedSplitCash)
+        : 0;
 
   const totalCartQty = useMemo(
     () => cart.reduce((sum, item) => sum + item.qty, 0),
@@ -437,6 +460,8 @@ export function ManualOrderPos({
     setIsEntertainMode(false);
     setEntertainReason("");
     setCashReceivedInput("");
+    setSplitCashInput("");
+    setSplitQrisInput("");
     setMobileSheetSnap("collapsed");
     setIdempotencyKey(
       `manual-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -540,6 +565,8 @@ export function ManualOrderPos({
           : paymentMethod === "qris"
             ? totalsPreview.total
             : parsedCashReceived,
+        splitCashAmount: paymentMethod === "split" ? parsedSplitCash : undefined,
+        splitQrisAmount: paymentMethod === "split" ? parsedSplitQris : undefined,
         idempotencyKey,
         isEntertain: isEntertainMode,
         entertainReason: isEntertainMode ? entertainReason.trim() : "",
@@ -782,6 +809,25 @@ export function ManualOrderPos({
 
   return (
     <div className="space-y-4 pb-24 lg:pb-0">
+      {!initialData.outlet.isShiftOpen && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/50 p-4 text-amber-950 dark:text-amber-100 shadow-xs">
+          <div>
+            <p className="font-extrabold text-sm">
+              Shift Kasir Sedang Ditutup — Pesanan Baru Dinonaktifkan
+            </p>
+            <p className="text-xs text-amber-800 dark:text-amber-200">
+              Untuk mengaktifkan order manual &amp; pesanan QR meja kembali, silakan input dan simpan Kas Awal terlebih dahulu di Closing Shift.
+            </p>
+          </div>
+          <Link
+            href="/closing-shift/kas"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-amber-600 hover:bg-amber-700 px-4 text-xs font-extrabold text-white shrink-0"
+          >
+            Buka Kas Awal Shift
+          </Link>
+        </div>
+      )}
+
       {/* Banner Sukses Pembuatan Order Manual / Open Bill */}
       {completedOrder && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-500 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 p-4 text-emerald-950 dark:text-emerald-200 shadow-sm">
@@ -1430,7 +1476,7 @@ export function ManualOrderPos({
 
               {/* Metode Pembayaran / Entertain */}
               <div className="space-y-3 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <Button
                     type="button"
                     className="min-h-[44px]"
@@ -1454,6 +1500,22 @@ export function ManualOrderPos({
                   >
                     <QrCode className="mr-1.5 h-4 w-4" />
                     QRIS
+                  </Button>
+                  <Button
+                    type="button"
+                    className="min-h-[44px]"
+                    variant={!isEntertainMode && paymentMethod === "split" ? "default" : "outline"}
+                    onClick={() => {
+                      setIsEntertainMode(false);
+                      const halfCash = Math.floor(totalsPreview.total / 2);
+                      const remQris = totalsPreview.total - halfCash;
+                      setSplitCashInput(String(halfCash));
+                      setSplitQrisInput(String(remQris));
+                      setCashReceivedInput(String(halfCash));
+                      setPaymentMethod("split");
+                    }}
+                  >
+                    Split
                   </Button>
                   <Button
                     type="button"
@@ -1553,6 +1615,82 @@ export function ManualOrderPos({
                   </div>
                 )}
 
+                {!isEntertainMode && paymentMethod === "split" && (
+                  <div className="space-y-2.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/30 p-3">
+                    <p className="text-xs font-bold text-sky-900 dark:text-sky-200">
+                      Split Pembayaran (Tunai + QRIS) — Total {formatRupiah(totalsPreview.total)}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-slate-300">
+                          Porsi Tunai (Rp)
+                        </label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={splitCashInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const num = Number(raw.replace(/[^\d]/g, "") || 0);
+                            setSplitCashInput(raw);
+                            setSplitQrisInput(
+                              String(Math.max(0, totalsPreview.total - num))
+                            );
+                            setCashReceivedInput(raw);
+                          }}
+                          className="min-h-11 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-slate-300">
+                          Porsi QRIS (Rp)
+                        </label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={splitQrisInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const num = Number(raw.replace(/[^\d]/g, "") || 0);
+                            const cashRem = Math.max(0, totalsPreview.total - num);
+                            setSplitQrisInput(raw);
+                            setSplitCashInput(String(cashRem));
+                            setCashReceivedInput(String(cashRem));
+                          }}
+                          className="min-h-11 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-zinc-700 dark:text-slate-300">
+                          Tunai Diterima
+                        </label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={cashReceivedInput}
+                          onChange={(e) => setCashReceivedInput(e.target.value)}
+                          className="min-h-11 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span
+                        className={
+                          !splitInvalid
+                            ? "font-bold text-emerald-700"
+                            : "font-bold text-rose-600"
+                        }
+                      >
+                        Total Split: {formatRupiah(parsedSplitCash + parsedSplitQris)} /{" "}
+                        {formatRupiah(totalsPreview.total)}
+                      </span>
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        Kembalian: {formatRupiah(cashChange)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {!isEntertainMode && paymentMethod === "qris" && (
                   <div className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3 text-center">
                     <div className="space-y-0.5">
@@ -1617,6 +1755,23 @@ export function ManualOrderPos({
                     {isSubmitting
                       ? "Memproses Entertain..."
                       : `Catat Entertain & Kirim ke Dapur (Nilai ${formatRupiah(totalsPreview.total)})`}
+                  </Button>
+                ) : paymentMethod === "split" ? (
+                  <Button
+                    type="button"
+                    disabled={
+                      isSubmitting ||
+                      cart.length === 0 ||
+                      splitInvalid ||
+                      !initialData.outlet.isShiftOpen
+                    }
+                    onClick={handleSubmitOrder}
+                    className="min-h-12 w-full bg-emerald-700 text-base font-bold text-white hover:bg-emerald-800"
+                  >
+                    <CheckCircle2 className="mr-2 h-5 w-5" />
+                    {isSubmitting
+                      ? "Memproses Split..."
+                      : `Terima Split & Buat Order (Tunai ${formatRupiah(parsedSplitCash)} + QRIS ${formatRupiah(parsedSplitQris)})`}
                   </Button>
                 ) : paymentMethod === "qris" ? (
                   <>

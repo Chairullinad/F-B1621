@@ -25,8 +25,14 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "dashboard",
     module: "Beranda",
-    label: "Dashboard & Stok Menu",
-    description: "Melihat ringkasan grafik penjualan outlet & status stok menu.",
+    label: "Dashboard Utama",
+    description: "Melihat ringkasan grafik penjualan outlet & mode Holding.",
+  },
+  {
+    key: "stok_menu",
+    module: "Beranda",
+    label: "Stok Menu Outlet",
+    description: "Melihat status stok ketersediaan menu kedai harian.",
   },
   {
     key: "keuangan",
@@ -43,14 +49,32 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "kasir",
     module: "Kasir & Pesanan",
-    label: "Layar Kasir, Verifikasi QRIS & Tutupan Shift",
-    description: "Menerima pembayaran, revisi order pending, diskon, & tutup shift.",
+    label: "Layar Kasir (Verifikasi QRIS, Tunai, Split Bill & Void)",
+    description: "Menerima pembayaran, split bill, revisi order pending, diskon & batal item.",
   },
   {
     key: "order_manual",
     module: "Kasir & Pesanan",
     label: "POS / Order Manual",
     description: "Membuat pesanan langsung dari kasir untuk dine-in maupun takeaway.",
+  },
+  {
+    key: "closing_shift",
+    module: "Closing Shift",
+    label: "Ringkasan Shift, Kas Awal/Akhir, Penjualan & Pembatalan",
+    description: "Membuka/menutup shift (kunci/buka pesanan) serta melihat ringkasan & penjualan shift.",
+  },
+  {
+    key: "closing_bookkeeping",
+    module: "Closing Shift",
+    label: "Pembukuan Uang Masuk & Pembukuan Uang Keluar",
+    description: "Mencatat pembukuan uang masuk dan uang keluar per shift/harian.",
+  },
+  {
+    key: "closing_so",
+    module: "Closing Shift",
+    label: "SO Shift (Stock Opname Shift)",
+    description: "Melakukan Stock Opname barang/menu yang ada pada shift berjalan.",
   },
   {
     key: "dapur",
@@ -67,38 +91,86 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "menu_kedai",
     module: "Menu & Kedai",
-    label: "Daftar Menu, Kategori & Add-On",
-    description: "Mengelola daftar menu, harga, kategori, status habis/tersedia, dan add-on cabang.",
+    label: "Menu & Kedai (Daftar Menu, Stok Outlet, Harga Jual & Kategori)",
+    description: "Mengelola katalog menu, jumlah barang per outlet, harga jual master, edit/hapus, & add-on.",
   },
   {
     key: "inventory",
-    module: "Inventori & Gudang",
-    label: "Bahan Baku, Resep (BOM) & Transfer Stok",
-    description: "Mengelola master bahan baku, resep produk, dan mutasi stok antar lokasi.",
+    module: "Inventori Outlet",
+    label: "Daftar & Input Bahan Baku Outlet (+ Kartu Stok)",
+    description: "Melihat daftar bahan baku outlet, input bahan baku, & kartu stok outlet.",
   },
   {
     key: "opname_waste",
-    module: "Inventori & Gudang",
-    label: "Stock Opname & Barang Rusak (Waste)",
-    description: "Melakukan input stock opname (blind count) dan pencatatan waste.",
+    module: "Inventori Outlet",
+    label: "Stock Opname & Barang Rusak (Waste) Outlet",
+    description: "Melakukan input stock opname outlet dan pencatatan waste.",
+  },
+  {
+    key: "inventory_transfer",
+    module: "Inventori Outlet",
+    label: "Konfirmasi Barang Masuk & Mutasi Outlet",
+    description: "Melihat stok mutasi masuk dari Gudang Pusat dan klik Terima/Tolak barang.",
+  },
+  {
+    key: "inventory_request",
+    module: "Inventori Outlet",
+    label: "Request Barang ke Gudang Umum",
+    description: "Mengajukan permintaan barang dari outlet ke Gudang Umum (Pusat).",
   },
   {
     key: "supplier_po",
-    module: "Inventori & Gudang",
-    label: "Supplier & Purchase Order (PO)",
-    description: "Mengelola data supplier, pembuatan PO, dan penerimaan barang masuk.",
+    module: "Inventori Outlet",
+    label: "Supplier & Purchase Order (Outlet)",
+    description: "Mengelola data supplier dan PO khusus cabang outlet.",
   },
   {
     key: "gudang_umum",
     module: "Gudang Umum (Pusat)",
-    label: "Gudang Umum, Master Kategori & Distribusi",
-    description: "Mengelola stok induk Gudang Umum, pemetaan barang outlet, supplier pusat, SO pusat, & mutasi antar outlet.",
+    label: "Master Barang Gudang Umum (Min/Max & Toleransi %)",
+    description: "Mengelola master barang Gudang Pusat, min/max stok, toleransi rugi, & pemetaan outlet.",
+  },
+  {
+    key: "gudang_kategori",
+    module: "Gudang Umum (Pusat)",
+    label: "Master Kategori Barang (Gudang Umum)",
+    description: "Mengelola master kategori khusus barang & supplier Gudang Pusat.",
+  },
+  {
+    key: "gudang_supplier",
+    module: "Gudang Umum (Pusat)",
+    label: "Master Supplier Gudang Umum",
+    description: "Mengelola daftar master supplier Gudang Pusat & termin pembayarannya.",
+  },
+  {
+    key: "gudang_po",
+    module: "Gudang Umum (Pusat)",
+    label: "PO Masuk Gudang Umum",
+    description: "Membuat PO pembelian, penerimaan barang masuk ke Gudang Pusat, & pelunasan.",
+  },
+  {
+    key: "gudang_distribusi",
+    module: "Gudang Umum (Pusat)",
+    label: "Mutasi Kirim & Proses Request Outlet",
+    description: "Mengirim mutasi ke outlet & memproses request barang dari outlet.",
+  },
+  {
+    key: "gudang_opname",
+    module: "Gudang Umum (Pusat)",
+    label: "SO Gudang Umum",
+    description: "Melakukan Stock Opname di Gudang Umum (Pusat).",
+  },
+  {
+    key: "gudang_kartu_stok",
+    module: "Gudang Umum (Pusat)",
+    label: "Kartu Stok Gudang Umum",
+    description: "Melihat kartu mutasi stok Gudang Umum (Pusat).",
   },
   {
     key: "pengaturan",
     module: "Pengaturan",
-    label: "Pengaturan Pajak, QRIS, Meja QR, Cabang & Notifikasi",
-    description: "Mengubah profil cabang, meja QR, landing page, pajak/service, QRIS, & notifikasi email.",
+    label: "Pengaturan Pajak, QRIS, Meja QR, Printer & Cabang",
+    description: "Mengubah profil cabang, printer, meja QR, landing page, pajak/service, QRIS, & notifikasi.",
   },
   {
     key: "staf_audit",
@@ -117,81 +189,141 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
 > = {
   owner: {
     dashboard: true,
+    stok_menu: true,
     keuangan: true,
     transaksi: true,
     kasir: true,
     order_manual: true,
+    closing_shift: true,
+    closing_bookkeeping: true,
+    closing_so: true,
     dapur: true,
     antar: true,
     menu_kedai: true,
     inventory: true,
     opname_waste: true,
+    inventory_transfer: true,
+    inventory_request: true,
     supplier_po: true,
     gudang_umum: true,
+    gudang_kategori: true,
+    gudang_supplier: true,
+    gudang_po: true,
+    gudang_distribusi: true,
+    gudang_opname: true,
+    gudang_kartu_stok: true,
     pengaturan: true,
     staf_audit: true,
   },
   cashier: {
     dashboard: false,
+    stok_menu: true,
     keuangan: false,
     transaksi: true,
     kasir: true,
     order_manual: true,
+    closing_shift: true,
+    closing_bookkeeping: true,
+    closing_so: true,
     dapur: false,
     antar: false,
     menu_kedai: true,
     inventory: false,
     opname_waste: false,
+    inventory_transfer: false,
+    inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_kategori: false,
+    gudang_supplier: false,
+    gudang_po: false,
+    gudang_distribusi: false,
+    gudang_opname: false,
+    gudang_kartu_stok: false,
     pengaturan: false,
     staf_audit: false,
   },
   warehouse: {
     dashboard: false,
+    stok_menu: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
     order_manual: false,
+    closing_shift: false,
+    closing_bookkeeping: false,
+    closing_so: false,
     dapur: false,
     antar: false,
     menu_kedai: false,
-    inventory: true,
-    opname_waste: true,
-    supplier_po: true,
+    inventory: false,
+    opname_waste: false,
+    inventory_transfer: false,
+    inventory_request: false,
+    supplier_po: false,
     gudang_umum: true,
+    gudang_kategori: true,
+    gudang_supplier: true,
+    gudang_po: true,
+    gudang_distribusi: true,
+    gudang_opname: true,
+    gudang_kartu_stok: true,
     pengaturan: false,
     staf_audit: false,
   },
   kitchen: {
     dashboard: false,
+    stok_menu: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
     order_manual: false,
+    closing_shift: false,
+    closing_bookkeeping: false,
+    closing_so: false,
     dapur: true,
     antar: false,
     menu_kedai: false,
     inventory: false,
     opname_waste: false,
+    inventory_transfer: false,
+    inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_kategori: false,
+    gudang_supplier: false,
+    gudang_po: false,
+    gudang_distribusi: false,
+    gudang_opname: false,
+    gudang_kartu_stok: false,
     pengaturan: false,
     staf_audit: false,
   },
   waiter: {
     dashboard: false,
+    stok_menu: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
     order_manual: false,
+    closing_shift: false,
+    closing_bookkeeping: false,
+    closing_so: false,
     dapur: false,
     antar: true,
     menu_kedai: false,
     inventory: false,
     opname_waste: false,
+    inventory_transfer: false,
+    inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_kategori: false,
+    gudang_supplier: false,
+    gudang_po: false,
+    gudang_distribusi: false,
+    gudang_opname: false,
+    gudang_kartu_stok: false,
     pengaturan: false,
     staf_audit: false,
   },
@@ -215,6 +347,23 @@ export function sanitizeCustomPermissions(
   return hasEntry ? cleaned : null;
 }
 
+const LEGACY_PERMISSION_FALLBACK: Partial<
+  Record<PermissionKey, PermissionKey>
+> = {
+  stok_menu: "dashboard",
+  closing_shift: "kasir",
+  closing_bookkeeping: "kasir",
+  closing_so: "kasir",
+  inventory_transfer: "inventory",
+  inventory_request: "inventory",
+  gudang_kategori: "gudang_umum",
+  gudang_supplier: "gudang_umum",
+  gudang_po: "gudang_umum",
+  gudang_distribusi: "gudang_umum",
+  gudang_opname: "gudang_umum",
+  gudang_kartu_stok: "gudang_umum",
+};
+
 export function hasUserPermission(
   role: UserRole,
   customPermissions: UserCustomPermissions | null | undefined,
@@ -225,6 +374,14 @@ export function hasUserPermission(
   }
   if (customPermissions && typeof customPermissions[permission] === "boolean") {
     return customPermissions[permission];
+  }
+  const legacyParent = LEGACY_PERMISSION_FALLBACK[permission];
+  if (
+    legacyParent &&
+    customPermissions &&
+    typeof customPermissions[legacyParent] === "boolean"
+  ) {
+    return customPermissions[legacyParent];
   }
   return ROLE_DEFAULT_PERMISSIONS[role][permission];
 }
@@ -249,11 +406,24 @@ export function getRequiredPermissionForPathname(
   if (
     normalized === "/kasir" ||
     normalized.startsWith("/kasir/") ||
-    normalized === "/closing-shift" ||
-    normalized.startsWith("/closing-shift/") ||
     normalized.startsWith("/struk/")
   ) {
     return "kasir";
+  }
+  if (
+    normalized === "/closing-shift/pembukuan" ||
+    normalized.startsWith("/closing-shift/pembukuan-")
+  ) {
+    return "closing_bookkeeping";
+  }
+  if (normalized === "/closing-shift/so-shift") {
+    return "closing_so";
+  }
+  if (
+    normalized === "/closing-shift" ||
+    normalized.startsWith("/closing-shift/")
+  ) {
+    return "closing_shift";
   }
   if (
     normalized === "/order-manual" ||
@@ -266,6 +436,12 @@ export function getRequiredPermissionForPathname(
   }
   if (normalized === "/antar" || normalized.startsWith("/antar/")) {
     return "antar";
+  }
+  if (
+    normalized === "/dashboard/stok-menu" ||
+    normalized.startsWith("/dashboard/stok-menu/")
+  ) {
+    return "stok_menu";
   }
   if (
     normalized === "/dashboard/keuangan" ||
@@ -288,10 +464,20 @@ export function getRequiredPermissionForPathname(
     return "menu_kedai";
   }
   if (
-    normalized === "/dashboard/inventory" ||
-    normalized.startsWith("/dashboard/inventory/") ||
     normalized === "/dashboard/transfer-stok" ||
     normalized.startsWith("/dashboard/transfer-stok/")
+  ) {
+    return "inventory_transfer";
+  }
+  if (
+    normalized === "/dashboard/request-barang" ||
+    normalized.startsWith("/dashboard/request-barang/")
+  ) {
+    return "inventory_request";
+  }
+  if (
+    normalized === "/dashboard/inventory" ||
+    normalized.startsWith("/dashboard/inventory/")
   ) {
     return "inventory";
   }
@@ -302,6 +488,42 @@ export function getRequiredPermissionForPathname(
     normalized.startsWith("/dashboard/waste/")
   ) {
     return "opname_waste";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/kategori" ||
+    normalized.startsWith("/dashboard/gudang-umum/kategori/")
+  ) {
+    return "gudang_kategori";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/supplier" ||
+    normalized.startsWith("/dashboard/gudang-umum/supplier/")
+  ) {
+    return "gudang_supplier";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/po" ||
+    normalized.startsWith("/dashboard/gudang-umum/po/")
+  ) {
+    return "gudang_po";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/distribusi" ||
+    normalized.startsWith("/dashboard/gudang-umum/distribusi/")
+  ) {
+    return "gudang_distribusi";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/opname" ||
+    normalized.startsWith("/dashboard/gudang-umum/opname/")
+  ) {
+    return "gudang_opname";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/kartu-stok" ||
+    normalized.startsWith("/dashboard/gudang-umum/kartu-stok/")
+  ) {
+    return "gudang_kartu_stok";
   }
   if (
     normalized === "/dashboard/gudang-umum" ||
@@ -357,7 +579,7 @@ export const ROLE_LABELS_ID: Record<UserRole, string> = {
 export const ROLE_DEFAULT_ROUTE: Record<UserRole, string> = {
   owner: "/dashboard",
   cashier: "/kasir",
-  warehouse: "/dashboard/inventory",
+  warehouse: "/dashboard/gudang-umum",
   kitchen: "/dapur",
   waiter: "/antar",
 };
@@ -533,8 +755,7 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
     normalized === "/dashboard/audit" ||
     normalized.startsWith("/dashboard/audit/") ||
     normalized === "/dashboard/gudang-umum" ||
-    normalized.startsWith("/dashboard/gudang-umum/") ||
-    normalized === "/dashboard/inventory/tambah"
+    normalized.startsWith("/dashboard/gudang-umum/")
   );
 }
 
@@ -596,11 +817,20 @@ export function getDefaultRouteForUser(
     return roleDefault;
   }
   const candidates = [
+    "/dashboard/gudang-umum",
+    "/dashboard/gudang-umum/kategori",
+    "/dashboard/gudang-umum/supplier",
+    "/dashboard/gudang-umum/po",
+    "/dashboard/gudang-umum/distribusi",
+    "/dashboard/gudang-umum/opname",
+    "/dashboard/gudang-umum/kartu-stok",
     "/kasir",
     "/order-manual",
     "/dapur",
     "/antar",
     "/dashboard/inventory",
+    "/dashboard/transfer-stok",
+    "/dashboard/request-barang",
     "/dashboard/opname",
     "/dashboard/supplier",
     "/dashboard",

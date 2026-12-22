@@ -1075,6 +1075,26 @@ export function CustomerOrderExperience({
     );
   }
 
+  if (!data.outlet.isShiftOpen) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#F5F6F8] px-4 py-8">
+        <Card className="w-full max-w-md border-amber-300 bg-white shadow-lg">
+          <CardHeader className="text-center space-y-2">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+              <Clock className="h-7 w-7" />
+            </div>
+            <CardTitle className="text-xl font-extrabold text-slate-900">
+              {data.outlet.name} Sedang Tutup Shift
+            </CardTitle>
+            <CardDescription className="text-sm text-slate-600">
+              Pesanan meja untuk sementara dinonaktifkan karena kasir belum membuka shift / menginput Kas Awal. Silakan hubungi kasir atau coba beberapa saat lagi.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </main>
+    );
+  }
+
   // ==========================================================================
   // TAMPILAN 3A-0: LANDING PAGE SEBELUM PILIH MENU
   // ==========================================================================

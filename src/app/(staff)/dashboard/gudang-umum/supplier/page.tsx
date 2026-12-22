@@ -4,6 +4,6 @@ import { getCentralSuppliersAndPosData } from "@/server/central-warehouse";
 export const dynamic = "force-dynamic";
 
 export default async function GudangUmumSupplierPage() {
-  const data = await getCentralSuppliersAndPosData();
-  return <CentralSupplierPoManager initialData={data} />;
+  const data = await getCentralSuppliersAndPosData({ scope: "suppliers" });
+  return <CentralSupplierPoManager initialData={data} mode="suppliers" />;
 }

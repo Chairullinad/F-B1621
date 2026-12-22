@@ -14,6 +14,7 @@ import {
   calculateDiscountAmount,
   calculateOrderTotals,
   formatRupiah,
+  validateSplitPayment,
   type TaxAndServiceConfig,
 } from "@/lib/money";
 import {
@@ -96,11 +97,13 @@ const baseManualOrderSchema = z.object({
 });
 
 const createManualOrderSchema = baseManualOrderSchema.extend({
-  paymentMethod: z.enum(["cash", "qris"]),
+  paymentMethod: z.enum(["cash", "qris", "split"]),
   amountReceived: z
     .number()
     .int("Nominal uang diterima harus bilangan bulat Rupiah.")
     .min(0),
+  splitCashAmount: z.number().int().min(0).optional(),
+  splitQrisAmount: z.number().int().min(0).optional(),
   isEntertain: z.boolean().optional().default(false),
   entertainReason: z.string().trim().max(240).optional().default(""),
 });
@@ -146,6 +149,7 @@ export interface ManualOrderWorkspaceData {
   outlet: {
     id: string;
     name: string;
+    isShiftOpen: boolean;
     taxConfig: TaxAndServiceConfig;
     maxCashierDiscountPercent: number | null;
     maxCashierDiscountAmount: number | null;
@@ -268,7 +272,7 @@ export async function getManualOrderWorkspaceData(
       admin
         .from("outlets")
         .select(
-          "id, name, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
+          "id, name, is_shift_open, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
         )
         .eq("id", staff.outletId)
         .single(),
@@ -348,7 +352,17 @@ export async function getManualOrderWorkspaceData(
     };
   }
 
-  const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
+  const rawOutletRes = outletRes.error
+    ? await admin
+        .from("outlets")
+        .select(
+          "id, name, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
+        )
+        .eq("id", staff.outletId)
+        .single()
+    : outletRes;
+
+  const rawOutlet = (rawOutletRes.data ?? {}) as Record<string, unknown>;
 
   return {
     staff: {
@@ -360,6 +374,11 @@ export async function getManualOrderWorkspaceData(
     outlet: {
       id: String(rawOutlet.id ?? staff.outletId),
       name: String(rawOutlet.name ?? "1621 GROUP"),
+      isShiftOpen:
+        rawOutlet.is_shift_open === undefined ||
+        rawOutlet.is_shift_open === null
+          ? true
+          : Boolean(rawOutlet.is_shift_open),
       taxConfig: {
         taxEnabled: Boolean(rawOutlet.tax_enabled),
         taxPercent:
@@ -834,6 +853,8 @@ export async function createManualCashierOrderAction(rawInput: {
   discountReason?: string;
   paymentMethod: PaymentMethod;
   amountReceived: number;
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   idempotencyKey: string;
   isEntertain?: boolean;
   entertainReason?: string;
@@ -864,6 +885,8 @@ export async function createManualCashierOrderAction(rawInput: {
     discountReason,
     paymentMethod,
     amountReceived,
+    splitCashAmount,
+    splitQrisAmount,
     idempotencyKey,
     isEntertain,
     entertainReason,
@@ -888,6 +911,18 @@ export async function createManualCashierOrderAction(rawInput: {
   const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
 
   const admin = createSupabaseAdminClient();
+  const { data: shiftOutletRow } = await admin
+    .from("outlets")
+    .select("is_shift_open")
+    .eq("id", staff.outletId)
+    .maybeSingle();
+  if (shiftOutletRow && shiftOutletRow.is_shift_open === false) {
+    return {
+      ok: false,
+      message:
+        "Shift kasir sedang ditutup. Input & simpan Kas Awal di menu Closing Shift terlebih dahulu untuk membuka pesanan.",
+    };
+  }
   await admin.rpc("set_audit_context", {
     p_user_id: staff.userId,
     p_role: staff.role,
@@ -930,15 +965,33 @@ export async function createManualCashierOrderAction(rawInput: {
   }
 
   const { totals } = draftRes.draft;
-  const effectiveReceived = isEntertain
+  let effectiveReceived = isEntertain
     ? 0
     : paymentMethod === "qris"
       ? totals.total
       : amountReceived;
   let changeAmount = 0;
+  let resolvedSplit: {
+    cashAmount: number;
+    cashReceived: number;
+    qrisAmount: number;
+    changeAmount: number;
+  } | null = null;
   if (!isEntertain) {
     try {
-      changeAmount = calculateCashChange(totals.total, effectiveReceived);
+      if (paymentMethod === "split") {
+        resolvedSplit = validateSplitPayment({
+          total: totals.total,
+          cashAmount: splitCashAmount ?? 0,
+          cashReceived: amountReceived,
+          qrisAmount: splitQrisAmount ?? 0,
+        });
+        effectiveReceived =
+          resolvedSplit.cashReceived + resolvedSplit.qrisAmount;
+        changeAmount = resolvedSplit.changeAmount;
+      } else {
+        changeAmount = calculateCashChange(totals.total, effectiveReceived);
+      }
     } catch (err) {
       return {
         ok: false,
@@ -1030,17 +1083,21 @@ export async function createManualCashierOrderAction(rawInput: {
       return { ok: true };
     }
 
-    const { error: payInsErr } = await admin.from("payments").insert({
-      order_id: orderId,
-      method: paymentMethod,
-      amount_received: effectiveReceived,
-      change_amount: changeAmount,
-      created_by: staff.userId,
-    });
+    const { data: insertedPay, error: payInsErr } = await admin
+      .from("payments")
+      .insert({
+        order_id: orderId,
+        method: paymentMethod,
+        amount_received: effectiveReceived,
+        change_amount: changeAmount,
+        created_by: staff.userId,
+      })
+      .select("id")
+      .maybeSingle();
 
     if (payInsErr) {
       if (
-        paymentMethod === "qris" &&
+        (paymentMethod === "qris" || paymentMethod === "split") &&
         payInsErr.message.includes("payment_method")
       ) {
         await admin.from("payments").insert({
@@ -1056,6 +1113,56 @@ export async function createManualCashierOrderAction(rawInput: {
           message: `Gagal mencatat pembayaran: ${payInsErr.message}`,
         };
       }
+    }
+
+    if (paymentMethod === "split" && resolvedSplit) {
+      try {
+        await admin.from("payment_splits").insert([
+          {
+            payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+            order_id: orderId,
+            outlet_id: staff.outletId,
+            method: "cash",
+            amount: resolvedSplit.cashAmount,
+            amount_received: resolvedSplit.cashReceived,
+            change_amount: resolvedSplit.changeAmount,
+            created_by: staff.userId,
+          },
+          {
+            payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+            order_id: orderId,
+            outlet_id: staff.outletId,
+            method: "qris",
+            amount: resolvedSplit.qrisAmount,
+            amount_received: resolvedSplit.qrisAmount,
+            change_amount: 0,
+            created_by: staff.userId,
+          },
+        ]);
+      } catch {
+        // Abaikan jika tabel payment_splits belum dimigrasi
+      }
+      await admin.from("audit_logs").insert({
+        outlet_id: staff.outletId,
+        user_id: staff.userId,
+        role: staff.role,
+        device,
+        ip,
+        action: "payment.split_recorded",
+        entity: "orders",
+        entity_id: orderId,
+        before: { status: "pending" },
+        after: {
+          status: "paid",
+          payment_method: "split",
+          cash_amount: resolvedSplit.cashAmount,
+          qris_amount: resolvedSplit.qrisAmount,
+          verified_by: staff.fullName,
+        },
+        reason: `Order manual Split #${orderNo} (a.n. ${customerName}): Tunai ${formatRupiah(resolvedSplit.cashAmount)} + QRIS ${formatRupiah(resolvedSplit.qrisAmount)}`,
+        prev_hash: "",
+        hash: "",
+      });
     }
 
     if (paymentMethod === "qris") {
@@ -1091,6 +1198,8 @@ export async function createManualCashierOrderAction(rawInput: {
       orderNo,
       orderTotal: totals.total,
       paymentMethod,
+      splitCashAmount: resolvedSplit?.cashAmount,
+      splitQrisAmount: resolvedSplit?.qrisAmount,
       actorUserId: staff.userId,
       isEntertain,
       entertainReason: isEntertain ? entertainReasonClean : null,
@@ -1217,6 +1326,18 @@ export async function createOpenBillOrderAction(rawInput: {
   const device = hdrs.get("user-agent") ?? "cashier-manual-pos";
 
   const admin = createSupabaseAdminClient();
+  const { data: shiftOutletRow } = await admin
+    .from("outlets")
+    .select("is_shift_open")
+    .eq("id", staff.outletId)
+    .maybeSingle();
+  if (shiftOutletRow && shiftOutletRow.is_shift_open === false) {
+    return {
+      ok: false,
+      message:
+        "Shift kasir sedang ditutup. Input & simpan Kas Awal di menu Closing Shift terlebih dahulu untuk membuka Open Bill.",
+    };
+  }
   await admin.rpc("set_audit_context", {
     p_user_id: staff.userId,
     p_role: staff.role,

@@ -504,9 +504,10 @@ export function CashierWorkspace({
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() =>
     isAudioContextUnlocked()
   );
-  const [selectedPayMethod, setSelectedPayMethod] = useState<"cash" | "qris">(
-    () =>
-      initialData.pendingOrders[0]?.paymentChoice === "qris" ? "qris" : "cash"
+  const [selectedPayMethod, setSelectedPayMethod] = useState<
+    "cash" | "qris" | "split"
+  >(() =>
+    initialData.pendingOrders[0]?.paymentChoice === "qris" ? "qris" : "cash"
   );
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -524,8 +525,10 @@ export function CashierWorkspace({
     "payment" | "revision" | "rebill" | "discount" | "entertain" | "cancel"
   >("payment");
 
-  // State pembayaran tunai
+  // State pembayaran tunai & split (tunai + QRIS)
   const [cashReceivedInput, setCashReceivedInput] = useState<string>("");
+  const [splitCashInput, setSplitCashInput] = useState<string>("");
+  const [splitQrisInput, setSplitQrisInput] = useState<string>("");
 
   // State Entertain (Menu Gratis)
   const [entertainReason, setEntertainReason] = useState<string>("");
@@ -1265,12 +1268,29 @@ export function CashierWorkspace({
     return clean ? Number(clean) : 0;
   }, [cashReceivedInput]);
 
+  const parsedSplitCash = useMemo(() => {
+    const clean = splitCashInput.replace(/[^\d]/g, "");
+    return clean ? Number(clean) : 0;
+  }, [splitCashInput]);
+
+  const parsedSplitQris = useMemo(() => {
+    const clean = splitQrisInput.replace(/[^\d]/g, "");
+    return clean ? Number(clean) : 0;
+  }, [splitQrisInput]);
+
   const cashShortfall = selectedOrder
     ? Math.max(0, selectedOrder.total - parsedCashReceived)
     : 0;
   const cashChangePreview = selectedOrder
     ? Math.max(0, parsedCashReceived - selectedOrder.total)
     : 0;
+  const splitInvalid = selectedOrder
+    ? parsedSplitCash <= 0 ||
+      parsedSplitQris <= 0 ||
+      parsedSplitCash + parsedSplitQris !== selectedOrder.total ||
+      parsedCashReceived < parsedSplitCash
+    : true;
+  const splitChangePreview = Math.max(0, parsedCashReceived - parsedSplitCash);
 
   async function handleVerifyQrisPayment() {
     if (!selectedOrder) return;
@@ -1315,6 +1335,41 @@ export function CashierWorkspace({
         expectedVersion: selectedOrder.version,
         method: "cash",
         amountReceived: parsedCashReceived,
+      });
+      let extraPrintNote = "";
+      if (res.ok && res.orderId) {
+        const autoRes = await printController.dispatchAutoPrint({
+          orderId: res.orderId,
+          trigger: "cashier_paid",
+        });
+        if (autoRes.summaryText) {
+          extraPrintNote = ` • ${autoRes.summaryText}`;
+        }
+      }
+      setFeedback({
+        type: res.ok ? "success" : "error",
+        text: `${res.message}${extraPrintNote}`,
+      });
+      router.refresh();
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleAcceptSplitPayment() {
+    if (!selectedOrder) return;
+    acknowledgeIncomingOrder(selectedOrder.id);
+    setIsSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await processOrderPaymentAction({
+        orderId: selectedOrder.id,
+        expectedVersion: selectedOrder.version,
+        method: "split",
+        amountReceived: parsedCashReceived + parsedSplitQris,
+        splitCashAmount: parsedSplitCash,
+        splitCashReceived: parsedCashReceived,
+        splitQrisAmount: parsedSplitQris,
       });
       let extraPrintNote = "";
       if (res.ok && res.orderId) {
@@ -2510,10 +2565,10 @@ export function CashierWorkspace({
                           </Badge>
                         </div>
 
-                        <div className="flex gap-2">
+                        <div className="grid grid-cols-3 gap-2">
                           <Button
                             type="button"
-                            className="min-h-[44px] flex-1"
+                            className="min-h-[44px]"
                             variant={
                               selectedPayMethod === "cash"
                                 ? "default"
@@ -2526,7 +2581,7 @@ export function CashierWorkspace({
                           </Button>
                           <Button
                             type="button"
-                            className="min-h-[44px] flex-1"
+                            className="min-h-[44px]"
                             variant={
                               selectedPayMethod === "qris"
                                 ? "default"
@@ -2536,6 +2591,27 @@ export function CashierWorkspace({
                           >
                             <QrCode className="mr-1.5 h-4 w-4" />
                             QRIS di Meja
+                          </Button>
+                          <Button
+                            type="button"
+                            className="min-h-[44px]"
+                            variant={
+                              selectedPayMethod === "split"
+                                ? "default"
+                                : "outline"
+                            }
+                            onClick={() => {
+                              const halfCash = Math.floor(
+                                selectedOrder.total / 2
+                              );
+                              const remQris = selectedOrder.total - halfCash;
+                              setSplitCashInput(String(halfCash));
+                              setSplitQrisInput(String(remQris));
+                              setCashReceivedInput(String(halfCash));
+                              setSelectedPayMethod("split");
+                            }}
+                          >
+                            Split (Tunai+QRIS)
                           </Button>
                         </div>
 
@@ -2662,6 +2738,87 @@ export function CashierWorkspace({
                             </Button>
                           </div>
                         )}
+                        {selectedPayMethod === "split" && (
+                          <div className="space-y-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/30 p-3">
+                            <p className="text-xs font-bold text-sky-900 dark:text-sky-200">
+                              Split Pembayaran dalam 1 Bill (Total{" "}
+                              {formatRupiah(selectedOrder.total)})
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-slate-300">
+                                  Porsi Tunai (Rp)
+                                </label>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  value={splitCashInput}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const num = Number(raw.replace(/[^\d]/g, "") || 0);
+                                    setSplitCashInput(raw);
+                                    setSplitQrisInput(
+                                      String(Math.max(0, selectedOrder.total - num))
+                                    );
+                                    setCashReceivedInput(raw);
+                                  }}
+                                  className="min-h-11 bg-white dark:bg-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-slate-300">
+                                  Porsi QRIS (Rp)
+                                </label>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  value={splitQrisInput}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const num = Number(raw.replace(/[^\d]/g, "") || 0);
+                                    const cashRem = Math.max(0, selectedOrder.total - num);
+                                    setSplitQrisInput(raw);
+                                    setSplitCashInput(String(cashRem));
+                                    setCashReceivedInput(String(cashRem));
+                                  }}
+                                  className="min-h-11 bg-white dark:bg-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-slate-300">
+                                  Uang Tunai Diterima (Rp)
+                                </label>
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  value={cashReceivedInput}
+                                  onChange={(e) =>
+                                    setCashReceivedInput(e.target.value)
+                                  }
+                                  className="min-h-11 bg-white dark:bg-slate-900"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span
+                                className={
+                                  parsedSplitCash + parsedSplitQris ===
+                                    selectedOrder.total &&
+                                  parsedSplitCash > 0 &&
+                                  parsedSplitQris > 0
+                                    ? "font-bold text-emerald-700"
+                                    : "font-bold text-rose-600"
+                                }
+                              >
+                                Gabungan: {formatRupiah(parsedSplitCash + parsedSplitQris)} /{" "}
+                                {formatRupiah(selectedOrder.total)}
+                              </span>
+                              <span className="font-bold text-slate-700 dark:text-slate-200">
+                                Kembalian Tunai: {formatRupiah(splitChangePreview)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {selectedPayMethod === "qris" ? (
@@ -2676,6 +2833,20 @@ export function CashierWorkspace({
                             {isSubmitting
                               ? "Memproses Pembayaran..."
                               : `Pembayaran Sesuai — Terima QRIS (${selectedOrder.tableName} • ${formatRupiah(selectedOrder.total)})`}
+                          </span>
+                        </Button>
+                      ) : selectedPayMethod === "split" ? (
+                        <Button
+                          type="button"
+                          disabled={isSubmitting || splitInvalid}
+                          onClick={handleAcceptSplitPayment}
+                          className="h-auto min-h-12 w-full whitespace-normal bg-emerald-700 px-4 py-2.5 text-center text-sm font-bold leading-snug text-white hover:bg-emerald-800 sm:text-base"
+                        >
+                          <CheckCircle2 className="mr-2 h-5 w-5 shrink-0" />
+                          <span>
+                            {isSubmitting
+                              ? "Memproses Split..."
+                              : `Terima Split Pembayaran (Tunai ${formatRupiah(parsedSplitCash)} + QRIS ${formatRupiah(parsedSplitQris)})`}
                           </span>
                         </Button>
                       ) : (

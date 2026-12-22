@@ -5,7 +5,7 @@ import {
   ArrowDownCircle,
   ArrowUpCircle,
   Ban,
-  BookOpen,
+  ClipboardList,
   LayoutGrid,
   ShoppingBag,
   Wallet,
@@ -17,6 +17,9 @@ export type ClosingShiftView =
   | "pemasukan"
   | "pengeluaran"
   | "pembukuan"
+  | "pembukuan-masuk"
+  | "pembukuan-keluar"
+  | "so-shift"
   | "penjualan"
   | "pembatalan";
 
@@ -32,19 +35,19 @@ export const CLOSING_SHIFT_SUBMENU_TABS: ReadonlyArray<{
     label: "Kas Awal, Kas Akhir & Penutup",
   },
   {
-    key: "pemasukan",
-    href: "/closing-shift/pemasukan",
-    label: "Pemasukan Kas",
+    key: "pembukuan-masuk",
+    href: "/closing-shift/pembukuan-masuk",
+    label: "Pembukuan Uang Masuk",
   },
   {
-    key: "pengeluaran",
-    href: "/closing-shift/pengeluaran",
-    label: "Pengeluaran Kas",
+    key: "pembukuan-keluar",
+    href: "/closing-shift/pembukuan-keluar",
+    label: "Pembukuan Uang Keluar",
   },
   {
-    key: "pembukuan",
-    href: "/closing-shift/pembukuan",
-    label: "Input Pembukuan",
+    key: "so-shift",
+    href: "/closing-shift/so-shift",
+    label: "SO Shift",
   },
   {
     key: "penjualan",
@@ -65,11 +68,15 @@ function renderSubmenuIcon(key: ClosingShiftView) {
     case "kas":
       return <Wallet className="h-4 w-4" />;
     case "pemasukan":
+    case "pembukuan-masuk":
       return <ArrowDownCircle className="h-4 w-4" />;
     case "pengeluaran":
+    case "pembukuan-keluar":
       return <ArrowUpCircle className="h-4 w-4" />;
+    case "so-shift":
+      return <ClipboardList className="h-4 w-4" />;
     case "pembukuan":
-      return <BookOpen className="h-4 w-4" />;
+      return <ArrowDownCircle className="h-4 w-4" />;
     case "penjualan":
       return <ShoppingBag className="h-4 w-4" />;
     case "pembatalan":

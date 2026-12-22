@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { Download, FileSpreadsheet, History, Search, User } from "lucide-react";
+import { TablePagination } from "@/components/shared/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -9,7 +11,7 @@ import {
   formatStockQty,
   OUTLET_MOVEMENT_LABELS,
 } from "@/lib/central-warehouse";
-import { formatDateTimeWIB } from "@/lib/datetime";
+import { formatDateTimeWIB, toWibDateString } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
 
 export interface StockCardRowItem {
@@ -36,6 +38,8 @@ export function StockCardViewer({
   scope,
   ingredients,
   movements,
+  initialStartDate = "",
+  initialEndDate = "",
 }: {
   title: string;
   subtitle: string;
@@ -47,12 +51,40 @@ export function StockCardViewer({
     current_stock: number;
   }>;
   movements: StockCardRowItem[];
+  initialStartDate?: string;
+  initialEndDate?: string;
 }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const todayWib = React.useMemo(() => toWibDateString(), []);
   const [search, setSearch] = React.useState("");
   const [selectedIng, setSelectedIng] = React.useState("all");
   const [selectedType, setSelectedType] = React.useState("all");
-  const [startDate, setStartDate] = React.useState("");
-  const [endDate, setEndDate] = React.useState("");
+  const [startDate, setStartDate] = React.useState(initialStartDate);
+  const [endDate, setEndDate] = React.useState(initialEndDate);
+  const [pageSize, setPageSize] = React.useState<number>(5);
+  const [currentPage, setCurrentPage] = React.useState<number>(1);
+
+  React.useEffect(() => {
+    setStartDate(initialStartDate);
+    setEndDate(initialEndDate);
+  }, [initialStartDate, initialEndDate]);
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [search, selectedIng, selectedType, startDate, endDate]);
+
+  function applyServerDateFilter(start: string, end: string, showAll = false) {
+    setCurrentPage(1);
+    const params = new URLSearchParams();
+    if (showAll) {
+      params.set("all", "1");
+    } else {
+      if (start) params.set("startDate", start);
+      if (end) params.set("endDate", end);
+    }
+    router.push(`${pathname}?${params.toString()}`);
+  }
 
   const labelMap: Record<string, string> =
     scope === "central" ? CENTRAL_MOVEMENT_LABELS : OUTLET_MOVEMENT_LABELS;
@@ -85,6 +117,11 @@ export function StockCardViewer({
       );
     });
   }, [movements, search, selectedIng, selectedType, startDate, endDate]);
+
+  const paginated = React.useMemo(() => {
+    const start = (Math.max(1, currentPage) - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, currentPage, pageSize]);
 
   function exportCsv() {
     const header = [
@@ -199,19 +236,43 @@ export function StockCardViewer({
               </option>
             ))}
           </select>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="min-h-[44px] text-xs"
+              className="min-h-[44px] w-36 text-xs"
             />
             <Input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="min-h-[44px] text-xs"
+              className="min-h-[44px] w-36 text-xs"
             />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => applyServerDateFilter(startDate, endDate)}
+              className="min-h-[44px] text-xs font-bold"
+            >
+              Filter
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => applyServerDateFilter(todayWib, todayWib)}
+              className="min-h-[44px] text-xs font-bold"
+            >
+              Hari Ini
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => applyServerDateFilter("", "", true)}
+              className="min-h-[44px] text-xs font-bold text-slate-600"
+            >
+              Semua
+            </Button>
           </div>
         </div>
 
@@ -232,14 +293,14 @@ export function StockCardViewer({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filtered.length === 0 ? (
+              {paginated.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-slate-400">
                     Belum ada riwayat Kartu Stok untuk filter ini.
                   </td>
                 </tr>
               ) : (
-                filtered.map((m) => {
+                paginated.map((m) => {
                   const isIn = m.qty_delta > 0;
                   return (
                     <tr
@@ -302,6 +363,14 @@ export function StockCardViewer({
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalItems={filtered.length}
+          pageSize={pageSize}
+          onPageSizeChange={setPageSize}
+          currentPage={currentPage}
+          onPageChange={setCurrentPage}
+          itemLabel="riwayat kartu stok"
+        />
       </div>
     </div>
   );

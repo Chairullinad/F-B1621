@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ClipboardCheck, FileSpreadsheet, ShieldAlert, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { TablePagination } from "@/components/shared/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatStockQty } from "@/lib/central-warehouse";
@@ -29,6 +30,19 @@ export function CentralOpnameManager({
   const [notes, setNotes] = React.useState("");
   const [physicalMap, setPhysicalMap] = React.useState<Record<string, string>>(
     () => ({})
+  );
+  const [ingPageSize, setIngPageSize] = React.useState<number>(5);
+  const [ingPage, setIngPage] = React.useState<number>(1);
+  const [opPageSize, setOpPageSize] = React.useState<number>(5);
+  const [opPage, setOpPage] = React.useState<number>(1);
+
+  const paginatedIngredients = initialData.ingredients.slice(
+    (ingPage - 1) * ingPageSize,
+    ingPage * ingPageSize
+  );
+  const paginatedOpnames = initialData.opnames.slice(
+    (opPage - 1) * opPageSize,
+    opPage * opPageSize
   );
 
   function handleSubmitOpname(e: React.FormEvent) {
@@ -156,7 +170,7 @@ export function CentralOpnameManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.ingredients.map((item) => (
+              {paginatedIngredients.map((item) => (
                 <tr key={item.id}>
                   <td className="px-3 py-2.5 font-bold">
                     {item.name}
@@ -193,6 +207,14 @@ export function CentralOpnameManager({
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalItems={initialData.ingredients.length}
+          pageSize={ingPageSize}
+          onPageSizeChange={setIngPageSize}
+          currentPage={ingPage}
+          onPageChange={setIngPage}
+          itemLabel="barang gudang umum"
+        />
       </form>
 
       {/* Riwayat & Approval SO Gudang Umum */}
@@ -201,13 +223,13 @@ export function CentralOpnameManager({
           Riwayat Stock Opname Gudang Umum
         </h2>
 
-        {initialData.opnames.length === 0 ? (
+        {paginatedOpnames.length === 0 ? (
           <div className="py-8 text-center text-sm text-slate-400">
             Belum ada riwayat Stock Opname Gudang Umum.
           </div>
         ) : (
           <div className="space-y-3">
-            {initialData.opnames.map((op) => (
+            {paginatedOpnames.map((op) => (
               <div
                 key={op.id}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
@@ -336,6 +358,14 @@ export function CentralOpnameManager({
             ))}
           </div>
         )}
+        <TablePagination
+          totalItems={initialData.opnames.length}
+          pageSize={opPageSize}
+          onPageSizeChange={setOpPageSize}
+          currentPage={opPage}
+          onPageChange={setOpPage}
+          itemLabel="riwayat stock opname"
+        />
       </div>
     </div>
   );

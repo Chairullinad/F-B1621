@@ -318,7 +318,12 @@ export function buildOrderReceiptPreviewLines(
   const waktuWib = formatDateTimeWIB(receipt.paidAt ?? receipt.createdAt);
   const tableOrType =
     receipt.orderType === "takeaway" ? "Takeaway / Bungkus" : receipt.tableName;
-  const paymentLabel = receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI";
+  const paymentLabel =
+    receipt.paymentMethod === "split"
+      ? "SPLIT (TUNAI+QRIS)"
+      : receipt.paymentMethod === "qris"
+        ? "QRIS"
+        : "TUNAI";
   const isCompact = options.printTemplate === "compact";
 
   const pushLines = (items: string[], kind: EscPosPreviewLineKind) => {
@@ -431,7 +436,13 @@ export function buildOrderReceiptPreviewLines(
     } else {
       pushLines(
         formatEscPosColumns(
-          `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
+          `Bayar (${
+            receipt.paymentMethod === "split"
+              ? "Split Tunai+QRIS"
+              : receipt.paymentMethod === "qris"
+                ? "QRIS"
+                : "Tunai"
+          })`,
           formatRupiah(receipt.amountReceived),
           width
         ),
@@ -597,7 +608,12 @@ export function buildOrderReceiptEscPosBytes(
   const waktuWib = formatDateTimeWIB(receipt.paidAt ?? receipt.createdAt);
   const tableOrType =
     receipt.orderType === "takeaway" ? "Takeaway / Bungkus" : receipt.tableName;
-  const paymentLabel = receipt.paymentMethod === "qris" ? "QRIS" : "TUNAI";
+  const paymentLabel =
+    receipt.paymentMethod === "split"
+      ? "SPLIT (TUNAI+QRIS)"
+      : receipt.paymentMethod === "qris"
+        ? "QRIS"
+        : "TUNAI";
   const isCompact = options.printTemplate === "compact";
 
   builder.appendBytes(CMD_INIT).appendBytes(CMD_SIZE_NORMAL);
@@ -698,7 +714,13 @@ export function buildOrderReceiptEscPosBytes(
       });
     } else {
       builder.appendColumns(
-        `Bayar (${receipt.paymentMethod === "qris" ? "QRIS" : "Tunai"})`,
+        `Bayar (${
+          receipt.paymentMethod === "split"
+            ? "Split Tunai+QRIS"
+            : receipt.paymentMethod === "qris"
+              ? "QRIS"
+              : "Tunai"
+        })`,
         formatRupiah(receipt.amountReceived),
         width
       );

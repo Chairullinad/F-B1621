@@ -17,22 +17,34 @@ export type OrderStatus =
   | "served"
   | "expired"
   | "cancelled";
-export type PaymentMethod = "cash" | "qris";
+export type PaymentMethod = "cash" | "qris" | "split";
 export type RefundReasonCategory = "outlet_fault" | "other";
 
 export type PermissionKey =
   | "dashboard"
+  | "stok_menu"
   | "keuangan"
   | "transaksi"
   | "kasir"
   | "order_manual"
+  | "closing_shift"
+  | "closing_bookkeeping"
+  | "closing_so"
   | "dapur"
   | "antar"
   | "menu_kedai"
   | "inventory"
   | "opname_waste"
+  | "inventory_transfer"
+  | "inventory_request"
   | "supplier_po"
   | "gudang_umum"
+  | "gudang_kategori"
+  | "gudang_supplier"
+  | "gudang_po"
+  | "gudang_distribusi"
+  | "gudang_opname"
+  | "gudang_kartu_stok"
   | "pengaturan"
   | "staf_audit";
 
@@ -88,6 +100,13 @@ export interface OutletRow {
   qris_merchant_name: string | null;
   max_cashier_discount_percent: number | null;
   max_cashier_discount_amount: number | null;
+  is_shift_open?: boolean;
+  shift_opened_at?: string | null;
+  shift_opened_by?: string | null;
+  shift_opened_by_name?: string | null;
+  shift_closed_at?: string | null;
+  shift_closed_by?: string | null;
+  shift_closed_by_name?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -132,6 +151,8 @@ export interface ProductRow {
   price: number;
   emoji?: string;
   cogs_estimate?: number;
+  linked_ingredient_id?: string | null;
+  stock_qty?: number | null;
   image_url: string | null;
   is_available: boolean;
   is_active: boolean;
@@ -268,6 +289,19 @@ export interface PaymentRow {
   created_at: string;
 }
 
+export interface PaymentSplitRow {
+  id: string;
+  outlet_id: string;
+  payment_id: string;
+  order_id: string;
+  method: "cash" | "qris";
+  amount: number;
+  amount_received: number;
+  change_amount: number;
+  created_by: string;
+  created_at: string;
+}
+
 export interface RefundRow {
   id: string;
   order_id: string;
@@ -323,12 +357,14 @@ export interface IngredientRow {
   unit: IngredientUnit;
   current_stock: number;
   min_stock: number;
+  max_stock?: number;
   unit_cost: number;
   purchase_price?: number;
   purchase_discount?: number;
   shipping_cost?: number;
   ppn_amount?: number;
   selling_price?: number;
+  loss_tolerance_percent?: number;
   storage_stock: IngredientStorageStock;
   is_active: boolean;
   created_at: string;
@@ -604,12 +640,14 @@ export interface CentralIngredientRow {
   unit: IngredientUnit;
   current_stock: number;
   min_stock: number;
+  max_stock?: number;
   unit_cost: number;
   purchase_price?: number;
   purchase_discount?: number;
   shipping_cost?: number;
   ppn_amount?: number;
   selling_price?: number;
+  loss_tolerance_percent?: number;
   notes: string | null;
   is_active: boolean;
   created_by: string | null;

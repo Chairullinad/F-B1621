@@ -8,10 +8,13 @@ import {
   BookOpen,
   CalendarRange,
   ClipboardCheck,
+  ClipboardList,
   Clock,
   Edit3,
   FileText,
   History,
+  Lock,
+  LockOpen,
   Plus,
   Printer,
   RefreshCw,
@@ -26,6 +29,8 @@ import {
   ClosingShiftSubmenuNav,
   type ClosingShiftView,
 } from "@/components/closing-shift/closing-shift-submenu-nav";
+import { TablePagination } from "@/components/shared/table-pagination";
+import { formatStockQty, roundStockQty } from "@/lib/central-warehouse";
 import { toast } from "sonner";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { MenuSalesReportCard } from "@/components/shared/menu-sales-report-card";
@@ -92,6 +97,7 @@ import {
   getTransferBookkeepingByRangeAction,
   saveShiftClosingReportAction,
   saveShiftDraftAction,
+  submitShiftStockOpnameAction,
   updateBookkeepingEntryAction,
   type SavedShiftClosingReport,
   type ShiftCashIncomeItem,
@@ -254,10 +260,36 @@ export function ClosingShiftWorkspace({
     initialData.bookkeepingRange.endDate
   );
   const [isLoadingTfRange, setIsLoadingTfRange] = React.useState(false);
-  const [newBkDirection, setNewBkDirection] =
-    React.useState<BookkeepingDirection>("expense");
+  const [newBkDirection, setNewBkDirection] = React.useState<BookkeepingDirection>(
+    activeView === "pembukuan-masuk" ? "income" : "expense"
+  );
   const [newBkMethod, setNewBkMethod] =
     React.useState<BookkeepingMethod>("transfer");
+  const [isShiftOpen, setIsShiftOpen] = React.useState<boolean>(
+    initialData.outlet.isShiftOpen
+  );
+  const [soCounts, setSoCounts] = React.useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const item of initialData.shiftOpnameItems ?? []) {
+      map[item.id] = String(item.currentStock);
+    }
+    return map;
+  });
+  const [soSearch, setSoSearch] = React.useState("");
+  const [soNotes, setSoNotes] = React.useState("");
+  const [soPageSize, setSoPageSize] = React.useState<number>(5);
+  const [soPage, setSoPage] = React.useState<number>(1);
+  const [isSavingSo, setIsSavingSo] = React.useState(false);
+
+  React.useEffect(() => {
+    if (activeView === "pembukuan-masuk") {
+      setNewBkDirection("income");
+      setNewTfCategory(BOOKKEEPING_INCOME_CATEGORIES[0]);
+    } else if (activeView === "pembukuan-keluar") {
+      setNewBkDirection("expense");
+      setNewTfCategory("");
+    }
+  }, [activeView]);
 
   // Riwayat Pemasukan & Pengeluaran Kas Shift dengan filter tanggal WIB (default: Hari Ini)
   const [closedAdjustmentShifts, setClosedAdjustmentShifts] = React.useState<
@@ -417,10 +449,38 @@ export function ClosingShiftWorkspace({
     [expenses, expenseCategories]
   );
 
+  const filteredBookkeepingEntries = React.useMemo(() => {
+    if (activeView === "pembukuan-masuk") {
+      return bookkeepingEntries.filter(
+        (e) => e.direction === "income" || e.direction === "capital"
+      );
+    }
+    if (activeView === "pembukuan-keluar") {
+      return bookkeepingEntries.filter((e) => e.direction === "expense");
+    }
+    return bookkeepingEntries;
+  }, [bookkeepingEntries, activeView]);
+
   const bookkeepingSummary = React.useMemo(
-    () => groupBookkeepingEntriesByDate(bookkeepingEntries, "desc"),
-    [bookkeepingEntries]
+    () => groupBookkeepingEntriesByDate(filteredBookkeepingEntries, "desc"),
+    [filteredBookkeepingEntries]
   );
+
+  const filteredShiftOpnameItems = React.useMemo(() => {
+    const items = initialData.shiftOpnameItems ?? [];
+    const q = soSearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q)
+    );
+  }, [initialData.shiftOpnameItems, soSearch]);
+
+  const paginatedShiftOpnameItems = React.useMemo(() => {
+    const start = (Math.max(1, soPage) - 1) * soPageSize;
+    return filteredShiftOpnameItems.slice(start, start + soPageSize);
+  }, [filteredShiftOpnameItems, soPage, soPageSize]);
 
   const isOwnerStaff = initialData.staff.role === "owner";
 
@@ -567,6 +627,7 @@ export function ClosingShiftWorkspace({
     expenses?: ShiftExpenseItem[];
     shiftStartIso?: string;
     shiftEndIso?: string | null;
+    markShiftOpen?: boolean;
     successMessage?: string;
   }) {
     setIsSavingDraft(true);
@@ -590,6 +651,7 @@ export function ClosingShiftWorkspace({
         closingNotes: closingNotes.trim(),
         incomes: overrides?.incomes ?? incomes,
         expenses: overrides?.expenses ?? expenses,
+        markShiftOpen: overrides?.markShiftOpen,
       });
 
       if (!res.ok) {
@@ -604,11 +666,46 @@ export function ClosingShiftWorkspace({
       if (res.metrics) {
         setMetrics(res.metrics);
       }
+      if (typeof res.isShiftOpen === "boolean") {
+        setIsShiftOpen(res.isShiftOpen);
+      }
       setActiveReportNo("DRAFT");
       toast.success(overrides?.successMessage ?? res.message);
       return true;
     } finally {
       setIsSavingDraft(false);
+    }
+  }
+
+  async function handleSubmitShiftOpname(e: React.FormEvent) {
+    e.preventDefault();
+    const items = initialData.shiftOpnameItems ?? [];
+    if (items.length === 0) {
+      toast.error("Belum ada barang bahan baku di outlet ini.");
+      return;
+    }
+    setIsSavingSo(true);
+    try {
+      const res = await submitShiftStockOpnameAction({
+        notes: soNotes.trim() || undefined,
+        counts: items.map((item) => ({
+          ingredientId: item.id,
+          physicalQty: Math.max(
+            0,
+            roundStockQty(
+              Number(soCounts[item.id] ?? item.currentStock) || 0
+            )
+          ),
+        })),
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setSoNotes("");
+    } finally {
+      setIsSavingSo(false);
     }
   }
 
@@ -1200,6 +1297,7 @@ export function ClosingShiftWorkspace({
       setRecentReports((prev) => [res.report!, ...prev.slice(0, 14)]);
       setDraftUpdatedAt(null);
       setDraftUpdatedBy(null);
+      setIsShiftOpen(false);
       toast.success(res.message);
 
       if (shouldPrint) {
@@ -1547,7 +1645,7 @@ export function ClosingShiftWorkspace({
     </Card>
   );
 
-  const renderIncomesCard = () => (
+  const _renderIncomesCard = () => (
     <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1696,7 +1794,7 @@ export function ClosingShiftWorkspace({
     </div>
   );
 
-  const renderExpensesCard = () => (
+  const _renderExpensesCard = () => (
     <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2199,13 +2297,14 @@ export function ClosingShiftWorkspace({
               disabled={isSavingDraft}
               onClick={() =>
                 void persistDraftToServer({
-                  successMessage: `Kas Awal (${formatRupiah(openingCash)}) tersimpan ke draft shift.`,
+                  markShiftOpen: true,
+                  successMessage: `Kas Awal (${formatRupiah(openingCash)}) tersimpan! Shift & pesanan outlet kini DIBUKA.`,
                 })
               }
-              className="min-h-11 w-full border-sky-300 bg-white text-sky-800 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300"
+              className="min-h-11 w-full border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200 font-bold"
             >
               <Save className="mr-1.5 h-4 w-4" />
-              {isSavingDraft ? "Menyimpan..." : "Simpan Kas Awal (Draft)"}
+              {isSavingDraft ? "Menyimpan..." : "Simpan Kas Awal & Buka Shift"}
             </Button>
           </div>
 
@@ -2403,12 +2502,20 @@ export function ClosingShiftWorkspace({
     </Card>
   );
 
-  const renderTransferBookkeepingCard = () => {
+  const renderTransferBookkeepingCard = (
+    lockedDirection?: "income" | "expense"
+  ) => {
     const todayYmd = toWibYmd();
     const monthRange = getDefaultMonthToDateRangeWIB();
     const sevenDaysStart = toWibYmd(
       new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
     );
+    const cardTitle =
+      lockedDirection === "income"
+        ? "Pembukuan Uang Masuk (Pendapatan Lain & Modal)"
+        : lockedDirection === "expense"
+          ? "Pembukuan Uang Keluar (Biaya & Belanja)"
+          : "Pembukuan Harian (Uang Masuk & Uang Keluar)";
 
     return (
       <Card className="border-sky-200 dark:border-sky-900/70 shadow-2xs">
@@ -2417,7 +2524,7 @@ export function ClosingShiftWorkspace({
             <div>
               <CardTitle className="flex items-center gap-2 text-base font-bold">
                 <BookOpen className="h-4 w-4 text-[#1B5E86]" />
-                Pembukuan Harian (Uang Masuk &amp; Uang Keluar)
+                {cardTitle}
               </CardTitle>
               <CardDescription className="text-xs">
                 Tersimpan permanen lintas hari &amp; otomatis tersinkron ke Laporan Keuangan{" "}
@@ -2555,41 +2662,45 @@ export function ClosingShiftWorkspace({
           <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={newBkDirection === "income" ? "default" : "outline"}
-                  onClick={() => {
-                    setNewBkDirection("income");
-                    setNewTfCategory(BOOKKEEPING_INCOME_CATEGORIES[0]);
-                  }}
-                  className={`min-h-10 text-xs font-bold ${
-                    newBkDirection === "income"
-                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                      : ""
-                  }`}
-                >
-                  <ArrowDownCircle className="mr-1.5 h-3.5 w-3.5" />
-                  Uang Masuk (Pendapatan Lain)
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={newBkDirection === "expense" ? "default" : "outline"}
-                  onClick={() => {
-                    setNewBkDirection("expense");
-                    setNewTfCategory("");
-                  }}
-                  className={`min-h-10 text-xs font-bold ${
-                    newBkDirection === "expense"
-                      ? "bg-rose-600 text-white hover:bg-rose-700"
-                      : ""
-                  }`}
-                >
-                  <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
-                  Uang Keluar (Biaya / Belanja)
-                </Button>
-                {isOwnerStaff && (
+                {lockedDirection !== "expense" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={newBkDirection === "income" ? "default" : "outline"}
+                    onClick={() => {
+                      setNewBkDirection("income");
+                      setNewTfCategory(BOOKKEEPING_INCOME_CATEGORIES[0]);
+                    }}
+                    className={`min-h-10 text-xs font-bold ${
+                      newBkDirection === "income"
+                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                        : ""
+                    }`}
+                  >
+                    <ArrowDownCircle className="mr-1.5 h-3.5 w-3.5" />
+                    Uang Masuk (Pendapatan Lain)
+                  </Button>
+                )}
+                {lockedDirection !== "income" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={newBkDirection === "expense" ? "default" : "outline"}
+                    onClick={() => {
+                      setNewBkDirection("expense");
+                      setNewTfCategory("");
+                    }}
+                    className={`min-h-10 text-xs font-bold ${
+                      newBkDirection === "expense"
+                        ? "bg-rose-600 text-white hover:bg-rose-700"
+                        : ""
+                    }`}
+                  >
+                    <ArrowUpCircle className="mr-1.5 h-3.5 w-3.5" />
+                    Uang Keluar (Biaya / Belanja)
+                  </Button>
+                )}
+                {isOwnerStaff && lockedDirection !== "expense" && (
                   <Button
                     type="button"
                     size="sm"
@@ -3076,6 +3187,22 @@ export function ClosingShiftWorkspace({
               <span className="inline-flex items-center rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2.5 py-0.5 text-xs font-semibold text-[#1B5E86] dark:text-sky-300">
                 {initialData.outlet.name}
               </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold border ${
+                  isShiftOpen
+                    ? "bg-emerald-50 border-emerald-300 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
+                    : "bg-rose-50 border-rose-300 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-300"
+                }`}
+              >
+                {isShiftOpen ? (
+                  <LockOpen className="h-3 w-3" />
+                ) : (
+                  <Lock className="h-3 w-3" />
+                )}
+                {isShiftOpen
+                  ? "Shift Dibuka (Pesanan Aktif)"
+                  : "Shift Ditutup (Pesanan Nonaktif)"}
+              </span>
               {draftUpdatedAt && (
                 <span className="inline-flex items-center rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 tabular-nums">
                   Draft tersimpan {formatDateTimeWIB(draftUpdatedAt)}
@@ -3242,8 +3369,6 @@ export function ClosingShiftWorkspace({
           <div className="space-y-4 xl:col-span-7 print:hidden">
             {renderShiftStaffAndWindowCard()}
             {renderKasReconciliationCard()}
-            {renderIncomesCard()}
-            {renderExpensesCard()}
             {renderTransferBookkeepingCard()}
             {renderRecentHistoryCard()}
           </div>
@@ -3268,18 +3393,148 @@ export function ClosingShiftWorkspace({
         </div>
       )}
 
-      {activeView === "pemasukan" && (
-        <div className="space-y-4 print:hidden">{renderIncomesCard()}</div>
+      {(activeView === "pembukuan-masuk" || activeView === "pemasukan") && (
+        <div className="space-y-4 print:hidden">
+          {renderTransferBookkeepingCard("income")}
+        </div>
       )}
 
-      {activeView === "pengeluaran" && (
-        <div className="space-y-4 print:hidden">{renderExpensesCard()}</div>
+      {(activeView === "pembukuan-keluar" || activeView === "pengeluaran") && (
+        <div className="space-y-4 print:hidden">
+          {renderTransferBookkeepingCard("expense")}
+        </div>
       )}
 
       {activeView === "pembukuan" && (
         <div className="space-y-4 print:hidden">
           {renderTransferBookkeepingCard()}
         </div>
+      )}
+
+      {activeView === "so-shift" && (
+        <form onSubmit={handleSubmitShiftOpname} className="space-y-4 print:hidden">
+          <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
+            <CardHeader className="pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base font-bold">
+                    <ClipboardList className="h-4 w-4 text-[#1B5E86]" />
+                    Stock Opname Shift (SO Shift) — {initialData.outlet.name}
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Hitung stok fisik barang yang tersedia pada shift ini. Menyimpan SO Shift otomatis memperbarui stok bahan baku &amp; stok Menu Kedai.
+                  </CardDescription>
+                </div>
+                <Button
+                  type="submit"
+                  disabled={isSavingSo}
+                  className="min-h-11 bg-[#1B5E86] hover:bg-[#154B6B] text-white font-bold shrink-0"
+                >
+                  <Save className="mr-1.5 h-4 w-4" />
+                  {isSavingSo ? "Menyimpan SO..." : "Simpan SO Shift & Sinkron Stok"}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  value={soSearch}
+                  onChange={(e) => {
+                    setSoSearch(e.target.value);
+                    setSoPage(1);
+                  }}
+                  placeholder="Cari nama barang / kategori..."
+                  className="min-h-11"
+                />
+                <Input
+                  value={soNotes}
+                  onChange={(e) => setSoNotes(e.target.value)}
+                  placeholder="Catatan SO Shift (opsional, mis. cek barang sebelum tutup)"
+                  className="min-h-11"
+                />
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full border-collapse text-left text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
+                      <th className="px-3 py-3">Nama Barang</th>
+                      <th className="px-3 py-3 text-right">Stok Sistem</th>
+                      <th className="px-3 py-3 text-right">Stok Aktual (Shift Ini)</th>
+                      <th className="px-3 py-3 text-right">Selisih</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {paginatedShiftOpnameItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-8 text-center text-slate-400">
+                          Belum ada data bahan baku pada outlet ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedShiftOpnameItems.map((item) => {
+                        const rawVal = soCounts[item.id] ?? String(item.currentStock);
+                        const numVal = Number(rawVal || 0);
+                        const diff = roundStockQty(numVal - item.currentStock);
+                        return (
+                          <tr key={item.id}>
+                            <td className="px-3 py-2.5">
+                              <div className="font-bold text-slate-900 dark:text-slate-100">
+                                {item.name}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {item.category}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                              {formatStockQty(item.currentStock)} {item.unit}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <Input
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                value={rawVal}
+                                onChange={(e) =>
+                                  setSoCounts((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                className="ml-auto w-28 min-h-10 text-right font-bold tabular-nums"
+                              />
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-extrabold tabular-nums ${
+                                diff > 0
+                                  ? "text-emerald-600"
+                                  : diff < 0
+                                    ? "text-rose-600"
+                                    : "text-slate-400"
+                              }`}
+                            >
+                              {diff > 0 ? "+" : ""}
+                              {formatStockQty(diff)} {item.unit}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <TablePagination
+                totalItems={filteredShiftOpnameItems.length}
+                pageSize={soPageSize}
+                onPageSizeChange={setSoPageSize}
+                currentPage={soPage}
+                onPageChange={setSoPage}
+                itemLabel="item barang"
+              />
+            </CardContent>
+          </Card>
+        </form>
       )}
 
       {activeView === "penjualan" && (

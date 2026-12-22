@@ -18,7 +18,9 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { TablePagination } from "@/components/shared/table-pagination";
 import type { ProductAddonGroupWithOptions } from "@/lib/addons";
+import { formatStockQty } from "@/lib/central-warehouse";
 import { formatRupiah } from "@/lib/money";
 import type {
   CategoryRow,
@@ -37,16 +39,27 @@ import {
 import { setProductAddonGroupsAction } from "@/server/product-addons";
 import { AddonSettingsModal } from "./addon-settings-modal";
 
+export interface ProductManagerIngredientOption {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  current_stock: number;
+  selling_price: number;
+}
+
 export function ProductManager({
   initialProducts,
   categories: initialCategories,
   initialAddonCatalog,
+  outletIngredients = [],
   outletName,
   canViewDashboard = true,
 }: {
   initialProducts: ReadonlyArray<ProductRow>;
   categories: ReadonlyArray<CategoryRow>;
   initialAddonCatalog: OutletAddonCatalog;
+  outletIngredients?: ReadonlyArray<ProductManagerIngredientOption>;
   outletName?: string;
   canViewDashboard?: boolean;
 }) {
@@ -92,14 +105,17 @@ export function ProductManager({
   const [priceStr, setPriceStr] = React.useState("");
   const [imageUrl, setImageUrl] = React.useState("");
   const [isAvailable, setIsAvailable] = React.useState(true);
+  const [linkedIngredientId, setLinkedIngredientId] = React.useState<string>("");
   const [createAddonGroupIds, setCreateAddonGroupIds] = React.useState<string[]>([]);
 
   // Form Tambah Kategori
   const [newCategoryName, setNewCategoryName] = React.useState("");
 
-  // Filter & Search
+  // Filter & Search & Pagination
   const [filterCategoryId, setFilterCategoryId] = React.useState("ALL");
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [pageSize, setPageSize] = React.useState<number>(5);
+  const [currentPage, setCurrentPage] = React.useState<number>(1);
 
   // Edit Produk
   const [editingProduct, setEditingProduct] =
@@ -109,6 +125,7 @@ export function ProductManager({
   const [editPriceStr, setEditPriceStr] = React.useState("");
   const [editImageUrl, setEditImageUrl] = React.useState("");
   const [editIsAvailable, setEditIsAvailable] = React.useState(true);
+  const [editLinkedIngredientId, setEditLinkedIngredientId] = React.useState<string>("");
   const [editAddonGroupIds, setEditAddonGroupIds] = React.useState<string[]>([]);
 
   const [isPending, startTransition] = React.useTransition();
@@ -224,6 +241,41 @@ export function ProductManager({
     });
   }, [products, filterCategoryId, searchQuery]);
 
+  const ingredientById = React.useMemo(
+    () => new Map(outletIngredients.map((i) => [i.id, i])),
+    [outletIngredients]
+  );
+
+  const ingredientByName = React.useMemo(
+    () =>
+      new Map(
+        outletIngredients.map((i) => [i.name.trim().toLowerCase(), i])
+      ),
+    [outletIngredients]
+  );
+
+  const resolveLinkedIngredient = React.useCallback(
+    (product: ProductRow): ProductManagerIngredientOption | null => {
+      if (product.linked_ingredient_id) {
+        const direct = ingredientById.get(product.linked_ingredient_id);
+        if (direct) return direct;
+      }
+      return (
+        ingredientByName.get(product.name.trim().toLowerCase()) ?? null
+      );
+    },
+    [ingredientById, ingredientByName]
+  );
+
+  const paginatedProducts = React.useMemo(() => {
+    const start = (Math.max(1, currentPage) - 1) * pageSize;
+    return filteredProducts.slice(start, start + pageSize);
+  }, [filteredProducts, currentPage, pageSize]);
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [filterCategoryId, searchQuery]);
+
   function handleCreateCategory(e: React.FormEvent) {
     e.preventDefault();
     const cleanName = newCategoryName.trim();
@@ -277,6 +329,7 @@ export function ProductManager({
         imageUrl: imageUrl.trim() || null,
         isAvailable,
         isActive: true,
+        linkedIngredientId: linkedIngredientId || null,
       });
       if (!res.ok) {
         toast.error(res.message);
@@ -296,6 +349,7 @@ export function ProductManager({
       setPriceStr("");
       setImageUrl("");
       setIsAvailable(true);
+      setLinkedIngredientId("");
       setCreateAddonGroupIds([]);
       setShowAddProductModal(false);
       router.refresh();
@@ -333,7 +387,11 @@ export function ProductManager({
     setEditingProduct(product);
     setEditName(product.name);
     setEditCategoryId(product.category_id);
-    setEditPriceStr(String(product.price));
+    const linked = resolveLinkedIngredient(product);
+    setEditLinkedIngredientId(linked?.id ?? product.linked_ingredient_id ?? "");
+    const effectivePrice =
+      linked && linked.selling_price > 0 ? linked.selling_price : product.price;
+    setEditPriceStr(String(effectivePrice));
     setEditImageUrl(product.image_url ?? "");
     setEditIsAvailable(product.is_available);
     setEditAddonGroupIds(addonGroupIdsByProduct.get(product.id) ?? []);
@@ -360,6 +418,7 @@ export function ProductManager({
               price: parsedPrice,
               image_url: editImageUrl.trim() || null,
               is_available: editIsAvailable,
+              linked_ingredient_id: editLinkedIngredientId || null,
             }
           : p
       )
@@ -375,6 +434,7 @@ export function ProductManager({
         imageUrl: editImageUrl.trim() || null,
         isAvailable: editIsAvailable,
         isActive: true,
+        linkedIngredientId: editLinkedIngredientId || null,
       });
       if (!res.ok) {
         setProducts([...initialProducts]);
@@ -533,16 +593,17 @@ export function ProductManager({
               <tr className="bg-[#F1F5F9] dark:bg-slate-800/80 text-[13px] font-semibold text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-800">
                 <th className="px-4 py-3">Nama Menu</th>
                 <th className="px-4 py-3">Kategori</th>
-                <th className="px-4 py-3 text-right">Harga Jual</th>
+                <th className="px-4 py-3 text-right">Stok Outlet</th>
+                <th className="px-4 py-3 text-right">Harga Jual (Master)</th>
                 <th className="px-4 py-3 text-center">Ketersediaan</th>
                 <th className="px-4 py-3 text-right">Tindakan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-[14px]">
-              {filteredProducts.length === 0 ? (
+              {paginatedProducts.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-4 py-10 text-center text-[13px] text-slate-400"
                   >
                     Belum ada menu pada kategori ini. Klik tombol{" "}
@@ -550,7 +611,17 @@ export function ProductManager({
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((product) => (
+                paginatedProducts.map((product) => {
+                  const linkedIng = resolveLinkedIngredient(product);
+                  const masterPrice =
+                    linkedIng && linkedIng.selling_price > 0
+                      ? linkedIng.selling_price
+                      : product.price;
+                  const outletStockVal =
+                    linkedIng !== null
+                      ? linkedIng.current_stock
+                      : product.stock_qty ?? null;
+                  return (
                   <tr
                     key={product.id}
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
@@ -573,6 +644,11 @@ export function ProductManager({
                           <span className="font-semibold text-slate-800 dark:text-slate-100 block">
                             {product.name}
                           </span>
+                          {linkedIng && (
+                            <span className="mt-0.5 inline-block text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              Terhubung Master: {linkedIng.name}
+                            </span>
+                          )}
                           {(addonGroupIdsByProduct.get(product.id)?.length ?? 0) > 0 && (
                             <div className="mt-1 flex flex-wrap gap-1">
                               {addonGroupIdsByProduct.get(product.id)?.map((gid) => {
@@ -601,8 +677,37 @@ export function ProductManager({
                       </span>
                     </td>
 
-                    <td className="px-4 py-3.5 text-right font-bold text-slate-900 dark:text-slate-100">
-                      {formatRupiah(product.price)}
+                    <td className="px-4 py-3.5 text-right">
+                      {outletStockVal !== null ? (
+                        <div>
+                          <span
+                            className={`font-extrabold tabular-nums ${
+                              outletStockVal <= 0
+                                ? "text-rose-600"
+                                : "text-slate-900 dark:text-slate-100"
+                            }`}
+                          >
+                            {formatStockQty(outletStockVal)}{" "}
+                            {linkedIng?.unit ?? "pcs"}
+                          </span>
+                          <div className="text-[10px] text-slate-400">
+                            Sinkron SO Outlet
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">-</span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-3.5 text-right">
+                      <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                        {formatRupiah(masterPrice)}
+                      </div>
+                      {linkedIng && linkedIng.selling_price > 0 && (
+                        <div className="text-[10px] font-semibold text-sky-700 dark:text-sky-400">
+                          Dari Master Outlet
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-4 py-3.5 text-center">
@@ -649,11 +754,20 @@ export function ProductManager({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalItems={filteredProducts.length}
+          pageSize={pageSize}
+          onPageSizeChange={setPageSize}
+          currentPage={currentPage}
+          onPageChange={setCurrentPage}
+          itemLabel="menu kedai"
+        />
       </div>
 
       {/* Modal Tambah Menu Baru */}
@@ -709,6 +823,39 @@ export function ProductManager({
                   ))}
                 </select>
               </div>
+
+              {outletIngredients.length > 0 && (
+                <div>
+                  <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Hubungkan ke Master Barang Outlet (Sinkron Stok SO &amp; Harga Jual)
+                  </label>
+                  <select
+                    value={linkedIngredientId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setLinkedIngredientId(nextId);
+                      const ing = ingredientById.get(nextId);
+                      if (ing) {
+                        if (!name.trim()) setName(ing.name);
+                        if (ing.selling_price > 0) {
+                          setPriceStr(String(ing.selling_price));
+                        }
+                      }
+                    }}
+                    className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
+                  >
+                    <option value="">-- Tidak dihubungkan (Input Manual) --</option>
+                    {outletIngredients.map((ing) => (
+                      <option key={ing.id} value={ing.id}>
+                        {ing.name} — Stok: {formatStockQty(ing.current_stock)} {ing.unit}
+                        {ing.selling_price > 0
+                          ? ` • Jual: ${formatRupiah(ing.selling_price)}`
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
@@ -909,6 +1056,36 @@ export function ProductManager({
                   ))}
                 </select>
               </div>
+
+              {outletIngredients.length > 0 && (
+                <div>
+                  <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Master Barang Outlet (Sinkron Stok SO &amp; Harga Jual)
+                  </label>
+                  <select
+                    value={editLinkedIngredientId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setEditLinkedIngredientId(nextId);
+                      const ing = ingredientById.get(nextId);
+                      if (ing && ing.selling_price > 0) {
+                        setEditPriceStr(String(ing.selling_price));
+                      }
+                    }}
+                    className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
+                  >
+                    <option value="">-- Tidak dihubungkan --</option>
+                    {outletIngredients.map((ing) => (
+                      <option key={ing.id} value={ing.id}>
+                        {ing.name} — Stok: {formatStockQty(ing.current_stock)} {ing.unit}
+                        {ing.selling_price > 0
+                          ? ` • Jual: ${formatRupiah(ing.selling_price)}`
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">

@@ -60,12 +60,15 @@ function formatCentralSchemaHint(message: string): string {
 function revalidateWarehousePaths(): void {
   revalidateTag("sidebar_badges");
   revalidatePath("/dashboard/gudang-umum");
+  revalidatePath("/dashboard/gudang-umum/kategori");
   revalidatePath("/dashboard/gudang-umum/supplier");
+  revalidatePath("/dashboard/gudang-umum/po");
   revalidatePath("/dashboard/gudang-umum/opname");
   revalidatePath("/dashboard/gudang-umum/kartu-stok");
   revalidatePath("/dashboard/gudang-umum/distribusi");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/request-barang");
   revalidatePath("/dashboard/opname");
   revalidatePath("/dashboard/keuangan");
 }
@@ -100,9 +103,272 @@ export interface CentralCatalogData {
   };
 }
 
-export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogData> {
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+async function syncOutletIngredientsToCentralInternal(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  actorId: string;
+  actorName: string;
+}): Promise<{ insertedCount: number; mappedCount: number }> {
+  const { admin, actorId, actorName } = params;
+  const [{ data: outletIngs }, { data: centralCats }, { data: centralIngs }, { data: existingMaps }] =
+    await Promise.all([
+      admin
+        .from("ingredients")
+        .select("*")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
+      admin
+        .from("central_inventory_categories")
+        .select("id, name")
+        .is("deleted_at", null),
+      admin
+        .from("central_ingredients")
+        .select("id, name, unit")
+        .is("deleted_at", null),
+      admin
+        .from("central_outlet_item_mappings")
+        .select("central_ingredient_id, outlet_id")
+        .is("deleted_at", null),
+    ]);
+
+  if (!outletIngs || outletIngs.length === 0) {
+    return { insertedCount: 0, mappedCount: 0 };
+  }
+
+  const catByKey = new Map<string, { id: string; name: string }>(
+    (centralCats ?? []).map((c) => [
+      String(c.name).trim().toLowerCase(),
+      { id: String(c.id), name: String(c.name) },
+    ])
+  );
+
+  let sortIdx = (centralCats?.length ?? 0) + 1;
+  for (const row of outletIngs) {
+    const catName = String(row.category ?? "Bahan Umum").trim() || "Bahan Umum";
+    const key = catName.toLowerCase();
+    if (!catByKey.has(key)) {
+      const { data: createdCat } = await admin
+        .from("central_inventory_categories")
+        .insert({
+          name: catName,
+          sort_order: sortIdx++,
+          is_active: true,
+          created_by: actorId,
+          created_by_name: actorName,
+        })
+        .select("id, name")
+        .maybeSingle();
+      if (createdCat) {
+        catByKey.set(key, {
+          id: String(createdCat.id),
+          name: String(createdCat.name),
+        });
+      }
+    }
+  }
+
+  const centralByKey = new Map<string, string>();
+  for (const c of centralIngs ?? []) {
+    centralByKey.set(
+      `${String(c.name).trim().toLowerCase()}::${String(c.unit).trim().toLowerCase()}`,
+      String(c.id)
+    );
+  }
+
+  let insertedCount = 0;
+  for (const row of outletIngs) {
+    const ingName = String(row.name ?? "").trim();
+    const ingUnit = String(row.unit ?? "pcs").trim();
+    if (!ingName) continue;
+    const itemKey = `${ingName.toLowerCase()}::${ingUnit.toLowerCase()}`;
+    if (centralByKey.has(itemKey)) continue;
+
+    const catName = String(row.category ?? "Bahan Umum").trim() || "Bahan Umum";
+    const catMeta = catByKey.get(catName.toLowerCase());
+    const buyPrice = Math.max(
+      0,
+      Number(row.purchase_price ?? row.unit_cost ?? 0)
+    );
+    const sellPrice = Math.max(0, Number(row.selling_price ?? 0));
+
+    const basePayload = {
+      sku: null,
+      name: ingName,
+      category_id: catMeta?.id ?? null,
+      category: catMeta?.name ?? catName,
+      unit: ingUnit,
+      current_stock: 0,
+      min_stock: 0,
+      unit_cost: Math.max(0, Number(row.unit_cost ?? 0)),
+      notes: null,
+      is_active: true,
+      created_by: actorId,
+      created_by_name: actorName,
+      updated_by: actorId,
+    };
+
+    let { data: inserted, error: insErr } = await admin
+      .from("central_ingredients")
+      .insert({
+        ...basePayload,
+        purchase_price: buyPrice,
+        purchase_discount: Math.max(0, Number(row.purchase_discount ?? 0)),
+        shipping_cost: Math.max(0, Number(row.shipping_cost ?? 0)),
+        ppn_amount: Math.max(0, Number(row.ppn_amount ?? 0)),
+        selling_price: sellPrice,
+        max_stock: 0,
+        loss_tolerance_percent: 0,
+      })
+      .select("id")
+      .maybeSingle();
+
+    if (insErr && isMissingPricingColumnError(insErr.message)) {
+      const retry = await admin
+        .from("central_ingredients")
+        .insert(basePayload)
+        .select("id")
+        .maybeSingle();
+      inserted = retry.data;
+      insErr = retry.error;
+    }
+
+    if (!insErr && inserted?.id) {
+      centralByKey.set(itemKey, String(inserted.id));
+      insertedCount++;
+    }
+  }
+
+  const mapSet = new Set(
+    (existingMaps ?? []).map(
+      (m) => `${String(m.central_ingredient_id)}::${String(m.outlet_id)}`
+    )
+  );
+  const newMappings: Array<Record<string, unknown>> = [];
+  for (const row of outletIngs) {
+    const ingName = String(row.name ?? "").trim();
+    const ingUnit = String(row.unit ?? "pcs").trim();
+    const centralId = centralByKey.get(
+      `${ingName.toLowerCase()}::${ingUnit.toLowerCase()}`
+    );
+    if (!centralId) continue;
+    const mapKey = `${centralId}::${String(row.outlet_id)}`;
+    if (mapSet.has(mapKey)) continue;
+    mapSet.add(mapKey);
+    newMappings.push({
+      central_ingredient_id: centralId,
+      outlet_id: String(row.outlet_id),
+      outlet_ingredient_id: String(row.id),
+      is_active: true,
+      mapped_by: actorId,
+      mapped_by_name: actorName,
+    });
+  }
+
+  if (newMappings.length > 0) {
+    await admin.from("central_outlet_item_mappings").insert(newMappings);
+  }
+
+  return { insertedCount, mappedCount: newMappings.length };
+}
+
+export async function syncOutletIngredientsToCentralWarehouseAction(): Promise<ActionResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
   const admin = createSupabaseAdminClient();
+  const res = await syncOutletIngredientsToCentralInternal({
+    admin,
+    actorId: staff.userId,
+    actorName: staff.fullName,
+  });
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message:
+      res.insertedCount > 0 || res.mappedCount > 0
+        ? `Sinkronisasi selesai: ${res.insertedCount} barang baru masuk ke Gudang Umum & ${res.mappedCount} pemetaan outlet ditambahkan.`
+        : "Semua barang di outlet sudah terdaftar dan terpetakan di Gudang Umum.",
+  };
+}
+
+export interface CentralCategoryMasterData {
+  schemaReady: boolean;
+  schemaMessage?: string;
+  categories: Array<
+    CentralInventoryCategoryRow & {
+      ingredientCount: number;
+      supplierCount: number;
+    }
+  >;
+}
+
+export async function getCentralCategoryMasterData(): Promise<CentralCategoryMasterData> {
+  await requireStaffRole(["owner", "warehouse"], "gudang_kategori");
+  const admin = createSupabaseAdminClient();
+
+  const [catRes, ingRes, supRes] = await Promise.all([
+    admin
+      .from("central_inventory_categories")
+      .select("*")
+      .is("deleted_at", null)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true }),
+    admin
+      .from("central_ingredients")
+      .select("id, category_id")
+      .is("deleted_at", null),
+    admin
+      .from("central_suppliers")
+      .select("id, category_id")
+      .is("deleted_at", null),
+  ]);
+
+  const errMsg = catRes.error?.message || ingRes.error?.message || supRes.error?.message;
+  if (errMsg && isMissingCentralSchemaError(errMsg)) {
+    return {
+      schemaReady: false,
+      schemaMessage: formatCentralSchemaHint(errMsg),
+      categories: [],
+    };
+  }
+
+  const ingCounts = new Map<string, number>();
+  for (const r of ingRes.data ?? []) {
+    if (!r.category_id) continue;
+    const cid = String(r.category_id);
+    ingCounts.set(cid, (ingCounts.get(cid) ?? 0) + 1);
+  }
+
+  const supCounts = new Map<string, number>();
+  for (const r of supRes.data ?? []) {
+    if (!r.category_id) continue;
+    const cid = String(r.category_id);
+    supCounts.set(cid, (supCounts.get(cid) ?? 0) + 1);
+  }
+
+  return {
+    schemaReady: true,
+    categories: ((catRes.data ?? []) as CentralInventoryCategoryRow[]).map((c) => ({
+      ...c,
+      ingredientCount: ingCounts.get(c.id) ?? 0,
+      supplierCount: supCounts.get(c.id) ?? 0,
+    })),
+  };
+}
+
+export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogData> {
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const admin = createSupabaseAdminClient();
+
+  const initialCountRes = await admin
+    .from("central_ingredients")
+    .select("id", { count: "exact", head: true })
+    .is("deleted_at", null);
+
+  if (!initialCountRes.error && (initialCountRes.count ?? 0) === 0) {
+    await syncOutletIngredientsToCentralInternal({
+      admin,
+      actorId: staff.userId,
+      actorName: staff.fullName,
+    });
+  }
 
   const [catRes, ingRes, mapRes, outletRes, outletIngRes, reqRes, incomingTrfRes] =
     await Promise.all([
@@ -184,7 +450,17 @@ export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogDa
       ...item,
       current_stock: Number(item.current_stock ?? 0),
       min_stock: Number(item.min_stock ?? 0),
+      max_stock: Number(item.max_stock ?? 0),
       unit_cost: Number(item.unit_cost ?? 0),
+      purchase_price:
+        item.purchase_price !== undefined && item.purchase_price !== null
+          ? Number(item.purchase_price)
+          : Number(item.unit_cost ?? 0),
+      purchase_discount: Number(item.purchase_discount ?? 0),
+      shipping_cost: Number(item.shipping_cost ?? 0),
+      ppn_amount: Number(item.ppn_amount ?? 0),
+      selling_price: Number(item.selling_price ?? 0),
+      loss_tolerance_percent: Number(item.loss_tolerance_percent ?? 0),
     })
   );
 
@@ -244,7 +520,7 @@ export async function upsertCentralCategoryAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_kategori");
   const admin = createSupabaseAdminClient();
   const { id, name, description, sortOrder } = parsed.data;
 
@@ -332,7 +608,7 @@ export async function deleteCentralCategoryAction(
   if (!z.string().uuid().safeParse(categoryId).success) {
     return { ok: false, message: "ID kategori tidak valid." };
   }
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  await requireStaffRole(["owner", "warehouse"], "gudang_kategori");
   const admin = createSupabaseAdminClient();
 
   const [ingUseRes, supUseRes] = await Promise.all([
@@ -379,12 +655,14 @@ const centralIngredientSchema = z.object({
   unit: unitEnumSchema,
   initialStock: z.number().min(0).default(0),
   minStock: z.number().min(0).default(0),
+  maxStock: z.number().min(0).default(0),
   unitCost: z.number().int().min(0, "HPP satuan tidak boleh negatif."),
   purchasePrice: z.number().int().min(0).optional(),
   purchaseDiscount: z.number().int().min(0).optional(),
   shippingCost: z.number().int().min(0).optional(),
   ppnAmount: z.number().int().min(0).optional(),
   sellingPrice: z.number().int().min(0).optional(),
+  lossTolerancePercent: z.number().min(0).max(1000).default(0),
   notes: z.string().trim().max(300).optional(),
 });
 
@@ -399,6 +677,8 @@ function isMissingPricingColumnError(message?: string | null): boolean {
     lower.includes("selling_price") ||
     lower.includes("subtotal_amount") ||
     lower.includes("discount_amount") ||
+    lower.includes("max_stock") ||
+    lower.includes("loss_tolerance_percent") ||
     lower.includes("schema cache")
   );
 }
@@ -414,7 +694,7 @@ export async function upsertCentralIngredientAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_supplier");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
@@ -469,6 +749,8 @@ export async function upsertCentralIngredientAction(
         shipping_cost: shippingCost,
         ppn_amount: ppnAmount,
         selling_price: sellingPrice,
+        max_stock: roundStockQty(data.maxStock),
+        loss_tolerance_percent: Number(data.lossTolerancePercent.toFixed(2)),
       })
       .eq("id", data.id)
       .is("deleted_at", null);
@@ -478,12 +760,14 @@ export async function upsertCentralIngredientAction(
         sellingPrice > 0 ||
         purchaseDiscount > 0 ||
         shippingCost > 0 ||
-        ppnAmount > 0
+        ppnAmount > 0 ||
+        data.maxStock > 0 ||
+        data.lossTolerancePercent > 0
       ) {
         return {
           ok: false,
           message:
-            "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+            "Kolom Harga Jual, Max Stok, atau Toleransi Rugi (%) belum tersedia di DB. Jalankan migrasi 20261219000027 & 20261222000028 di Supabase terlebih dahulu.",
         };
       }
       const retry = await admin
@@ -531,6 +815,8 @@ export async function upsertCentralIngredientAction(
       shipping_cost: shippingCost,
       ppn_amount: ppnAmount,
       selling_price: sellingPrice,
+      max_stock: roundStockQty(data.maxStock),
+      loss_tolerance_percent: Number(data.lossTolerancePercent.toFixed(2)),
     })
     .select("id")
     .single();
@@ -540,12 +826,14 @@ export async function upsertCentralIngredientAction(
       sellingPrice > 0 ||
       purchaseDiscount > 0 ||
       shippingCost > 0 ||
-      ppnAmount > 0
+      ppnAmount > 0 ||
+      data.maxStock > 0 ||
+      data.lossTolerancePercent > 0
     ) {
       return {
         ok: false,
         message:
-          "Harga Jual / Diskon / Ongkir / PPN belum tersimpan karena migrasi database 20261219000027_inventory_pricing_and_margin_columns.sql belum dijalankan di Supabase.",
+          "Kolom Harga Jual, Max Stok, atau Toleransi Rugi (%) belum tersedia di DB. Jalankan migrasi 20261219000027 & 20261222000028 di Supabase terlebih dahulu.",
       };
     }
     const retry = await admin
@@ -918,15 +1206,44 @@ export async function removeCentralOutletMappingAction(
 export interface CentralSupplierAndPoData {
   schemaReady: boolean;
   schemaMessage?: string;
+  activeStartDate: string;
+  activeEndDate: string;
   categories: CentralInventoryCategoryRow[];
   suppliers: CentralSupplierRow[];
   purchaseOrders: CentralPurchaseOrderRow[];
   ingredients: CentralIngredientRow[];
 }
 
-export async function getCentralSuppliersAndPosData(): Promise<CentralSupplierAndPoData> {
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+export async function getCentralSuppliersAndPosData(params?: {
+  scope?: "suppliers" | "po";
+  startDate?: string;
+  endDate?: string;
+  showAllDates?: boolean;
+}): Promise<CentralSupplierAndPoData> {
+  const requiredPerm =
+    params?.scope === "po"
+      ? "gudang_po"
+      : params?.scope === "suppliers"
+        ? "gudang_supplier"
+        : "gudang_umum";
+  await requireStaffRole(["owner", "warehouse"], requiredPerm);
   const admin = createSupabaseAdminClient();
+
+  const todayWib = toWibDateString();
+  const useAllDates = params?.showAllDates === true;
+  const activeStartDate = params?.startDate || todayWib;
+  const activeEndDate = params?.endDate || activeStartDate;
+
+  let poQuery = admin
+    .from("central_purchase_orders")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(250);
+  if (!useAllDates) {
+    poQuery = poQuery
+      .gte("order_date", activeStartDate)
+      .lte("order_date", activeEndDate);
+  }
 
   const [catRes, supRes, poRes, ingRes] = await Promise.all([
     admin
@@ -940,11 +1257,7 @@ export async function getCentralSuppliersAndPosData(): Promise<CentralSupplierAn
       .select("*")
       .is("deleted_at", null)
       .order("name", { ascending: true }),
-    admin
-      .from("central_purchase_orders")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(200),
+    poQuery,
     admin
       .from("central_ingredients")
       .select("*")
@@ -963,6 +1276,8 @@ export async function getCentralSuppliersAndPosData(): Promise<CentralSupplierAn
     return {
       schemaReady: false,
       schemaMessage: formatCentralSchemaHint(errMsg),
+      activeStartDate,
+      activeEndDate,
       categories: [],
       suppliers: [],
       purchaseOrders: [],
@@ -972,6 +1287,8 @@ export async function getCentralSuppliersAndPosData(): Promise<CentralSupplierAn
 
   return {
     schemaReady: true,
+    activeStartDate,
+    activeEndDate,
     categories: (catRes.data ?? []) as CentralInventoryCategoryRow[],
     suppliers: (supRes.data ?? []) as CentralSupplierRow[],
     purchaseOrders: (poRes.data ?? []) as CentralPurchaseOrderRow[],
@@ -1003,7 +1320,7 @@ export async function upsertCentralSupplierAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_supplier");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
@@ -1085,7 +1402,7 @@ export async function deleteCentralSupplierAction(
   if (!z.string().uuid().safeParse(supplierId).success) {
     return { ok: false, message: "ID supplier tidak valid." };
   }
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  await requireStaffRole(["owner", "warehouse"], "gudang_supplier");
   const admin = createSupabaseAdminClient();
 
   const { error } = await admin
@@ -1134,7 +1451,7 @@ export async function createCentralPurchaseOrderAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_po");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
@@ -1251,7 +1568,7 @@ export async function receiveCentralPurchaseOrderAction(
     return { ok: false, message: "ID PO tidak valid." };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_po");
   const admin = createSupabaseAdminClient();
 
   const { data: po } = await admin
@@ -1433,7 +1750,7 @@ export async function payCentralPurchaseOrderAction(params: {
     return { ok: false, message: "ID PO tidak valid." };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_po");
   const admin = createSupabaseAdminClient();
 
   const { data: po } = await admin
@@ -1521,7 +1838,7 @@ export interface CentralOpnamePageData {
 }
 
 export async function getCentralOpnamesData(): Promise<CentralOpnamePageData> {
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  await requireStaffRole(["owner", "warehouse"], "gudang_opname");
   const admin = createSupabaseAdminClient();
 
   const [ingRes, opRes] = await Promise.all([
@@ -1579,7 +1896,7 @@ export async function submitCentralOpnameAction(
     };
   }
 
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_opname");
   const admin = createSupabaseAdminClient();
   const data = parsed.data;
 
@@ -1806,6 +2123,8 @@ export interface CentralStockCardData {
   ingredients: Array<{ id: string; name: string; unit: string; current_stock: number }>;
   movements: CentralStockCardRowView[];
   filterLabel: string;
+  activeStartDate: string;
+  activeEndDate: string;
 }
 
 export async function getCentralStockCardData(params?: {
@@ -1813,9 +2132,15 @@ export async function getCentralStockCardData(params?: {
   startDate?: string;
   endDate?: string;
   movementType?: string;
+  showAllDates?: boolean;
 }): Promise<CentralStockCardData> {
-  await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  await requireStaffRole(["owner", "warehouse"], "gudang_kartu_stok");
   const admin = createSupabaseAdminClient();
+
+  const todayWib = toWibDateString();
+  const useAllDates = params?.showAllDates === true;
+  const resolvedStart = useAllDates ? "" : params?.startDate || todayWib;
+  const resolvedEnd = useAllDates ? "" : params?.endDate || resolvedStart;
 
   const [ingRes, movRes] = await Promise.all([
     admin
@@ -1835,9 +2160,11 @@ export async function getCentralStockCardData(params?: {
       if (params?.movementType && params.movementType !== "all") {
         q = q.eq("movement_type", params.movementType);
       }
-      const range = parseWibDateRange(params?.startDate, params?.endDate);
-      if (range) {
-        q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+      if (!useAllDates) {
+        const range = parseWibDateRange(resolvedStart, resolvedEnd);
+        if (range) {
+          q = q.gte("created_at", range.startIso).lte("created_at", range.endIso);
+        }
       }
       return q;
     })(),
@@ -1851,6 +2178,8 @@ export async function getCentralStockCardData(params?: {
       ingredients: [],
       movements: [],
       filterLabel: "Semua Periode",
+      activeStartDate: resolvedStart,
+      activeEndDate: resolvedEnd,
     };
   }
 
@@ -1883,7 +2212,9 @@ export async function getCentralStockCardData(params?: {
     };
   });
 
-  const range = parseWibDateRange(params?.startDate, params?.endDate);
+  const range = useAllDates
+    ? null
+    : parseWibDateRange(resolvedStart, resolvedEnd);
   return {
     schemaReady: true,
     ingredients: (ingRes.data ?? []).map((i) => ({
@@ -1893,6 +2224,10 @@ export async function getCentralStockCardData(params?: {
       current_stock: Number(i.current_stock ?? 0),
     })),
     movements,
-    filterLabel: range?.label ?? "500 Transaksi Terakhir",
+    filterLabel: useAllDates
+      ? "Semua Tanggal (Maks. 500 Transaksi)"
+      : range?.label ?? `Hari Ini (${resolvedStart})`,
+    activeStartDate: resolvedStart,
+    activeEndDate: resolvedEnd,
   };
 }

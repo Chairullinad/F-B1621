@@ -16,6 +16,7 @@ import {
   calculateDiscountAmount,
   calculateOrderTotals,
   formatRupiah,
+  validateSplitPayment,
   type TaxAndServiceConfig,
 } from "@/lib/money";
 import {
@@ -85,8 +86,14 @@ const applyDiscountSchema = z.object({
 const processPaymentSchema = z.object({
   orderId: z.string().uuid("ID order tidak valid."),
   expectedVersion: z.number().int().min(1),
-  method: z.enum(["qris", "cash"]),
-  amountReceived: z.number().int("Nominal uang diterima harus bilangan bulat Rupiah.").min(0),
+  method: z.enum(["qris", "cash", "split"]),
+  amountReceived: z
+    .number()
+    .int("Nominal uang diterima harus bilangan bulat Rupiah.")
+    .min(0),
+  splitCashAmount: z.number().int().min(0).optional(),
+  splitCashReceived: z.number().int().min(0).optional(),
+  splitQrisAmount: z.number().int().min(0).optional(),
 });
 
 const convertToOpenBillSchema = z.object({
@@ -1369,6 +1376,9 @@ export async function processOrderPaymentAction(rawInput: {
   expectedVersion: number;
   method: PaymentMethod;
   amountReceived: number;
+  splitCashAmount?: number;
+  splitCashReceived?: number;
+  splitQrisAmount?: number;
 }): Promise<ActionResult & { orderId?: string }> {
   const parsed = processPaymentSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1379,12 +1389,22 @@ export async function processOrderPaymentAction(rawInput: {
     };
   }
 
-  const { orderId, expectedVersion, method, amountReceived } = parsed.data;
+  const {
+    orderId,
+    expectedVersion,
+    method,
+    amountReceived,
+    splitCashAmount,
+    splitCashReceived,
+    splitQrisAmount,
+  } = parsed.data;
   const { staff, admin, ip, device } = await applyCashierAuditContext(
     ["owner", "cashier"],
-    method === "qris"
-      ? "Verifikasi Pembayaran Sesuai (QRIS)"
-      : "Penerimaan Pembayaran Tunai"
+    method === "split"
+      ? "Penerimaan Split Pembayaran (Tunai + QRIS)"
+      : method === "qris"
+        ? "Verifikasi Pembayaran Sesuai (QRIS)"
+        : "Penerimaan Pembayaran Tunai"
   );
 
   // 1. Ambil order saat ini
@@ -1424,11 +1444,29 @@ export async function processOrderPaymentAction(rawInput: {
   }
 
   const total = Number(orderRow.total ?? 0);
-  const effectiveReceived = method === "qris" ? total : amountReceived;
-
+  let effectiveReceived = method === "qris" ? total : amountReceived;
   let changeAmount = 0;
+  let resolvedSplit: {
+    cashAmount: number;
+    cashReceived: number;
+    qrisAmount: number;
+    changeAmount: number;
+  } | null = null;
+
   try {
-    changeAmount = calculateCashChange(total, effectiveReceived);
+    if (method === "split") {
+      resolvedSplit = validateSplitPayment({
+        total,
+        cashAmount: splitCashAmount ?? 0,
+        cashReceived: splitCashReceived ?? splitCashAmount ?? 0,
+        qrisAmount: splitQrisAmount ?? 0,
+      });
+      effectiveReceived =
+        resolvedSplit.cashReceived + resolvedSplit.qrisAmount;
+      changeAmount = resolvedSplit.changeAmount;
+    } else {
+      changeAmount = calculateCashChange(total, effectiveReceived);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -1484,18 +1522,24 @@ export async function processOrderPaymentAction(rawInput: {
     };
   }
 
-  // 3. Buat catatan di tabel payments (dilindungi UNIQUE(order_id))
-  const { error: payErr } = await admin.from("payments").insert({
-    order_id: orderId,
-    method,
-    amount_received: effectiveReceived,
-    change_amount: changeAmount,
-    created_by: staff.userId,
-  });
+  // 3. Buat catatan di tabel payments (dilindungi UNIQUE(order_id)) & payment_splits
+  const { data: insertedPay, error: payErr } = await admin
+    .from("payments")
+    .insert({
+      order_id: orderId,
+      method,
+      amount_received: effectiveReceived,
+      change_amount: changeAmount,
+      created_by: staff.userId,
+    })
+    .select("id")
+    .maybeSingle();
 
   if (payErr) {
-    // Jika enum 'qris' di database belum dijalankan lewat migrasi 0004, fallback ke 'cash' + log audit qris
-    if (method === "qris" && payErr.message.includes("payment_method")) {
+    if (
+      (method === "qris" || method === "split") &&
+      payErr.message.includes("payment_method")
+    ) {
       const { error: fallbackPayErr } = await admin.from("payments").insert({
         order_id: orderId,
         method: "cash",
@@ -1516,6 +1560,56 @@ export async function processOrderPaymentAction(rawInput: {
         message: `Pembayaran ditolak: ${payErr.message}`,
       };
     }
+  }
+
+  if (method === "split" && resolvedSplit) {
+    try {
+      await admin.from("payment_splits").insert([
+        {
+          payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+          order_id: orderId,
+          outlet_id: staff.outletId,
+          method: "cash",
+          amount: resolvedSplit.cashAmount,
+          amount_received: resolvedSplit.cashReceived,
+          change_amount: resolvedSplit.changeAmount,
+          created_by: staff.userId,
+        },
+        {
+          payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+          order_id: orderId,
+          outlet_id: staff.outletId,
+          method: "qris",
+          amount: resolvedSplit.qrisAmount,
+          amount_received: resolvedSplit.qrisAmount,
+          change_amount: 0,
+          created_by: staff.userId,
+        },
+      ]);
+    } catch {
+      // Abaikan jika tabel payment_splits belum dimigrasi; detail tercatat di audit_logs & jurnal
+    }
+    await admin.from("audit_logs").insert({
+      outlet_id: staff.outletId,
+      user_id: staff.userId,
+      role: staff.role,
+      device,
+      ip,
+      action: "payment.split_recorded",
+      entity: "orders",
+      entity_id: orderId,
+      before: { status: "pending" },
+      after: {
+        status: "paid",
+        payment_method: "split",
+        cash_amount: resolvedSplit.cashAmount,
+        qris_amount: resolvedSplit.qrisAmount,
+        verified_by: staff.fullName,
+      },
+      reason: `Split pembayaran Order #${orderRow.order_no}: Tunai ${formatRupiah(resolvedSplit.cashAmount)} + QRIS ${formatRupiah(resolvedSplit.qrisAmount)}`,
+      prev_hash: "",
+      hash: "",
+    });
   }
 
   if (method === "qris") {
@@ -1549,6 +1643,8 @@ export async function processOrderPaymentAction(rawInput: {
       orderNo: String(orderRow.order_no),
       orderTotal: total,
       paymentMethod: method,
+      splitCashAmount: resolvedSplit?.cashAmount,
+      splitQrisAmount: resolvedSplit?.qrisAmount,
       actorUserId: staff.userId,
     });
   } catch {
@@ -1571,13 +1667,15 @@ export async function processOrderPaymentAction(rawInput: {
     ok: true,
     orderId,
     message:
-      isOpenBillOrder && nextPaidStatus !== "paid"
-        ? method === "qris"
-          ? `Pembayaran QRIS Open Bill #${orderRow.order_no} (${formatRupiah(total)}) berhasil ditutup!`
-          : `Pembayaran Tunai Open Bill #${orderRow.order_no} berhasil ditutup! Kembalian: ${formatRupiah(changeAmount)}.`
-        : method === "qris"
-          ? `Pembayaran QRIS Order #${orderRow.order_no} (${formatRupiah(total)}) terverifikasi! Pesanan otomatis masuk ke Layar Kitchen.`
-          : `Pembayaran Tunai Order #${orderRow.order_no} berhasil! Kembalian: ${formatRupiah(changeAmount)}. Pesanan masuk ke Layar Kitchen.`,
+      method === "split" && resolvedSplit
+        ? `Split Pembayaran Order #${orderRow.order_no} berhasil (Tunai ${formatRupiah(resolvedSplit.cashAmount)} + QRIS ${formatRupiah(resolvedSplit.qrisAmount)}). Kembalian Tunai: ${formatRupiah(changeAmount)}.`
+        : isOpenBillOrder && nextPaidStatus !== "paid"
+          ? method === "qris"
+            ? `Pembayaran QRIS Open Bill #${orderRow.order_no} (${formatRupiah(total)}) berhasil ditutup!`
+            : `Pembayaran Tunai Open Bill #${orderRow.order_no} berhasil ditutup! Kembalian: ${formatRupiah(changeAmount)}.`
+          : method === "qris"
+            ? `Pembayaran QRIS Order #${orderRow.order_no} (${formatRupiah(total)}) terverifikasi! Pesanan otomatis masuk ke Layar Kitchen.`
+            : `Pembayaran Tunai Order #${orderRow.order_no} berhasil! Kembalian: ${formatRupiah(changeAmount)}. Pesanan masuk ke Layar Kitchen.`,
   };
 }
 
@@ -2524,22 +2622,62 @@ export async function voidPaidOrderItemsAction(rawInput: {
 
   if (voidRpcErr) {
     const lowerMsg = voidRpcErr.message.toLowerCase();
-    if (
+    const isMissingRpc =
       lowerMsg.includes("void_paid_order_items") &&
       (lowerMsg.includes("could not find") ||
         lowerMsg.includes("does not exist") ||
-        lowerMsg.includes("schema cache"))
-    ) {
+        lowerMsg.includes("schema cache"));
+
+    if (!isMissingRpc) {
       return {
         ok: false,
-        message:
-          "Fungsi database void_paid_order_items belum tersedia. Jalankan migrasi 20261218000024_fix_partial_item_void_rpc.sql di Supabase SQL Editor terlebih dahulu.",
+        message: voidRpcErr.message,
       };
     }
-    return {
-      ok: false,
-      message: voidRpcErr.message,
-    };
+
+    // Fallback aman sisi server jika fungsi RPC belum dimigrasi:
+    const { error: updOrdErr } = await admin
+      .from("orders")
+      .update({
+        subtotal: nextTotals.subtotal,
+        discount: nextTotals.discount,
+        discount_reason: nextDiscountReason,
+        service_amount: nextTotals.serviceAmount,
+        tax_amount: nextTotals.taxAmount,
+        total: nextTotals.total,
+      })
+      .eq("id", orderId)
+      .eq("outlet_id", staff.outletId)
+      .eq("version", expectedVersion);
+
+    if (updOrdErr) {
+      return { ok: false, message: updOrdErr.message };
+    }
+
+    for (const v of voidedDrafts) {
+      if (v.qtyAfter <= 0) {
+        await admin.from("order_items").delete().eq("id", v.orderItemId);
+      } else {
+        await admin
+          .from("order_items")
+          .update({
+            qty: v.qtyAfter,
+            line_total: v.unitPrice * v.qtyAfter,
+          })
+          .eq("id", v.orderItemId);
+      }
+    }
+
+    if (refundIncrement > 0) {
+      await admin.from("refunds").insert({
+        outlet_id: staff.outletId,
+        order_id: orderId,
+        amount: refundIncrement,
+        reason_category: reasonCategory,
+        reason,
+        created_by: staff.userId,
+      });
+    }
   }
 
   const isEntertainOrder = Boolean(

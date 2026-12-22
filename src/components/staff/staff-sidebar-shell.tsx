@@ -358,9 +358,9 @@ export function StaffSidebarShell({
         items: [
           { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
-          { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
-          { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
-          { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
+          { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
+          { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
+          { href: "/closing-shift/so-shift", label: "SO Shift" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
           { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],
@@ -387,7 +387,7 @@ export function StaffSidebarShell({
         id: "inventori",
         label: "Inventori & Gudang",
         icon: <Boxes className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
-        roles: ["owner", "warehouse"],
+        roles: ["owner"],
         items: [
           {
             href: "/dashboard/inventory",
@@ -402,38 +402,28 @@ export function StaffSidebarShell({
             href: "/dashboard/inventory/kartu-stok",
             label: "Kartu Stok Outlet",
           },
-          ...(staff.role === "owner" || staff.role === "warehouse"
-            ? [
-              {
-                href: "/dashboard/opname",
-                label: "Stock Opname",
-                badgeCount: badges.pending_opnames,
-              },
-              {
-                href: "/dashboard/transfer-stok",
-                label: "Transfer Stok & Request",
-                badgeCount: badges.pending_transfers,
-              },
-              {
-                href: "/dashboard/waste",
-                label: "Barang Rusak (Waste)",
-              },
-              {
-                href: "/dashboard/supplier",
-                label: "Supplier & Purchase Order",
-              },
-            ]
-            : [
-              {
-                href: "/dashboard/transfer-stok",
-                label: "Transfer Stok & Request",
-                badgeCount: badges.pending_transfers,
-              },
-              {
-                href: "/dashboard/supplier",
-                label: "Cek Supplier",
-              },
-            ]),
+          {
+            href: "/dashboard/opname",
+            label: "Stock Opname",
+            badgeCount: badges.pending_opnames,
+          },
+          {
+            href: "/dashboard/transfer-stok",
+            label: "Konfirmasi & Mutasi Barang",
+            badgeCount: badges.pending_transfers,
+          },
+          {
+            href: "/dashboard/request-barang",
+            label: "Request Barang ke Gudang Umum",
+          },
+          {
+            href: "/dashboard/waste",
+            label: "Barang Rusak (Waste)",
+          },
+          {
+            href: "/dashboard/supplier",
+            label: "Supplier & Purchase Order",
+          },
         ],
       },
       {
@@ -444,16 +434,20 @@ export function StaffSidebarShell({
         items: [
           {
             href: "/dashboard/gudang-umum",
-            label: "Stok, Kategori & Pemetaan",
+            label: "Master Barang & Pemetaan",
             badgeCount: badges.central_low_stock,
           },
           {
-            href: "/dashboard/inventory/tambah?target=central",
-            label: "Input Barang (Gudang Umum)",
+            href: "/dashboard/gudang-umum/kategori",
+            label: "Master Kategori Barang",
           },
           {
             href: "/dashboard/gudang-umum/supplier",
-            label: "Supplier & PO Pusat",
+            label: "Master Supplier Pusat",
+          },
+          {
+            href: "/dashboard/gudang-umum/po",
+            label: "PO Masuk Pusat",
           },
           {
             href: "/dashboard/gudang-umum/distribusi",
@@ -520,14 +514,15 @@ export function StaffSidebarShell({
           items: [
             {
               href: "/dashboard/gudang-umum",
-              label: "Stok, Kategori & Pemetaan",
+              label: "Master Barang & Pemetaan",
               badgeCount: badges.central_low_stock,
             },
             {
-              href: "/dashboard/inventory/tambah?target=central",
-              label: "Input Barang (Gudang Umum)",
+              href: "/dashboard/gudang-umum/kategori",
+              label: "Master Kategori Barang",
             },
-            { href: "/dashboard/gudang-umum/supplier", label: "Supplier & PO Pusat" },
+            { href: "/dashboard/gudang-umum/supplier", label: "Master Supplier Pusat" },
+            { href: "/dashboard/gudang-umum/po", label: "PO Masuk Pusat" },
             {
               href: "/dashboard/gudang-umum/distribusi",
               label: "Mutasi & Request Outlet",
@@ -600,9 +595,9 @@ export function StaffSidebarShell({
         items: [
           { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
-          { href: "/closing-shift/pemasukan", label: "Pemasukan Kas Shift" },
-          { href: "/closing-shift/pengeluaran", label: "Pengeluaran Kas Shift" },
-          { href: "/closing-shift/pembukuan", label: "Input Pembukuan" },
+          { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
+          { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
+          { href: "/closing-shift/so-shift", label: "SO Shift" },
           { href: "/closing-shift/penjualan", label: "Penjualan Menu / Shift" },
           { href: "/closing-shift/pembatalan", label: "Pembatalan & Void Item" },
         ],
@@ -653,8 +648,12 @@ export function StaffSidebarShell({
           },
           {
             href: "/dashboard/transfer-stok",
-            label: "Transfer Stok & Request",
+            label: "Konfirmasi & Mutasi Barang",
             badgeCount: badges.pending_transfers,
+          },
+          {
+            href: "/dashboard/request-barang",
+            label: "Request Barang ke Gudang Umum",
           },
           { href: "/dashboard/waste", label: "Barang Rusak (Waste)" },
           { href: "/dashboard/supplier", label: "Supplier & Purchase Order" },
@@ -668,16 +667,20 @@ export function StaffSidebarShell({
         items: [
           {
             href: "/dashboard/gudang-umum",
-            label: "Stok, Kategori & Pemetaan",
+            label: "Master Barang & Pemetaan",
             badgeCount: badges.central_low_stock,
           },
           {
-            href: "/dashboard/inventory/tambah?target=central",
-            label: "Input Barang (Gudang Umum)",
+            href: "/dashboard/gudang-umum/kategori",
+            label: "Master Kategori Barang",
           },
           {
             href: "/dashboard/gudang-umum/supplier",
-            label: "Supplier & PO Pusat",
+            label: "Master Supplier Pusat",
+          },
+          {
+            href: "/dashboard/gudang-umum/po",
+            label: "PO Masuk Pusat",
           },
           {
             href: "/dashboard/gudang-umum/distribusi",

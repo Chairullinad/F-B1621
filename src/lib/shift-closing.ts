@@ -157,7 +157,9 @@ export interface ShiftOrderFinancialRow {
   source: "customer_qr" | "cashier";
   paidAt: string | null;
   hasRecordedPayment: boolean;
-  paymentMethod: "cash" | "qris";
+  paymentMethod: "cash" | "qris" | "split";
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   isEntertain?: boolean;
   subtotal: number;
   discount: number;
@@ -250,7 +252,16 @@ export function summarizeShiftOrderFinancials(
       totalTax += ord.taxAmount;
       netSales += collectedAmount;
 
-      if (ord.paymentMethod === "cash") {
+      if (
+        ord.paymentMethod === "split" &&
+        typeof ord.splitCashAmount === "number" &&
+        typeof ord.splitQrisAmount === "number"
+      ) {
+        cashRevenue += ord.splitCashAmount;
+        qrisRevenue += ord.splitQrisAmount;
+        cashOrderCount += 1;
+        qrisOrderCount += 1;
+      } else if (ord.paymentMethod === "cash") {
         cashRevenue += collectedAmount;
         cashOrderCount += 1;
       } else {
@@ -260,22 +271,28 @@ export function summarizeShiftOrderFinancials(
     }
 
     if (isActivePaid) {
+      const cashPortion =
+        ord.paymentMethod === "split"
+          ? ord.splitCashAmount ?? 0
+          : ord.paymentMethod === "cash"
+            ? ord.total
+            : 0;
+      const qrisPortion =
+        ord.paymentMethod === "split"
+          ? ord.splitQrisAmount ?? ord.total
+          : ord.paymentMethod === "qris"
+            ? ord.total
+            : 0;
       if (ord.source === "customer_qr") {
         selfOrderCount += 1;
         selfOrderTotal += ord.total;
-        if (ord.paymentMethod === "qris") {
-          selfOrderQrisTotal += ord.total;
-        } else {
-          selfOrderCashTotal += ord.total;
-        }
+        selfOrderQrisTotal += qrisPortion;
+        selfOrderCashTotal += cashPortion;
       } else {
         manualOrderCount += 1;
         manualOrderTotal += ord.total;
-        if (ord.paymentMethod === "qris") {
-          manualOrderQrisTotal += ord.total;
-        } else {
-          manualOrderCashTotal += ord.total;
-        }
+        manualOrderQrisTotal += qrisPortion;
+        manualOrderCashTotal += cashPortion;
       }
     }
 

@@ -73,6 +73,8 @@ const productCreateSchema = z.object({
     .nullable(),
   isAvailable: z.boolean(),
   isActive: z.boolean(),
+  linkedIngredientId: z.string().uuid().nullable().optional(),
+  stockQty: z.number().int().min(0).nullable().optional(),
 });
 
 const productUpdateSchema = productCreateSchema.extend({
@@ -349,6 +351,8 @@ export async function createProductAction(rawInput: {
   imageUrl: string | null;
   isAvailable: boolean;
   isActive: boolean;
+  linkedIngredientId?: string | null;
+  stockQty?: number | null;
 }): Promise<ActionResult & { product?: ProductRow }> {
   const parsed = productCreateSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -377,22 +381,66 @@ export async function createProductAction(rawInput: {
     };
   }
 
-  const { data: created, error } = await admin
+  let resolvedPrice = parsed.data.price;
+  let resolvedStockQty = parsed.data.stockQty ?? null;
+  const linkedIngId = parsed.data.linkedIngredientId ?? null;
+  if (linkedIngId) {
+    const { data: linkedIng } = await admin
+      .from("ingredients")
+      .select("id, current_stock, selling_price")
+      .eq("id", linkedIngId)
+      .eq("outlet_id", staff.outletId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (linkedIng) {
+      if (resolvedStockQty === null) {
+        resolvedStockQty = Math.max(
+          0,
+          Math.round(Number(linkedIng.current_stock ?? 0))
+        );
+      }
+      if (resolvedPrice <= 0 && Number(linkedIng.selling_price ?? 0) > 0) {
+        resolvedPrice = Math.round(Number(linkedIng.selling_price));
+      }
+    }
+  }
+
+  const basePayload = {
+    outlet_id: staff.outletId,
+    category_id: parsed.data.categoryId,
+    name: parsed.data.name,
+    price: resolvedPrice,
+    image_url:
+      parsed.data.imageUrl && parsed.data.imageUrl.length > 0
+        ? parsed.data.imageUrl
+        : null,
+    is_available: parsed.data.isAvailable,
+    is_active: parsed.data.isActive,
+  };
+
+  let { data: created, error } = await admin
     .from("products")
     .insert({
-      outlet_id: staff.outletId,
-      category_id: parsed.data.categoryId,
-      name: parsed.data.name,
-      price: parsed.data.price,
-      image_url:
-        parsed.data.imageUrl && parsed.data.imageUrl.length > 0
-          ? parsed.data.imageUrl
-          : null,
-      is_available: parsed.data.isAvailable,
-      is_active: parsed.data.isActive,
+      ...basePayload,
+      linked_ingredient_id: linkedIngId,
+      stock_qty: resolvedStockQty,
     })
     .select("*")
     .single();
+
+  if (
+    error &&
+    (error.message.toLowerCase().includes("linked_ingredient_id") ||
+      error.message.toLowerCase().includes("stock_qty"))
+  ) {
+    const retry = await admin
+      .from("products")
+      .insert(basePayload)
+      .select("*")
+      .single();
+    created = retry.data;
+    error = retry.error;
+  }
 
   if (error || !created) {
     return { ok: false, message: `Gagal menambah produk: ${error?.message}` };
@@ -454,6 +502,8 @@ export async function updateProductAction(rawInput: {
   imageUrl: string | null;
   isAvailable: boolean;
   isActive: boolean;
+  linkedIngredientId?: string | null;
+  stockQty?: number | null;
 }): Promise<ActionResult> {
   const parsed = productUpdateSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -482,22 +532,66 @@ export async function updateProductAction(rawInput: {
     };
   }
 
-  const { error } = await admin
+  let resolvedPrice = parsed.data.price;
+  let resolvedStockQty = parsed.data.stockQty ?? null;
+  const linkedIngId = parsed.data.linkedIngredientId ?? null;
+  if (linkedIngId) {
+    const { data: linkedIng } = await admin
+      .from("ingredients")
+      .select("id, current_stock, selling_price")
+      .eq("id", linkedIngId)
+      .eq("outlet_id", staff.outletId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (linkedIng) {
+      if (resolvedStockQty === null) {
+        resolvedStockQty = Math.max(
+          0,
+          Math.round(Number(linkedIng.current_stock ?? 0))
+        );
+      }
+      if (resolvedPrice <= 0 && Number(linkedIng.selling_price ?? 0) > 0) {
+        resolvedPrice = Math.round(Number(linkedIng.selling_price));
+      }
+    }
+  }
+
+  const baseUpdate = {
+    category_id: parsed.data.categoryId,
+    name: parsed.data.name,
+    price: resolvedPrice,
+    image_url:
+      parsed.data.imageUrl && parsed.data.imageUrl.length > 0
+        ? parsed.data.imageUrl
+        : null,
+    is_available: parsed.data.isAvailable,
+    is_active: parsed.data.isActive,
+  };
+
+  let { error } = await admin
     .from("products")
     .update({
-      category_id: parsed.data.categoryId,
-      name: parsed.data.name,
-      price: parsed.data.price,
-      image_url:
-        parsed.data.imageUrl && parsed.data.imageUrl.length > 0
-          ? parsed.data.imageUrl
-          : null,
-      is_available: parsed.data.isAvailable,
-      is_active: parsed.data.isActive,
+      ...baseUpdate,
+      linked_ingredient_id: linkedIngId,
+      stock_qty: resolvedStockQty,
     })
     .eq("id", parsed.data.id)
     .eq("outlet_id", staff.outletId)
     .is("deleted_at", null);
+
+  if (
+    error &&
+    (error.message.toLowerCase().includes("linked_ingredient_id") ||
+      error.message.toLowerCase().includes("stock_qty"))
+  ) {
+    const retry = await admin
+      .from("products")
+      .update(baseUpdate)
+      .eq("id", parsed.data.id)
+      .eq("outlet_id", staff.outletId)
+      .is("deleted_at", null);
+    error = retry.error;
+  }
 
   if (error) {
     return {

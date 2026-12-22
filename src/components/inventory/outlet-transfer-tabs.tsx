@@ -60,7 +60,10 @@ export function OutletTransferTabs({
       </div>
 
       {tab === "inter_warehouse" ? (
-        <WarehouseDistributionManager initialData={distributionData} />
+        <WarehouseDistributionManager
+          initialData={distributionData}
+          mode="transfers"
+        />
       ) : (
         <TransferStockManager initialData={internalTransferData} />
       )}

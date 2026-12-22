@@ -102,6 +102,7 @@ export interface CustomerTablePublicData {
     description: string | null;
     logoUrl: string;
     themeColor: string;
+    isShiftOpen: boolean;
     orderExpiryMinutes: number;
     taxConfig: TaxAndServiceConfig;
     qrisMerchantName: string;
@@ -224,6 +225,11 @@ export async function getCustomerTableMenuByToken(
       description: outletView.description,
       logoUrl: outletView.logoUrl,
       themeColor: outletView.themeColor,
+      isShiftOpen:
+        rawOutlet.is_shift_open === undefined ||
+        rawOutlet.is_shift_open === null
+          ? true
+          : Boolean(rawOutlet.is_shift_open),
       orderExpiryMinutes: Number(rawOutlet.order_expiry_minutes ?? 15),
       taxConfig: {
         taxEnabled: Boolean(rawOutlet.tax_enabled),
@@ -504,6 +510,13 @@ export async function createCustomerOrderAction(rawInput: {
   }
 
   const rawOutlet = outletRow as Record<string, unknown>;
+  if (rawOutlet.is_shift_open === false) {
+    return {
+      ok: false,
+      message:
+        "Mohon maaf, kedai / shift kasir sedang ditutup. Pesanan akan dibuka kembali setelah kasir memulai shift baru.",
+    };
+  }
   const paymentValidation = resolveCustomerPaymentChoice(
     paymentChoice,
     isOutletQrisDisabled(rawOutlet)

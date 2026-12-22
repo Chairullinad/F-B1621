@@ -23,6 +23,7 @@ import {
 import { DailyEmailReportTemplate } from "@/components/dashboard/daily-email-report-template";
 import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
+import { TablePagination } from "@/components/shared/table-pagination";
 import {
   BOOKKEEPING_CAPITAL_CATEGORIES,
   BOOKKEEPING_DEFAULT_EXPENSE_CATEGORIES,
@@ -122,6 +123,8 @@ export function FinancialReportTabs({
   );
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
+  const [tolPageSize, setTolPageSize] = useState<number>(5);
+  const [tolPage, setTolPage] = useState<number>(1);
 
   const outletNameMap = new Map(
     initialData.outlets.map((o) => [o.id, o.name])
@@ -1125,6 +1128,104 @@ export function FinancialReportTabs({
                 },
               }}
             />
+
+            {/* 4. Evaluasi Toleransi Keuntungan / Kerugian Item Gudang */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold tracking-wider text-slate-700 dark:text-slate-200 uppercase">
+                    4. Kontrol Toleransi Keuntungan / Kerugian Barang Gudang (%)
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Batas Aman Untung = Harga Beli/HPP × (1 + Toleransi% / 100). Harga jual di bawah batas aman ditandai RUGI.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs font-bold">
+                  <span className="rounded-full bg-emerald-100 text-emerald-800 px-3 py-1">
+                    {initialData.toleranceAnalysis.profitCount} Item Untung
+                  </span>
+                  <span className="rounded-full bg-rose-100 text-rose-700 px-3 py-1">
+                    {initialData.toleranceAnalysis.lossCount} Item Rugi / Di Bawah Toleransi
+                  </span>
+                </div>
+              </div>
+
+              {initialData.toleranceAnalysis.rows.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-400">
+                  Belum ada item dengan Harga Jual atau Toleransi (%) yang diatur di Gudang.
+                </div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold text-slate-500">
+                          <th className="px-3 py-2.5">Barang & Kategori</th>
+                          <th className="px-3 py-2.5 text-right">Harga Beli / HPP</th>
+                          <th className="px-3 py-2.5 text-right">Toleransi (%)</th>
+                          <th className="px-3 py-2.5 text-right">Batas Aman Untung</th>
+                          <th className="px-3 py-2.5 text-right">Harga Jual</th>
+                          <th className="px-3 py-2.5 text-center">Status Margin</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {initialData.toleranceAnalysis.rows
+                          .slice((tolPage - 1) * tolPageSize, tolPage * tolPageSize)
+                          .map((row) => (
+                            <tr key={row.id}>
+                              <td className="px-3 py-2">
+                                <div className="font-bold text-slate-900 dark:text-slate-100">
+                                  {row.name}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {row.category} ({row.unit})
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono">
+                                {formatRupiah(row.purchaseCost)}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold">
+                                {row.lossTolerancePercent}%
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-bold text-sky-700 dark:text-sky-400">
+                                {formatRupiah(row.minProfitThreshold)}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-bold">
+                                {row.sellingPrice > 0
+                                  ? formatRupiah(row.sellingPrice)
+                                  : "-"}
+                              </td>
+                              <td className="px-3 py-2 text-center">
+                                {row.status === "profit" ? (
+                                  <span className="inline-block rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-0.5 text-[10px] font-extrabold">
+                                    UNTUNG (+{row.actualMarkupPercent}%)
+                                  </span>
+                                ) : row.status === "loss" ? (
+                                  <span className="inline-block rounded-full bg-rose-100 text-rose-700 px-2.5 py-0.5 text-[10px] font-extrabold">
+                                    RUGI ({row.actualMarkupPercent}%)
+                                  </span>
+                                ) : (
+                                  <span className="inline-block rounded-full bg-slate-100 text-slate-500 px-2 py-0.5 text-[10px] font-semibold">
+                                    Belum Atur Jual
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <TablePagination
+                    totalItems={initialData.toleranceAnalysis.rows.length}
+                    pageSize={tolPageSize}
+                    onPageSizeChange={setTolPageSize}
+                    currentPage={tolPage}
+                    onPageChange={setTolPage}
+                    itemLabel="item barang"
+                  />
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

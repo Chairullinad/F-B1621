@@ -14,8 +14,10 @@ import {
   type BookkeepingEntryView,
   type BookkeepingMethod,
 } from "@/lib/bookkeeping";
-import { parseWibDateRange } from "@/lib/datetime";
-import { formatRupiah } from "@/lib/money";
+import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
+import { roundStockQty } from "@/lib/central-warehouse";
+import { reconcileStorageStockWithPhysicalTotal } from "@/lib/inventory-sync";
+import { formatRupiah, roundRupiah } from "@/lib/money";
 import { formatOrderDestinationLabel } from "@/lib/order-display";
 import type { PrinterStationView } from "@/lib/printers";
 import {
@@ -53,12 +55,14 @@ import {
 } from "@/lib/transactions";
 import type {
   AccountingJournalSourceType,
+  IngredientStorageStock,
   OrderSource,
   OrderStatus,
   PaymentMethod,
   UserRole,
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
+import { revalidateOutletCatalogCache } from "@/server/outlet-catalog-cache";
 import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import { fetchAllPaginated, fetchInChunksPaginated } from "@/server/query-helpers";
 
@@ -167,6 +171,15 @@ export interface SavedShiftClosingReport {
   metrics: ShiftTransactionMetrics;
 }
 
+export interface ShiftOpnameItemView {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  currentStock: number;
+  minStock: number;
+}
+
 export interface ShiftClosingWorkspaceData {
   staff: {
     userId: string;
@@ -178,6 +191,7 @@ export interface ShiftClosingWorkspaceData {
     id: string;
     name: string;
     address: string | null;
+    isShiftOpen: boolean;
   };
   staffNames: string[];
   currentMetrics: ShiftTransactionMetrics;
@@ -190,6 +204,7 @@ export interface ShiftClosingWorkspaceData {
   cashAdjustmentRange: { startDate: string; endDate: string };
   expenseCategories: ShiftExpenseCategoryOption[];
   expenseCategoryTableReady: boolean;
+  shiftOpnameItems: ShiftOpnameItemView[];
   activeDraft: ShiftClosingDraftData;
   draftTableReady: boolean;
   printerStations: PrinterStationView[];
@@ -275,6 +290,7 @@ const saveShiftDraftSchema = z.object({
   closingNotes: z.string().trim().max(500).default(DEFAULT_SHIFT_CLOSING_NOTES),
   incomes: z.array(shiftCashAdjustmentItemSchema).max(100).default([]),
   expenses: z.array(shiftExpenseItemSchema).max(100).default([]),
+  markShiftOpen: z.boolean().optional().default(false),
 });
 
 const dateYmdSchema = z
@@ -489,7 +505,7 @@ export async function computeShiftTransactionMetrics(params: {
 
   const orderIds = rawOrders.map((o) => String(o.id));
 
-  const [itemRows, paymentRows, refundRows, qrisAuditRows] = await Promise.all([
+  const [itemRows, paymentRows, splitRows, refundRows, qrisAuditRows] = await Promise.all([
     fetchInChunksPaginated<Record<string, unknown>>({
       ids: orderIds,
       fetchChunk: (chunk, from, to) =>
@@ -506,6 +522,16 @@ export async function computeShiftTransactionMetrics(params: {
         admin
           .from("payments")
           .select("order_id, method")
+          .in("order_id", chunk)
+          .range(from, to),
+    }),
+    fetchInChunksPaginated<Record<string, unknown>>({
+      ids: orderIds,
+      onError: () => "ignore",
+      fetchChunk: (chunk, from, to) =>
+        admin
+          .from("payment_splits")
+          .select("order_id, method, amount")
           .in("order_id", chunk)
           .range(from, to),
     }),
@@ -578,6 +604,22 @@ export async function computeShiftTransactionMetrics(params: {
     );
   }
 
+  const splitAmountsByOrder = new Map<
+    string,
+    { cashAmount: number; qrisAmount: number }
+  >();
+  for (const sr of splitRows) {
+    const oid = String(sr.order_id ?? "");
+    if (!oid) continue;
+    const prev = splitAmountsByOrder.get(oid) ?? { cashAmount: 0, qrisAmount: 0 };
+    if (String(sr.method) === "cash") {
+      prev.cashAmount += Number(sr.amount ?? 0);
+    } else if (String(sr.method) === "qris") {
+      prev.qrisAmount += Number(sr.amount ?? 0);
+    }
+    splitAmountsByOrder.set(oid, prev);
+  }
+
   const refundByOrder = new Map<
     string,
     { amount: number; reason: string }
@@ -621,12 +663,15 @@ export async function computeShiftTransactionMetrics(params: {
     const refundInfo = refundByOrder.get(id);
     const refundAmt = refundInfo?.amount ?? 0;
 
+    const splitInfo = splitAmountsByOrder.get(id);
     financialRows.push({
       status,
       source,
       paidAt: (raw.paid_at as string | null) ?? null,
       hasRecordedPayment,
       paymentMethod: method,
+      splitCashAmount: splitInfo?.cashAmount,
+      splitQrisAmount: splitInfo?.qrisAmount,
       isEntertain: Boolean(raw.is_entertain),
       subtotal,
       discount,
@@ -984,10 +1029,11 @@ export async function getShiftClosingWorkspaceData(options?: {
     expenseCategoryState,
     printerStations,
     cashAdjustmentRes,
+    shiftIngRes,
   ] = await Promise.all([
     admin
       .from("outlets")
-      .select("id, name, address")
+      .select("id, name, address, is_shift_open")
       .eq("id", staff.outletId)
       .single(),
     admin
@@ -1029,9 +1075,25 @@ export async function getShiftClosingWorkspaceData(options?: {
       cashAdjustmentRange.startDate,
       cashAdjustmentRange.endDate
     ),
+    admin
+      .from("ingredients")
+      .select("id, name, category, unit, current_stock, min_stock")
+      .eq("outlet_id", staff.outletId)
+      .is("deleted_at", null)
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
   ]);
 
-  const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
+  let resolvedOutletRow = outletRes.data as Record<string, unknown> | null;
+  if (outletRes.error && !resolvedOutletRow) {
+    const { data: fallbackOutlet } = await admin
+      .from("outlets")
+      .select("id, name, address")
+      .eq("id", staff.outletId)
+      .single();
+    resolvedOutletRow = (fallbackOutlet ?? null) as Record<string, unknown> | null;
+  }
+  const rawOutlet = resolvedOutletRow ?? {};
   const profileNameMap = new Map<string, string>();
   for (const u of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
     const uid = String(u.id ?? "");
@@ -1173,6 +1235,10 @@ export async function getShiftClosingWorkspaceData(options?: {
       id: String(rawOutlet.id ?? staff.outletId),
       name: String(rawOutlet.name ?? "1621 GROUP"),
       address: (rawOutlet.address as string | null) ?? null,
+      isShiftOpen:
+        rawOutlet.is_shift_open === undefined || rawOutlet.is_shift_open === null
+          ? true
+          : Boolean(rawOutlet.is_shift_open),
     },
     staffNames,
     currentMetrics,
@@ -1185,6 +1251,14 @@ export async function getShiftClosingWorkspaceData(options?: {
     cashAdjustmentRange,
     expenseCategories: expenseCategoryState.categories,
     expenseCategoryTableReady: expenseCategoryState.tableReady,
+    shiftOpnameItems: (shiftIngRes.data ?? []).map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      category: String(row.category ?? "Bahan Umum"),
+      unit: String(row.unit ?? "pcs"),
+      currentStock: Number(row.current_stock ?? 0),
+      minStock: Number(row.min_stock ?? 0),
+    })),
     activeDraft,
     draftTableReady,
     printerStations,
@@ -1673,10 +1747,12 @@ export async function saveShiftDraftAction(rawInput: {
   closingNotes: string;
   incomes: ShiftCashIncomeItem[];
   expenses: ShiftExpenseItem[];
+  markShiftOpen?: boolean;
 }): Promise<
   ActionResult & {
     draft?: ShiftClosingDraftData;
     metrics?: ShiftTransactionMetrics;
+    isShiftOpen?: boolean;
   }
 > {
   const parsed = saveShiftDraftSchema.safeParse(rawInput);
@@ -1761,12 +1837,34 @@ export async function saveShiftDraftAction(rawInput: {
     shiftEndIso: draft.shiftEndIso ?? nowIso,
   });
 
+  if (parsed.data.markShiftOpen) {
+    try {
+      await admin
+        .from("outlets")
+        .update({
+          is_shift_open: true,
+          shift_opened_at: nowIso,
+          shift_opened_by: staff.userId,
+          shift_closed_at: null,
+        })
+        .eq("id", staff.outletId);
+      revalidateOutletCatalogCache(staff.outletId);
+    } catch {
+      // Abaikan jika kolom is_shift_open belum dimigrasi
+    }
+  }
+
   revalidatePath("/closing-shift", "layout");
+  revalidatePath("/order-manual");
+  revalidatePath("/kasir");
   return {
     ok: true,
-    message: `Draft Closing Shift tersimpan (Kas Awal ${formatRupiah(draft.openingCash)}).`,
+    message: parsed.data.markShiftOpen
+      ? `Kas Awal (${formatRupiah(draft.openingCash)}) tersimpan! Shift kasir kini DIBUKA dan pesanan pelanggan diaktifkan.`
+      : `Draft Closing Shift tersimpan (Kas Awal ${formatRupiah(draft.openingCash)}).`,
     draft,
     metrics,
+    isShiftOpen: parsed.data.markShiftOpen ? true : undefined,
   };
 }
 
@@ -2251,7 +2349,22 @@ export async function saveShiftClosingReportAction(rawInput: {
     // Abaikan jika tabel migrasi 0019 belum dijalankan
   }
 
+  try {
+    await admin
+      .from("outlets")
+      .update({
+        is_shift_open: false,
+        shift_closed_at: closedAtIso,
+        shift_closed_by: staff.userId,
+      })
+      .eq("id", staff.outletId);
+    revalidateOutletCatalogCache(staff.outletId);
+  } catch {
+    // Abaikan jika kolom is_shift_open belum dimigrasi
+  }
+
   revalidatePath("/closing-shift", "layout");
+  revalidatePath("/order-manual");
   revalidatePath("/kasir");
   revalidatePath("/dashboard/audit");
   revalidatePath("/dashboard/keuangan");
@@ -2259,7 +2372,7 @@ export async function saveShiftClosingReportAction(rawInput: {
 
   return {
     ok: true,
-    message: `Laporan Tutupan Shift #${reportNo} berhasil disimpan dan siap dicetak!`,
+    message: `Laporan Tutupan Shift #${reportNo} berhasil disimpan! Pesanan baru dinonaktifkan hingga Kas Awal shift berikutnya diinput.`,
     report,
   };
 }
@@ -2430,6 +2543,167 @@ export async function deleteShiftExpenseCategoryAction(rawInput: {
     ok: true,
     message: "Kategori pengeluaran berhasil dihapus.",
     categories: refreshed.categories,
+  };
+}
+
+const shiftOpnameSchema = z.object({
+  notes: z.string().trim().max(300).optional(),
+  counts: z
+    .array(
+      z.object({
+        ingredientId: z.string().uuid(),
+        physicalQty: z.number().min(0),
+      })
+    )
+    .min(1, "Minimal 1 barang dihitung untuk SO Shift."),
+});
+
+/**
+ * Server Action: Stock Opname Shift langsung pada menu Closing Shift.
+ * Memperbarui stok bahan baku outlet, mencatat Kartu Stok & laporan opname,
+ * sekaligus menyinkronkan jumlah stok produk Menu & Kedai yang terhubung.
+ */
+export async function submitShiftStockOpnameAction(rawInput: {
+  notes?: string;
+  counts: Array<{ ingredientId: string; physicalQty: number }>;
+}): Promise<ActionResult> {
+  const parsed = shiftOpnameSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data SO Shift tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const admin = createSupabaseAdminClient();
+  const data = parsed.data;
+  const todayWib = toWibDateString();
+
+  const { data: dbIngs } = await admin
+    .from("ingredients")
+    .select("id, name, unit, current_stock, unit_cost, storage_stock")
+    .eq("outlet_id", staff.outletId)
+    .in(
+      "id",
+      data.counts.map((c) => c.ingredientId)
+    )
+    .is("deleted_at", null);
+
+  const ingMap = new Map((dbIngs ?? []).map((i) => [String(i.id), i]));
+  const itemsJson: Array<Record<string, unknown>> = [];
+  const movementInserts: Array<Record<string, unknown>> = [];
+  const updatePromises: Array<PromiseLike<unknown>> = [];
+  let totalVarianceAmount = 0;
+
+  for (const row of data.counts) {
+    const dbIng = ingMap.get(row.ingredientId);
+    if (!dbIng) continue;
+    const sysQty = roundStockQty(Number(dbIng.current_stock ?? 0));
+    const physQty = roundStockQty(row.physicalQty);
+    const varianceQty = roundStockQty(physQty - sysQty);
+    const unitCost = Number(dbIng.unit_cost ?? 0);
+    const varianceAmount = roundRupiah(varianceQty * unitCost);
+    totalVarianceAmount += varianceAmount;
+
+    itemsJson.push({
+      ingredient_id: String(dbIng.id),
+      ingredient_name: String(dbIng.name),
+      unit: String(dbIng.unit),
+      system_qty: sysQty,
+      physical_qty: physQty,
+      variance_qty: varianceQty,
+      unit_cost: unitCost,
+      variance_amount: varianceAmount,
+    });
+
+    if (varianceQty !== 0) {
+      const storageAfter = reconcileStorageStockWithPhysicalTotal({
+        currentStorage: dbIng.storage_stock as IngredientStorageStock | null,
+        physicalTotal: physQty,
+      });
+      updatePromises.push(
+        admin
+          .from("ingredients")
+          .update({
+            current_stock: physQty,
+            storage_stock: storageAfter,
+          })
+          .eq("id", String(dbIng.id))
+          .eq("outlet_id", staff.outletId)
+      );
+      movementInserts.push({
+        outlet_id: staff.outletId,
+        ingredient_id: String(dbIng.id),
+        movement_type: "opname_adjustment",
+        qty_delta: varianceQty,
+        stock_before: sysQty,
+        stock_after: physQty,
+        unit_cost: unitCost,
+        total_cost: varianceAmount,
+        location: "Gudang Utama",
+        reference_type: "shift_opname",
+        reference_no: `SO-SHF-${todayWib.slice(2).replace(/-/g, "")}`,
+        notes: data.notes || "Penyesuaian Stock Opname Shift Kasir",
+        created_by: staff.userId,
+        created_by_name: staff.fullName,
+      });
+    }
+
+    // Sinkronkan jumlah stok produk Menu & Kedai jika terhubung ke bahan ini
+    const roundedProductStock = Math.max(0, Math.round(physQty));
+    updatePromises.push(
+      admin
+        .from("products")
+        .update({
+          stock_qty: roundedProductStock,
+          is_available: roundedProductStock > 0,
+        })
+        .eq("outlet_id", staff.outletId)
+        .eq("linked_ingredient_id", String(dbIng.id))
+        .is("deleted_at", null)
+    );
+  }
+
+  if (itemsJson.length === 0) {
+    return { ok: false, message: "Tidak ada item bahan yang valid untuk SO Shift." };
+  }
+
+  const opnameNo = `SO-SHF-${todayWib.slice(2).replace(/-/g, "")}-${Math.floor(
+    1000 + Math.random() * 9000
+  )}`;
+
+  await Promise.all([
+    ...updatePromises,
+    movementInserts.length > 0
+      ? admin.from("stock_movements").insert(movementInserts)
+      : Promise.resolve({ error: null }),
+    admin.from("stock_opnames").insert({
+      outlet_id: staff.outletId,
+      opname_no: opnameNo,
+      opname_date: todayWib,
+      status: "approved",
+      items_json: itemsJson,
+      total_variance_amount: totalVarianceAmount,
+      notes: data.notes || "SO Shift Closing Kasir",
+      submitted_by_name: staff.fullName,
+      approved_by_name: staff.fullName,
+      approved_at: new Date().toISOString(),
+      created_by: staff.userId,
+    }),
+  ]);
+
+  revalidateOutletCatalogCache(staff.outletId);
+  revalidatePath("/closing-shift", "layout");
+  revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/kartu-stok");
+  revalidatePath("/dashboard/opname");
+  revalidatePath("/dashboard/produk");
+  revalidatePath("/dashboard/stok-menu");
+
+  return {
+    ok: true,
+    message: `SO Shift ${opnameNo} tersimpan! Stok bahan (${itemsJson.length} item) & Menu Kedai telah disinkronkan.`,
   };
 }
 

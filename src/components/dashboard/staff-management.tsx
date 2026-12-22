@@ -91,11 +91,11 @@ const ROLES: ReadonlyArray<UserRole> = [
 
 const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   owner:
-    "Akses penuh ke semua cabang, Dashboard, Pembukuan, Pengaturan Pajak/QRIS, Approve Opname, Batal SERVED, & Manajemen User.",
+    "Akses penuh ke semua cabang, Gudang Umum (Pusat), Dashboard, Pembukuan, Pengaturan Pajak/QRIS, Approve Opname, & Manajemen User.",
   cashier:
-    "Akses Layar Kasir/Kitchen/Antar, POS Order Manual, Verifikasi QRIS/Tunai, Revisi, Rebilling Menu Habis, Diskon, Cetak Struk, & Bahan Baku.",
+    "Akses Layar Kasir, POS Order Manual, Closing Shift (Pembukuan Masuk/Keluar & SO Shift), Daftar Menu & Kedai, dan Laporan Penjualan.",
   warehouse:
-    "Akses Bahan Baku & Resep BOM, Stock Opname (Blind Count), Transfer Stok Antar Cabang, Waste Tracking, & Supplier PO.",
+    "Akses khusus Gudang Umum (Pusat): Master Barang (Min/Max & Toleransi %), Master Kategori, Master Supplier, PO Masuk, Mutasi & Request Outlet, SO Pusat, & Kartu Stok Pusat. Menu Inventori Outlet disembunyikan kecuali diberi izin.",
   kitchen:
     "Akses khusus Layar Kitchen (KDS 3-Tahap: Antrean Baru -> Mulai Masak -> Siap Saji) tanpa melihat harga/uang.",
   waiter:
@@ -213,35 +213,17 @@ const PERMISSION_MATRIX: ReadonlyArray<PermissionMatrixRow> = [
     waiter: false,
   },
   {
-    module: "Inventori & Gudang",
-    feature: "Bahan Baku, Resep (BOM) & Transfer Stok Antar Cabang",
+    module: "Inventori Outlet",
+    feature: "Bahan Baku Outlet, Stock Opname, Waste, Konfirmasi Mutasi & Request Gudang",
     owner: true,
-    cashier: false,
-    warehouse: true,
+    cashier: "Custom per User",
+    warehouse: false,
     kitchen: false,
     waiter: false,
   },
   {
-    module: "Inventori & Gudang",
-    feature: "Stock Opname (Input Blind Count vs Approval Selisih)",
-    owner: "Input & Approve",
-    cashier: false,
-    warehouse: "Input Blind Count",
-    kitchen: false,
-    waiter: false,
-  },
-  {
-    module: "Inventori & Gudang",
-    feature: "Waste Tracking (Barang Rusak) & Supplier PO",
-    owner: true,
-    cashier: false,
-    warehouse: true,
-    kitchen: false,
-    waiter: false,
-  },
-  {
-    module: "Inventori & Gudang",
-    feature: "Gudang Umum (Pusat), Master Kategori, Pemetaan & Distribusi",
+    module: "Gudang Umum (Pusat)",
+    feature: "Master Barang (Min/Max & Toleransi %), Kategori, Supplier, PO Masuk, Mutasi & SO Pusat",
     owner: true,
     cashier: false,
     warehouse: true,

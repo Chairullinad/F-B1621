@@ -12,6 +12,7 @@ import {
   Link2,
   PackagePlus,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Store,
@@ -19,11 +20,15 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { TablePagination } from "@/components/shared/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   calculateEffectiveUnitHpp,
   calculateItemMargin,
+  calculateProfitThresholdFromPurchaseCost,
+  evaluateMarginVsTolerance,
+  evaluateMaxMinStockStatus,
   formatStockQty,
   WAREHOUSE_UNITS,
 } from "@/lib/central-warehouse";
@@ -36,6 +41,7 @@ import {
   deleteCentralCategoryAction,
   deleteCentralIngredientAction,
   removeCentralOutletMappingAction,
+  syncOutletIngredientsToCentralWarehouseAction,
   upsertCentralCategoryAction,
   upsertCentralIngredientAction,
   type CentralCatalogData,
@@ -55,6 +61,8 @@ export function CentralWarehouseManager({
   const [search, setSearch] = React.useState("");
   const [selectedCategoryFilter, setSelectedCategoryFilter] =
     React.useState<string>("all");
+  const [pageSize, setPageSize] = React.useState<number>(5);
+  const [currentPage, setCurrentPage] = React.useState<number>(1);
 
   // Modal Master Kategori Gudang Umum (CRUD)
   const [catModalOpen, setCatModalOpen] = React.useState(false);
@@ -74,11 +82,13 @@ export function CentralWarehouseManager({
   const [itemUnit, setItemUnit] = React.useState<IngredientUnit>("kg");
   const [itemInitialStock, setItemInitialStock] = React.useState("0");
   const [itemMinStock, setItemMinStock] = React.useState("5");
+  const [itemMaxStock, setItemMaxStock] = React.useState("0");
   const [itemPurchasePrice, setItemPurchasePrice] = React.useState("0");
   const [itemDiscount, setItemDiscount] = React.useState("0");
   const [itemShipping, setItemShipping] = React.useState("0");
   const [itemPpn, setItemPpn] = React.useState("0");
   const [itemSellingPrice, setItemSellingPrice] = React.useState("0");
+  const [itemLossTolerance, setItemLossTolerance] = React.useState("0");
   const [itemNotes, setItemNotes] = React.useState("");
   const [calcOpen, setCalcOpen] = React.useState(false);
 
@@ -100,6 +110,25 @@ export function CentralWarehouseManager({
         sellingPrice: Number(itemSellingPrice || 0),
       }),
     [computedItemHpp, itemSellingPrice]
+  );
+
+  const computedProfitThreshold = React.useMemo(
+    () =>
+      calculateProfitThresholdFromPurchaseCost({
+        purchaseCost: computedItemHpp,
+        lossTolerancePercent: Number(itemLossTolerance || 0),
+      }),
+    [computedItemHpp, itemLossTolerance]
+  );
+
+  const computedToleranceEval = React.useMemo(
+    () =>
+      evaluateMarginVsTolerance({
+        purchaseCost: computedItemHpp,
+        sellingPrice: Number(itemSellingPrice || 0),
+        lossTolerancePercent: Number(itemLossTolerance || 0),
+      }),
+    [computedItemHpp, itemSellingPrice, itemLossTolerance]
   );
 
   // Modal Pemetaan Barang -> Multi-Outlet
@@ -145,6 +174,15 @@ export function CentralWarehouseManager({
     });
   }, [initialData.ingredients, search, selectedCategoryFilter]);
 
+  const paginatedIngredients = React.useMemo(() => {
+    const start = (Math.max(1, currentPage) - 1) * pageSize;
+    return filteredIngredients.slice(start, start + pageSize);
+  }, [filteredIngredients, currentPage, pageSize]);
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [search, selectedCategoryFilter]);
+
   function openNewItemModal() {
     setEditingItem(null);
     setItemSku("");
@@ -153,11 +191,13 @@ export function CentralWarehouseManager({
     setItemUnit("kg");
     setItemInitialStock("0");
     setItemMinStock("5");
+    setItemMaxStock("0");
     setItemPurchasePrice("0");
     setItemDiscount("0");
     setItemShipping("0");
     setItemPpn("0");
     setItemSellingPrice("0");
+    setItemLossTolerance("0");
     setItemNotes("");
     setItemModalOpen(true);
   }
@@ -171,11 +211,13 @@ export function CentralWarehouseManager({
       setItemUnit("kg");
       setItemInitialStock("0");
       setItemMinStock("5");
+      setItemMaxStock("0");
       setItemPurchasePrice("0");
       setItemDiscount("0");
       setItemShipping("0");
       setItemPpn("0");
       setItemSellingPrice("0");
+      setItemLossTolerance("0");
       setItemNotes("");
       setItemModalOpen(true);
       router.replace("/dashboard/gudang-umum", { scroll: false });
@@ -190,11 +232,13 @@ export function CentralWarehouseManager({
     setItemUnit(item.unit);
     setItemInitialStock(String(item.current_stock));
     setItemMinStock(String(item.min_stock));
+    setItemMaxStock(String(item.max_stock ?? 0));
     setItemPurchasePrice(String(item.purchase_price ?? item.unit_cost ?? 0));
     setItemDiscount(String(item.purchase_discount ?? 0));
     setItemShipping(String(item.shipping_cost ?? 0));
     setItemPpn(String(item.ppn_amount ?? 0));
     setItemSellingPrice(String(item.selling_price ?? 0));
+    setItemLossTolerance(String(item.loss_tolerance_percent ?? 0));
     setItemNotes(item.notes ?? "");
     setItemModalOpen(true);
   }
@@ -257,12 +301,17 @@ export function CentralWarehouseManager({
         unit: itemUnit,
         initialStock: Number(itemInitialStock || 0),
         minStock: Number(itemMinStock || 0),
+        maxStock: Math.max(0, Number(itemMaxStock || 0)),
         unitCost: computedItemHpp,
         purchasePrice: Math.max(0, Math.round(Number(itemPurchasePrice || 0))),
         purchaseDiscount: Math.max(0, Math.round(Number(itemDiscount || 0))),
         shippingCost: Math.max(0, Math.round(Number(itemShipping || 0))),
         ppnAmount: Math.max(0, Math.round(Number(itemPpn || 0))),
         sellingPrice: Math.max(0, Math.round(Number(itemSellingPrice || 0))),
+        lossTolerancePercent: Math.max(
+          0,
+          Math.min(1000, Number(itemLossTolerance || 0))
+        ),
         notes: itemNotes,
       });
       if (!res.ok) {
@@ -341,6 +390,18 @@ export function CentralWarehouseManager({
     });
   }
 
+  function handleSyncFromOutlets() {
+    startTransition(async () => {
+      const res = await syncOutletIngredientsToCentralWarehouseAction();
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
   if (!initialData.schemaReady) {
     return <CentralSchemaAlert message={initialData.schemaMessage} />;
   }
@@ -373,6 +434,16 @@ export function CentralWarehouseManager({
           >
             <Calculator className="h-4 w-4" />
             Hitung Manual HPP/Margin
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isPending}
+            onClick={handleSyncFromOutlets}
+            className="min-h-[44px] gap-2 font-bold border-amber-300 text-amber-800 hover:bg-amber-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${isPending ? "animate-spin" : ""}`} />
+            Tarik Barang Outlet
           </Button>
           <Button
             type="button"
@@ -466,33 +537,44 @@ export function CentralWarehouseManager({
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
                 <th className="px-3 py-3">Barang & Kategori</th>
-                <th className="px-3 py-3 text-right">Stok Pusat</th>
+                <th className="px-3 py-3 text-right">Stok Pusat (Min/Max)</th>
                 <th className="px-3 py-3 text-right">Beli / HPP Modal</th>
-                <th className="px-3 py-3 text-right">Harga Jual & Margin</th>
+                <th className="px-3 py-3 text-right">Harga Jual, Margin & Toleransi</th>
                 <th className="px-3 py-3">Pemetaan ke Outlet</th>
                 <th className="px-3 py-3">Diinput Oleh</th>
                 <th className="px-3 py-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredIngredients.length === 0 ? (
+              {paginatedIngredients.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-400">
                     Belum ada barang di Gudang Umum yang sesuai filter.
                   </td>
                 </tr>
               ) : (
-                filteredIngredients.map((item) => {
+                paginatedIngredients.map((item) => {
                   const itemMaps = mappingsByCentralId.get(item.id) ?? [];
-                  const isLow = item.current_stock <= item.min_stock;
+                  const maxStockVal = Number(item.max_stock ?? 0);
+                  const stockControlStatus = evaluateMaxMinStockStatus({
+                    currentStock: item.current_stock,
+                    minStock: item.min_stock,
+                    maxStock: maxStockVal,
+                  });
                   const buyPrice = Number(item.purchase_price ?? item.unit_cost ?? 0);
                   const disc = Number(item.purchase_discount ?? 0);
                   const ship = Number(item.shipping_cost ?? 0);
                   const ppn = Number(item.ppn_amount ?? 0);
                   const sellPrice = Number(item.selling_price ?? 0);
+                  const tolerancePct = Number(item.loss_tolerance_percent ?? 0);
                   const margin = calculateItemMargin({
                     hppUnitCost: item.unit_cost,
                     sellingPrice: sellPrice,
+                  });
+                  const toleranceEval = evaluateMarginVsTolerance({
+                    purchaseCost: item.unit_cost,
+                    sellingPrice: sellPrice,
+                    lossTolerancePercent: tolerancePct,
                   });
                   return (
                     <tr
@@ -517,16 +599,34 @@ export function CentralWarehouseManager({
                       <td className="px-3 py-3 text-right">
                         <div
                           className={`font-extrabold ${
-                            isLow
+                            stockControlStatus === "low"
                               ? "text-rose-600 dark:text-rose-400"
-                              : "text-slate-900 dark:text-slate-100"
+                              : stockControlStatus === "overstock"
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-slate-900 dark:text-slate-100"
                           }`}
                         >
                           {formatStockQty(item.current_stock)} {item.unit}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          Min: {formatStockQty(item.min_stock)} {item.unit}
+                          Min: {formatStockQty(item.min_stock)}
+                          {maxStockVal > 0 ? ` • Max: ${formatStockQty(maxStockVal)}` : ""}
                         </div>
+                        <span
+                          className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            stockControlStatus === "low"
+                              ? "bg-rose-50 text-rose-700"
+                              : stockControlStatus === "overstock"
+                                ? "bg-amber-50 text-amber-800"
+                                : "bg-emerald-50 text-emerald-700"
+                          }`}
+                        >
+                          {stockControlStatus === "low"
+                            ? "Stok Kurang"
+                            : stockControlStatus === "overstock"
+                              ? "Overstock"
+                              : "Aman"}
+                        </span>
                       </td>
                       <td className="px-3 py-3 text-right">
                         <div className="font-extrabold text-slate-900 dark:text-slate-100">
@@ -554,11 +654,35 @@ export function CentralWarehouseManager({
                             >
                               Margin: {formatRupiah(margin.marginAmount)} ({margin.marginPercent}%)
                             </div>
+                            <div className="mt-0.5 flex flex-wrap justify-end gap-1 items-center">
+                              <span className="text-[10px] text-slate-400">
+                                Toleransi {tolerancePct}% (≥{" "}
+                                {formatRupiah(toleranceEval.minProfitThreshold)})
+                              </span>
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                  toleranceEval.status === "profit"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {toleranceEval.status === "profit"
+                                  ? "UNTUNG"
+                                  : "RUGI"}
+                              </span>
+                            </div>
                           </>
                         ) : (
-                          <span className="text-xs text-slate-400 italic">
-                            Belum diatur
-                          </span>
+                          <>
+                            <span className="text-xs text-slate-400 italic">
+                              Belum diatur
+                            </span>
+                            {tolerancePct > 0 && (
+                              <div className="text-[10px] text-slate-400">
+                                Toleransi: {tolerancePct}%
+                              </div>
+                            )}
+                          </>
                         )}
                       </td>
                       <td className="px-3 py-3">
@@ -646,6 +770,14 @@ export function CentralWarehouseManager({
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalItems={filteredIngredients.length}
+          pageSize={pageSize}
+          onPageSizeChange={setPageSize}
+          currentPage={currentPage}
+          onPageChange={setCurrentPage}
+          itemLabel="barang gudang umum"
+        />
       </div>
 
       {/* Modal CRUD Master Kategori Gudang Umum */}
@@ -823,7 +955,7 @@ export function CentralWarehouseManager({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {!editingItem && (
                   <div>
                     <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
@@ -841,7 +973,7 @@ export function CentralWarehouseManager({
                 )}
                 <div>
                   <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                    Batas Minimum
+                    Batas Minimum (Min)
                   </label>
                   <Input
                     type="number"
@@ -849,6 +981,20 @@ export function CentralWarehouseManager({
                     min="0"
                     value={itemMinStock}
                     onChange={(e) => setItemMinStock(e.target.value)}
+                    className="mt-1 min-h-[44px]"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Batas Maksimum (Max)
+                  </label>
+                  <Input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={itemMaxStock}
+                    onChange={(e) => setItemMaxStock(e.target.value)}
+                    placeholder="0 = tanpa batas"
                     className="mt-1 min-h-[44px]"
                   />
                 </div>
@@ -936,20 +1082,59 @@ export function CentralWarehouseManager({
                     className="mt-1 min-h-[44px] bg-white dark:bg-slate-900 font-bold"
                   />
                 </div>
-                <div className="flex flex-col justify-center rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2">
-                  <div className="text-[11px] text-slate-500">HPP Modal</div>
-                  <div className="text-sm font-extrabold text-sky-700 dark:text-sky-400">
-                    {formatRupiah(computedItemHpp)}
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Toleransi Untung (%)
+                  </label>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="1000"
+                    value={itemLossTolerance}
+                    onChange={(e) => setItemLossTolerance(e.target.value)}
+                    placeholder="Contoh: 50"
+                    className="mt-1 min-h-[44px] bg-white dark:bg-slate-900 font-bold"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2">
+                  <div>
+                    <span className="text-[11px] text-slate-500">HPP Modal: </span>
+                    <span className="text-sm font-extrabold text-sky-700 dark:text-sky-400">
+                      {formatRupiah(computedItemHpp)}
+                    </span>
+                    <span className="mx-2 text-slate-300">•</span>
+                    <span
+                      className={`text-xs font-bold ${
+                        computedItemMargin.marginAmount >= 0
+                          ? "text-emerald-600"
+                          : "text-rose-600"
+                      }`}
+                    >
+                      Margin: {formatRupiah(computedItemMargin.marginAmount)} (
+                      {computedItemMargin.marginPercent}%)
+                    </span>
                   </div>
-                  <div
-                    className={`text-[10px] font-bold ${
-                      computedItemMargin.marginAmount >= 0
-                        ? "text-emerald-600"
-                        : "text-rose-600"
-                    }`}
-                  >
-                    Margin: {formatRupiah(computedItemMargin.marginAmount)} (
-                    {computedItemMargin.marginPercent}%)
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-slate-500">
+                      Batas Aman Untung ({Number(itemLossTolerance || 0)}%):{" "}
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {formatRupiah(computedProfitThreshold)}
+                      </strong>
+                    </span>
+                    {Number(itemSellingPrice || 0) > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          computedToleranceEval.status === "profit"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                      >
+                        {computedToleranceEval.status === "profit"
+                          ? "UNTUNG"
+                          : "RUGI (Di Bawah Toleransi)"}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import { TablePagination } from "@/components/shared/table-pagination";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -36,8 +37,10 @@ import { CentralSchemaAlert } from "./central-schema-alert";
 
 export function WarehouseDistributionManager({
   initialData,
+  mode = "all",
 }: {
   initialData: WarehouseDistributionPageData;
+  mode?: "transfers" | "requests" | "all";
 }) {
   const router = useRouter();
   const [isPending, startTransition] = React.useTransition();
@@ -46,7 +49,30 @@ export function WarehouseDistributionManager({
 
   const [activeTab, setActiveTab] = React.useState<
     "transfers" | "requests" | "history"
-  >(initialData.incomingPendingTransfers.length > 0 ? "history" : "transfers");
+  >(() => {
+    if (mode === "requests") return "requests";
+    if (mode === "transfers" && initialData.incomingPendingTransfers.length > 0) {
+      return "history";
+    }
+    if (initialData.incomingPendingTransfers.length > 0) return "history";
+    return "transfers";
+  });
+
+  const [stockSearch, setStockSearch] = React.useState("");
+  const [stockPageSize, setStockPageSize] = React.useState<number>(5);
+  const [stockPage, setStockPage] = React.useState<number>(1);
+  const [reqPageSize, setReqPageSize] = React.useState<number>(5);
+  const [reqPage, setReqPage] = React.useState<number>(1);
+  const [histDateFilter, setHistDateFilter] = React.useState<string>(() =>
+    toWibDateString()
+  );
+  const [histShowAllDates, setHistShowAllDates] = React.useState<boolean>(false);
+  const [histPageSize, setHistPageSize] = React.useState<number>(5);
+  const [histPage, setHistPage] = React.useState<number>(1);
+
+  React.useEffect(() => {
+    if (mode === "requests") setActiveTab("requests");
+  }, [mode]);
 
   // Form Mutasi / Transfer Antar Entitas
   const [sourceType, setSourceType] = React.useState<"central" | "outlet">(
@@ -334,6 +360,60 @@ export function WarehouseDistributionManager({
     });
   }
 
+  const activeOutletStocks = React.useMemo(() => {
+    if (!initialData.activeOutletId) return [];
+    const q = stockSearch.trim().toLowerCase();
+    return initialData.outletIngredients
+      .filter((i) => i.outlet_id === initialData.activeOutletId)
+      .filter((i) =>
+        !q
+          ? true
+          : i.name.toLowerCase().includes(q) ||
+            i.category.toLowerCase().includes(q)
+      );
+  }, [initialData.outletIngredients, initialData.activeOutletId, stockSearch]);
+
+  const paginatedOutletStocks = activeOutletStocks.slice(
+    (stockPage - 1) * stockPageSize,
+    stockPage * stockPageSize
+  );
+
+  const pendingIncomingByOutletIng = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const trf of initialData.incomingPendingTransfers) {
+      for (const it of trf.items) {
+        if (it.target_outlet_ingredient_id) {
+          map.set(
+            it.target_outlet_ingredient_id,
+            (map.get(it.target_outlet_ingredient_id) ?? 0) + Number(it.qty ?? 0)
+          );
+        }
+      }
+    }
+    return map;
+  }, [initialData.incomingPendingTransfers]);
+
+  const filteredRequests = initialData.requests;
+  const paginatedRequests = filteredRequests.slice(
+    (reqPage - 1) * reqPageSize,
+    reqPage * reqPageSize
+  );
+
+  const filteredHistoryTransfers = React.useMemo(() => {
+    if (histShowAllDates || !histDateFilter) {
+      return initialData.transfers;
+    }
+    return initialData.transfers.filter(
+      (t) =>
+        t.transfer_date === histDateFilter || t.status === "pending_receipt"
+    );
+  }, [initialData.transfers, histDateFilter, histShowAllDates]);
+
+  const paginatedHistoryTransfers = filteredHistoryTransfers.slice(
+    (histPage - 1) * histPageSize,
+    histPage * histPageSize
+  );
+
   if (!initialData.schemaReady) {
     return <CentralSchemaAlert message={initialData.schemaMessage} />;
   }
@@ -346,10 +426,14 @@ export function WarehouseDistributionManager({
             <ArrowRightLeft className="h-6 w-6 text-[#0284C7]" />
             {isCentral
               ? "Distribusi Gudang Umum & Request Outlet"
-              : `Mutasi Antar Gudang & Request Barang (${initialData.activeOutletName})`}
+              : mode === "requests"
+                ? `Request Barang ke Gudang Umum (${initialData.activeOutletName})`
+                : `Konfirmasi & Mutasi Barang (${initialData.activeOutletName})`}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            Kirim stok antar Gudang Umum &amp; Outlet, konfirmasi Terima / Tolak kiriman masuk, serta kelola request barang outlet.
+            {mode === "requests"
+              ? "Ajukan permintaan barang ke Gudang Umum dan pantau status pengirimannya."
+              : "Lihat daftar stok outlet, konfirmasi Terima / Tolak kiriman mutasi masuk dengan jejak user & waktu, serta kirim mutasi antar gudang."}
           </p>
         </div>
         <a
@@ -360,6 +444,99 @@ export function WarehouseDistributionManager({
           Export Excel (.xlsx)
         </a>
       </div>
+
+      {/* Daftar Stok Outlet + Status Kiriman Masuk (Khusus Outlet pada halaman Mutasi/Konfirmasi) */}
+      {!isCentral && mode !== "requests" && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+                Daftar Stok Outlet ({initialData.activeOutletName})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Stok aktual hanya bertambah setelah kiriman mutasi dari Gudang Umum / outlet lain diklik Terima Barang.
+              </p>
+            </div>
+            <Input
+              value={stockSearch}
+              onChange={(e) => {
+                setStockSearch(e.target.value);
+                setStockPage(1);
+              }}
+              placeholder="Cari barang stok outlet..."
+              className="min-h-[40px] sm:w-64 text-xs"
+            />
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
+                  <th className="px-3 py-2.5">Barang & Kategori</th>
+                  <th className="px-3 py-2.5 text-right">Stok Saat Ini</th>
+                  <th className="px-3 py-2.5 text-right">Min. Stok</th>
+                  <th className="px-3 py-2.5 text-right">Mutasi Masuk (Pending)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {paginatedOutletStocks.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-slate-400">
+                      Belum ada daftar barang di outlet ini.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedOutletStocks.map((ing) => {
+                    const pendingQty =
+                      pendingIncomingByOutletIng.get(ing.id) ?? 0;
+                    const isLow = ing.current_stock <= ing.min_stock;
+                    return (
+                      <tr key={ing.id}>
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900 dark:text-slate-100">
+                            {ing.name}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {ing.category}
+                          </div>
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-extrabold ${
+                            isLow
+                              ? "text-rose-600"
+                              : "text-slate-900 dark:text-slate-100"
+                          }`}
+                        >
+                          {formatStockQty(ing.current_stock)} {ing.unit}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-500">
+                          {formatStockQty(ing.min_stock)} {ing.unit}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          {pendingQty > 0 ? (
+                            <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                              +{formatStockQty(pendingQty)} {ing.unit} (Tunggu Terima)
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          <TablePagination
+            totalItems={activeOutletStocks.length}
+            pageSize={stockPageSize}
+            onPageSizeChange={setStockPageSize}
+            currentPage={stockPage}
+            onPageChange={setStockPage}
+            itemLabel="stok outlet"
+          />
+        </div>
+      )}
 
       {/* BANNER NOTIFIKASI KIRIMAN MASUK YANG WAJIB DIKONFIRMASI */}
       {initialData.incomingPendingTransfers.length > 0 && (
@@ -448,43 +625,45 @@ export function WarehouseDistributionManager({
       )}
 
       {/* Tab Switcher */}
-      <div className="inline-flex flex-wrap rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
-        <button
-          type="button"
-          onClick={() => setActiveTab("transfers")}
-          className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
-            activeTab === "transfers"
-              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-              : "text-slate-500"
-          }`}
-        >
-          Kirim Mutasi / Transfer Stok
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("requests")}
-          className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
-            activeTab === "requests"
-              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-              : "text-slate-500"
-          }`}
-        >
-          {isCentral
-            ? `Request Barang Outlet (${initialData.requests.filter((r) => r.status === "pending").length})`
-            : `Request ke Gudang Umum (${initialData.requests.length})`}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("history")}
-          className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
-            activeTab === "history"
-              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-              : "text-slate-500"
-          }`}
-        >
-          Riwayat Mutasi ({initialData.transfers.length})
-        </button>
-      </div>
+      {mode !== "requests" && (
+        <div className="inline-flex flex-wrap rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("transfers")}
+            className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
+              activeTab === "transfers"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-500"
+            }`}
+          >
+            Kirim Mutasi / Transfer Stok
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("requests")}
+            className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
+              activeTab === "requests"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-500"
+            }`}
+          >
+            {isCentral
+              ? `Request Barang Outlet (${initialData.requests.filter((r) => r.status === "pending").length})`
+              : `Request ke Gudang Umum (${initialData.requests.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("history")}
+            className={`min-h-[44px] px-4 rounded-lg text-sm font-bold transition ${
+              activeTab === "history"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-500"
+            }`}
+          >
+            Riwayat Mutasi ({initialData.transfers.length})
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: KIRIM MUTASI / TRANSFER */}
       {activeTab === "transfers" && (
@@ -971,13 +1150,13 @@ export function WarehouseDistributionManager({
             <h2 className="text-base font-extrabold">
               Daftar Request Barang Outlet
             </h2>
-            {initialData.requests.length === 0 ? (
+            {paginatedRequests.length === 0 ? (
               <div className="py-8 text-center text-sm text-slate-400">
                 Belum ada request barang.
               </div>
             ) : (
               <div className="space-y-3">
-                {initialData.requests.map((req) => (
+                {paginatedRequests.map((req) => (
                   <div
                     key={req.id}
                     className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5"
@@ -1075,13 +1254,58 @@ export function WarehouseDistributionManager({
                 ))}
               </div>
             )}
+            <TablePagination
+              totalItems={filteredRequests.length}
+              pageSize={reqPageSize}
+              onPageSizeChange={setReqPageSize}
+              currentPage={reqPage}
+              onPageChange={setReqPage}
+              itemLabel="request barang"
+            />
           </div>
         </div>
       )}
 
       {/* TAB 3: RIWAYAT MUTASI */}
       {activeTab === "history" && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="date"
+                value={histDateFilter}
+                onChange={(e) => {
+                  setHistDateFilter(e.target.value);
+                  setHistShowAllDates(false);
+                  setHistPage(1);
+                }}
+                className="min-h-[40px] w-40 text-xs"
+              />
+              <Button
+                type="button"
+                variant={!histShowAllDates ? "default" : "outline"}
+                onClick={() => {
+                  setHistDateFilter(toWibDateString());
+                  setHistShowAllDates(false);
+                  setHistPage(1);
+                }}
+                className="min-h-[40px] text-xs font-bold"
+              >
+                Hari Ini
+              </Button>
+              <Button
+                type="button"
+                variant={histShowAllDates ? "default" : "outline"}
+                onClick={() => {
+                  setHistShowAllDates(true);
+                  setHistPage(1);
+                }}
+                className="min-h-[40px] text-xs font-bold"
+              >
+                Semua Tanggal
+              </Button>
+            </div>
+          </div>
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
@@ -1094,14 +1318,14 @@ export function WarehouseDistributionManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {initialData.transfers.length === 0 ? (
+              {paginatedHistoryTransfers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
-                    Belum ada riwayat mutasi stok.
+                    Belum ada riwayat mutasi stok pada filter tanggal ini.
                   </td>
                 </tr>
               ) : (
-                initialData.transfers.map((trf) => (
+                paginatedHistoryTransfers.map((trf) => (
                   <tr key={trf.id}>
                     <td className="px-3 py-3">
                       <div className="font-mono font-bold">
@@ -1160,6 +1384,14 @@ export function WarehouseDistributionManager({
               )}
             </tbody>
           </table>
+          <TablePagination
+            totalItems={filteredHistoryTransfers.length}
+            pageSize={histPageSize}
+            onPageSizeChange={setHistPageSize}
+            currentPage={histPage}
+            onPageChange={setHistPage}
+            itemLabel="riwayat mutasi"
+          />
         </div>
       )}
 

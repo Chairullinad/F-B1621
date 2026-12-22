@@ -292,3 +292,95 @@ export function allocatePoItemLandedUnitCosts(
   }
   return result;
 }
+
+export const DEFAULT_PAGE_SIZE_OPTIONS = [5, 10, 20, 50, 100] as const;
+
+/**
+ * Menghitung batas aman minimal harga jual/realisasi (Rp) agar tetap dikatakan UNTUNG
+ * memakai Opsi A (Markup Minimal di Atas Harga Beli/HPP Modal):
+ *   Batas Untung = Harga Beli * (1 + Toleransi% / 100).
+ * Contoh: Harga Beli 10.000, Toleransi 50% -> Batas Untung = 15.000.
+ */
+export function calculateProfitThresholdFromPurchaseCost(params: {
+  purchaseCost: number;
+  lossTolerancePercent: number;
+}): number {
+  const safeCost = Math.max(0, Math.round(params.purchaseCost || 0));
+  const safeTolerance = Math.max(0, Number(params.lossTolerancePercent || 0));
+  if (safeCost <= 0) return 0;
+  return Math.max(0, Math.round(safeCost * (1 + safeTolerance / 100)));
+}
+
+export interface ToleranceEvaluationResult {
+  purchaseCost: number;
+  sellingPrice: number;
+  lossTolerancePercent: number;
+  minProfitThreshold: number;
+  actualMarkupPercent: number;
+  status: "profit" | "loss" | "unset";
+}
+
+/**
+ * Mengevaluasi apakah harga jual atau realisasi penjualan aman (UNTUNG) atau di bawah
+ * batas toleransi kerugian (RUGI).
+ */
+export function evaluateMarginVsTolerance(params: {
+  purchaseCost: number;
+  sellingPrice: number;
+  lossTolerancePercent: number;
+}): ToleranceEvaluationResult {
+  const purchaseCost = Math.max(0, Math.round(params.purchaseCost || 0));
+  const sellingPrice = Math.max(0, Math.round(params.sellingPrice || 0));
+  const lossTolerancePercent = Math.max(
+    0,
+    Number(params.lossTolerancePercent || 0)
+  );
+  const minProfitThreshold = calculateProfitThresholdFromPurchaseCost({
+    purchaseCost,
+    lossTolerancePercent,
+  });
+  const actualMarkupPercent =
+    purchaseCost > 0
+      ? Number((((sellingPrice - purchaseCost) / purchaseCost) * 100).toFixed(1))
+      : 0;
+
+  if (sellingPrice <= 0) {
+    return {
+      purchaseCost,
+      sellingPrice,
+      lossTolerancePercent,
+      minProfitThreshold,
+      actualMarkupPercent,
+      status: "unset",
+    };
+  }
+
+  return {
+    purchaseCost,
+    sellingPrice,
+    lossTolerancePercent,
+    minProfitThreshold,
+    actualMarkupPercent,
+    status: sellingPrice >= minProfitThreshold ? "profit" : "loss",
+  };
+}
+
+/**
+ * Mengevaluasi status kontrol stok Min & Max di Gudang Umum / Outlet.
+ */
+export function evaluateMaxMinStockStatus(params: {
+  currentStock: number;
+  minStock: number;
+  maxStock: number;
+}): "low" | "normal" | "overstock" {
+  const cur = roundStockQty(params.currentStock || 0);
+  const min = roundStockQty(params.minStock || 0);
+  const max = roundStockQty(params.maxStock || 0);
+  if (min > 0 ? cur <= min : cur <= 0) {
+    return "low";
+  }
+  if (max > 0 && cur > max) {
+    return "overstock";
+  }
+  return "normal";
+}

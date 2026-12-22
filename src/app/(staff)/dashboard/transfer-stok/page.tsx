@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export default async function TransferStockPage() {
   const [distributionData, internalTransferData] = await Promise.all([
-    getWarehouseDistributionData({ scope: "outlet" }),
+    getWarehouseDistributionData({ scope: "outlet", mode: "transfer" }),
     getStockTransferPageData(),
   ]);
 
