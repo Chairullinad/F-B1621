@@ -28,7 +28,6 @@ export const CLOSING_SHIFT_SUBMENU_TABS: ReadonlyArray<{
   href: string;
   label: string;
 }> = [
-  { key: "all", href: "/closing-shift", label: "All (Ringkasan & Struk)" },
   {
     key: "kas",
     href: "/closing-shift/kas",

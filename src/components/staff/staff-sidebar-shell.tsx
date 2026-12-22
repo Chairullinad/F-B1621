@@ -367,7 +367,6 @@ export function StaffSidebarShell({
         icon: <ClipboardCheck className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
         roles: ["owner", "cashier"],
         items: [
-          { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
@@ -611,7 +610,6 @@ export function StaffSidebarShell({
         icon: <ClipboardCheck className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
         roles: [staff.role],
         items: [
-          { href: "/closing-shift", label: "All (Ringkasan & Struk)" },
           { href: "/closing-shift/kas", label: "Kas Awal, Kas Akhir & Penutup" },
           { href: "/closing-shift/pembukuan-masuk", label: "Pembukuan Uang Masuk" },
           { href: "/closing-shift/pembukuan-keluar", label: "Pembukuan Uang Keluar" },
