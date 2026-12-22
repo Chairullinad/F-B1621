@@ -34,7 +34,7 @@ export function OutletTransferTabs({
               : "text-slate-500 hover:text-slate-800"
           }`}
         >
-          <span>Mutasi Gudang Umum / Antar Outlet & Request</span>
+          <span>Konfirmasi Stok Gudang & Riwayat Mutasi</span>
           {pendingIncomingCount > 0 && (
             <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-extrabold text-white">
               {pendingIncomingCount} Masuk

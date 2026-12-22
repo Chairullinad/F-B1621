@@ -7,23 +7,28 @@ import { DateRangeFilter } from "@/components/dashboard/date-range-filter";
 import { DailySubtotalCard } from "@/components/shared/daily-subtotal-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { WAREHOUSE_LOCATIONS } from "@/lib/inventory-sync";
 import { formatRupiah } from "@/lib/money";
 import { summarizeAmountByWibDay } from "@/lib/report-daily";
 import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
-import type { WarehouseLocation } from "@/lib/types/database";
 import { recordWasteAction, type WastePageData } from "@/server/inventory";
+import { switchActiveOutletAction } from "@/server/outlets";
 
 export function WasteManager({ initialData }: { initialData: WastePageData }) {
   const router = useRouter();
   const [isPending, startTransition] = React.useTransition();
 
+  const [selectedOutletId, setSelectedOutletId] = React.useState(
+    initialData.activeOutletId
+  );
   const [ingredientId, setIngredientId] = React.useState(
     initialData.ingredients[0]?.id ?? ""
   );
-  const [location, setLocation] =
-    React.useState<WarehouseLocation>("Gudang Utama");
   const [qty, setQty] = React.useState("0.5");
+
+  React.useEffect(() => {
+    setSelectedOutletId(initialData.activeOutletId);
+    setIngredientId(initialData.ingredients[0]?.id ?? "");
+  }, [initialData.activeOutletId, initialData.ingredients]);
   const [reason, setReason] = React.useState<
     "Busuk" | "Expired" | "Tumpah" | "Rusak Produksi" | "Lainnya"
   >("Busuk");
@@ -61,12 +66,36 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
       ? ((totalWaste / initialData.totalRevenueMonth) * 100).toFixed(2)
       : "0.00";
 
+  const selectedIngredient = initialData.ingredients.find(
+    (i) => i.id === ingredientId
+  );
+  const estimatedUnitCost = selectedIngredient
+    ? selectedIngredient.unit_cost > 0
+      ? selectedIngredient.unit_cost
+      : Number(selectedIngredient.purchase_price ?? 0)
+    : 0;
+  const estimatedLoss = Math.round((Number(qty) || 0) * estimatedUnitCost);
+
+  function handleOutletChange(nextOutletId: string) {
+    setSelectedOutletId(nextOutletId);
+    if (!initialData.canSelectOutlet) return;
+    startTransition(async () => {
+      const res = await switchActiveOutletAction(nextOutletId);
+      if (!res.ok) {
+        toast.error(res.message);
+        setSelectedOutletId(initialData.activeOutletId);
+        return;
+      }
+      router.refresh();
+    });
+  }
+
   function handleRecordWaste(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
       const res = await recordWasteAction({
         ingredientId,
-        location,
+        outletId: selectedOutletId,
         qty: Number(qty) || 0,
         reason,
         notes,
@@ -147,19 +176,28 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Lokasi Terdampak
+              Lokasi Outlet Terdampak
             </label>
-            <select
-              value={location}
-              onChange={(e) => setLocation(e.target.value as WarehouseLocation)}
-              className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
-            >
-              {WAREHOUSE_LOCATIONS.map((loc) => (
-                <option key={loc} value={loc}>
-                  {loc}
-                </option>
-              ))}
-            </select>
+            {initialData.canSelectOutlet ? (
+              <select
+                value={selectedOutletId}
+                disabled={isPending}
+                onChange={(e) => handleOutletChange(e.target.value)}
+                className="h-9 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {initialData.outlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <Input
+                value={initialData.activeOutletName}
+                readOnly
+                className="bg-slate-50 dark:bg-slate-800/70 font-semibold"
+              />
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -210,10 +248,19 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
             />
           </div>
         </div>
-        <div className="mt-4">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-slate-600 dark:text-slate-300">
+            Estimasi Nilai Kerugian:{" "}
+            <strong className="text-red-600 dark:text-red-400">
+              {formatRupiah(estimatedLoss)}
+            </strong>{" "}
+            <span className="text-slate-400">
+              (otomatis masuk ke Beban Waste pada Laporan Laba Rugi)
+            </span>
+          </div>
           <Button
             type="submit"
-            disabled={isPending}
+            disabled={isPending || !ingredientId}
             className="bg-blue-600 text-white hover:bg-blue-700"
           >
             {isPending ? "Mencatat..." : "+ Catat Waste & Potong Stok"}
@@ -240,6 +287,7 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-xs font-bold text-slate-500 dark:text-slate-400">
                 <th className="px-3 py-2.5">Tanggal</th>
+                <th className="px-3 py-2.5">Outlet</th>
                 <th className="px-3 py-2.5">Bahan</th>
                 <th className="px-3 py-2.5">Qty</th>
                 <th className="px-3 py-2.5">Alasan</th>
@@ -249,9 +297,16 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredWasteLogs.map((w) => (
+              {filteredWasteLogs.map((w) => {
+                const logOutletName =
+                  initialData.outlets.find((o) => o.id === w.outlet_id)
+                    ?.name ?? initialData.activeOutletName;
+                return (
                 <tr key={w.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
                   <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{w.waste_date}</td>
+                  <td className="px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {logOutletName}
+                  </td>
                   <td className="px-3 py-2.5 font-bold text-slate-900 dark:text-slate-100">
                     {w.ingredient_name_snapshot}
                   </td>
@@ -273,11 +328,12 @@ export function WasteManager({ initialData }: { initialData: WastePageData }) {
                     {w.notes ?? "—"}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
             <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 font-extrabold text-slate-900 dark:text-slate-100">
               <tr>
-                <td colSpan={4} className="px-3 py-3 text-xs uppercase tracking-wider">
+                <td colSpan={5} className="px-3 py-3 text-xs uppercase tracking-wider">
                   Grand Total Kerugian Waste ({filteredWasteLogs.length} catatan)
                 </td>
                 <td className="px-3 py-3 text-right text-red-600 dark:text-red-400 tabular-nums">

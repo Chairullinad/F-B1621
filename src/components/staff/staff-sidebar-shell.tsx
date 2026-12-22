@@ -385,28 +385,10 @@ export function StaffSidebarShell({
       },
       {
         id: "inventori",
-        label: "Inventori & Gudang",
+        label: "Inventory",
         icon: <Boxes className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
         roles: ["owner"],
         items: [
-          {
-            href: "/dashboard/inventory",
-            label: "Daftar Bahan Baku",
-            badgeCount: badges.low_stock,
-          },
-          {
-            href: "/dashboard/inventory/tambah",
-            label: "Input Bahan Baku",
-          },
-          {
-            href: "/dashboard/inventory/kartu-stok",
-            label: "Kartu Stok Outlet",
-          },
-          {
-            href: "/dashboard/opname",
-            label: "Stock Opname",
-            badgeCount: badges.pending_opnames,
-          },
           {
             href: "/dashboard/transfer-stok",
             label: "Konfirmasi & Mutasi Barang",
@@ -415,6 +397,20 @@ export function StaffSidebarShell({
           {
             href: "/dashboard/request-barang",
             label: "Request Barang ke Gudang Umum",
+            badgeCount: badges.low_stock,
+          },
+          {
+            href: "/dashboard/inventory/min-stok",
+            label: "Master Minimal Stok",
+          },
+          {
+            href: "/dashboard/opname",
+            label: "Stock Opname",
+            badgeCount: badges.pending_opnames,
+          },
+          {
+            href: "/dashboard/inventory/kartu-stok",
+            label: "Kartu Stok Outlet",
           },
           {
             href: "/dashboard/waste",
@@ -620,28 +616,10 @@ export function StaffSidebarShell({
       },
       {
         id: "inventori",
-        label: "Inventori & Gudang",
+        label: "Inventory",
         icon: <Boxes className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
         roles: [staff.role],
         items: [
-          {
-            href: "/dashboard/inventory",
-            label: "Daftar Bahan Baku",
-            badgeCount: badges.low_stock,
-          },
-          {
-            href: "/dashboard/inventory/tambah",
-            label: "Input Bahan Baku",
-          },
-          {
-            href: "/dashboard/inventory/kartu-stok",
-            label: "Kartu Stok Outlet",
-          },
-          {
-            href: "/dashboard/opname",
-            label: "Stock Opname",
-            badgeCount: badges.pending_opnames,
-          },
           {
             href: "/dashboard/transfer-stok",
             label: "Konfirmasi & Mutasi Barang",
@@ -650,6 +628,20 @@ export function StaffSidebarShell({
           {
             href: "/dashboard/request-barang",
             label: "Request Barang ke Gudang Umum",
+            badgeCount: badges.low_stock,
+          },
+          {
+            href: "/dashboard/inventory/min-stok",
+            label: "Master Minimal Stok",
+          },
+          {
+            href: "/dashboard/opname",
+            label: "Stock Opname",
+            badgeCount: badges.pending_opnames,
+          },
+          {
+            href: "/dashboard/inventory/kartu-stok",
+            label: "Kartu Stok Outlet",
           },
           { href: "/dashboard/waste", label: "Barang Rusak (Waste)" },
         ],

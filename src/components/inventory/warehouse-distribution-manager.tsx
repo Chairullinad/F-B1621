@@ -29,6 +29,7 @@ import {
   createOutletStockRequestAction,
   createWarehouseTransferAction,
   rejectOutletStockRequestAction,
+  requestOutletIngredientToCentralAction,
   respondWarehouseTransferAction,
   type OutletStockRequestWithItems,
   type WarehouseDistributionPageData,
@@ -51,14 +52,18 @@ export function WarehouseDistributionManager({
     "transfers" | "requests" | "history"
   >(() => {
     if (mode === "requests") return "requests";
-    if (mode === "transfers" && initialData.incomingPendingTransfers.length > 0) {
-      return "history";
-    }
+    if (!isCentral && mode === "transfers") return "history";
     if (initialData.incomingPendingTransfers.length > 0) return "history";
     return "transfers";
   });
 
   const [stockSearch, setStockSearch] = React.useState("");
+  const [stockViewFilter, setStockViewFilter] = React.useState<"low" | "all">(
+    "low"
+  );
+  const [reqRowQtys, setReqRowQtys] = React.useState<Record<string, string>>(
+    {}
+  );
   const [stockPageSize, setStockPageSize] = React.useState<number>(5);
   const [stockPage, setStockPage] = React.useState<number>(1);
   const [reqPageSize, setReqPageSize] = React.useState<number>(5);
@@ -345,6 +350,33 @@ export function WarehouseDistributionManager({
     });
   }
 
+  function handleQuickRequestItem(
+    outletIngredientId: string,
+    defaultSuggestedQty: number
+  ) {
+    const qtyNum = Number(
+      reqRowQtys[outletIngredientId] ?? defaultSuggestedQty
+    );
+    if (Number.isNaN(qtyNum) || qtyNum <= 0) {
+      toast.error("Masukkan jumlah qty request lebih dari 0.");
+      return;
+    }
+    startTransition(async () => {
+      const res = await requestOutletIngredientToCentralAction({
+        outletIngredientId,
+        qtyRequested: qtyNum,
+        priority: reqPriority,
+        notes: reqNotes.trim() || undefined,
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      router.refresh();
+    });
+  }
+
   function openApproveRequestModal(req: OutletStockRequestWithItems) {
     setApproveReqTarget(req);
     const initialMap: Record<string, string> = {};
@@ -384,38 +416,40 @@ export function WarehouseDistributionManager({
     });
   }
 
-  const activeOutletStocks = React.useMemo(() => {
+  const allActiveOutletStocks = React.useMemo(() => {
     if (!initialData.activeOutletId) return [];
+    return initialData.outletIngredients.filter(
+      (i) => i.outlet_id === initialData.activeOutletId
+    );
+  }, [initialData.outletIngredients, initialData.activeOutletId]);
+
+  const lowStockOutletCount = React.useMemo(
+    () =>
+      allActiveOutletStocks.filter((i) => i.current_stock <= i.min_stock)
+        .length,
+    [allActiveOutletStocks]
+  );
+
+  const activeOutletStocks = React.useMemo(() => {
     const q = stockSearch.trim().toLowerCase();
-    return initialData.outletIngredients
-      .filter((i) => i.outlet_id === initialData.activeOutletId)
+    return allActiveOutletStocks
+      .filter((i) =>
+        mode === "requests" && stockViewFilter === "low"
+          ? i.current_stock <= i.min_stock
+          : true
+      )
       .filter((i) =>
         !q
           ? true
           : i.name.toLowerCase().includes(q) ||
             i.category.toLowerCase().includes(q)
       );
-  }, [initialData.outletIngredients, initialData.activeOutletId, stockSearch]);
+  }, [allActiveOutletStocks, mode, stockViewFilter, stockSearch]);
 
   const paginatedOutletStocks = activeOutletStocks.slice(
     (stockPage - 1) * stockPageSize,
     stockPage * stockPageSize
   );
-
-  const pendingIncomingByOutletIng = React.useMemo(() => {
-    const map = new Map<string, number>();
-    for (const trf of initialData.incomingPendingTransfers) {
-      for (const it of trf.items) {
-        if (it.target_outlet_ingredient_id) {
-          map.set(
-            it.target_outlet_ingredient_id,
-            (map.get(it.target_outlet_ingredient_id) ?? 0) + Number(it.qty ?? 0)
-          );
-        }
-      }
-    }
-    return map;
-  }, [initialData.incomingPendingTransfers]);
 
   const filteredRequests = initialData.requests;
   const paginatedRequests = filteredRequests.slice(
@@ -456,8 +490,10 @@ export function WarehouseDistributionManager({
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
             {mode === "requests"
-              ? "Ajukan permintaan barang ke Gudang Umum dan pantau status pengirimannya."
-              : "Lihat daftar stok outlet, konfirmasi Terima / Tolak kiriman mutasi masuk dengan jejak user & waktu, serta kirim mutasi antar gudang."}
+              ? "Pantau stok outlet di bawah minimal stok, ajukan permintaan barang ke Gudang Umum, dan cek status pengirimannya."
+              : isCentral
+                ? "Kirim mutasi antar gudang/outlet, proses request outlet, dan pantau riwayat mutasi."
+                : "Konfirmasi penerimaan atau penolakan stok kiriman dari Gudang Umum serta pantau riwayat mutasi."}
           </p>
         </div>
         <a
@@ -469,28 +505,68 @@ export function WarehouseDistributionManager({
         </a>
       </div>
 
-      {/* Daftar Stok Outlet + Status Kiriman Masuk (Khusus Outlet pada halaman Mutasi/Konfirmasi) */}
-      {!isCentral && mode !== "requests" && (
+      {/* Daftar Stok Outlet (Di Bawah Minimal Stok) -> Khusus Halaman Request Barang */}
+      {!isCentral && mode === "requests" && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div>
               <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
                 Daftar Stok Outlet ({initialData.activeOutletName})
               </h2>
               <p className="text-xs text-slate-500">
-                Stok aktual hanya bertambah setelah kiriman mutasi dari Gudang Umum / outlet lain diklik Terima Barang.
+                Menampilkan stok yang berada di bawah/sama dengan acuan{" "}
+                <Link
+                  href="/dashboard/inventory/min-stok"
+                  className="font-bold text-[#0284C7] underline"
+                >
+                  Master Minimal Stok
+                </Link>
+                . Isi Qty lalu tekan Request ke Gudang.
               </p>
             </div>
-            <Input
-              value={stockSearch}
-              onChange={(e) => {
-                setStockSearch(e.target.value);
-                setStockPage(1);
-              }}
-              placeholder="Cari barang stok outlet..."
-              className="min-h-[40px] sm:w-64 text-xs"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStockViewFilter("low");
+                    setStockPage(1);
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-md text-xs font-bold transition ${
+                    stockViewFilter === "low"
+                      ? "bg-white dark:bg-slate-900 text-rose-600 shadow-xs"
+                      : "text-slate-500"
+                  }`}
+                >
+                  Di Bawah Min. Stok ({lowStockOutletCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStockViewFilter("all");
+                    setStockPage(1);
+                  }}
+                  className={`min-h-[34px] px-2.5 rounded-md text-xs font-bold transition ${
+                    stockViewFilter === "all"
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-500"
+                  }`}
+                >
+                  Semua ({allActiveOutletStocks.length})
+                </button>
+              </div>
+              <Input
+                value={stockSearch}
+                onChange={(e) => {
+                  setStockSearch(e.target.value);
+                  setStockPage(1);
+                }}
+                placeholder="Cari barang stok outlet..."
+                className="min-h-[40px] sm:w-56 text-xs"
+              />
+            </div>
           </div>
+
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs sm:text-sm">
               <thead>
@@ -498,21 +574,29 @@ export function WarehouseDistributionManager({
                   <th className="px-3 py-2.5">Barang & Kategori</th>
                   <th className="px-3 py-2.5 text-right">Stok Saat Ini</th>
                   <th className="px-3 py-2.5 text-right">Min. Stok</th>
-                  <th className="px-3 py-2.5 text-right">Mutasi Masuk (Pending)</th>
+                  <th className="px-3 py-2.5 text-right">
+                    Request ke Gudang (Qty)
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {paginatedOutletStocks.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="py-6 text-center text-slate-400">
-                      Belum ada daftar barang di outlet ini.
+                      {stockViewFilter === "low"
+                        ? "Semua stok outlet saat ini masih di atas batas minimal stok."
+                        : "Belum ada daftar barang di outlet ini."}
                     </td>
                   </tr>
                 ) : (
                   paginatedOutletStocks.map((ing) => {
-                    const pendingQty =
-                      pendingIncomingByOutletIng.get(ing.id) ?? 0;
                     const isLow = ing.current_stock <= ing.min_stock;
+                    const suggestedQty = Math.max(
+                      1,
+                      Math.ceil(ing.min_stock - ing.current_stock)
+                    );
+                    const qtyValue =
+                      reqRowQtys[ing.id] ?? String(suggestedQty);
                     return (
                       <tr key={ing.id}>
                         <td className="px-3 py-2.5">
@@ -524,7 +608,7 @@ export function WarehouseDistributionManager({
                           </div>
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-extrabold ${
+                          className={`px-3 py-2.5 text-right font-extrabold tabular-nums ${
                             isLow
                               ? "text-rose-600"
                               : "text-slate-900 dark:text-slate-100"
@@ -532,17 +616,40 @@ export function WarehouseDistributionManager({
                         >
                           {formatStockQty(ing.current_stock)} {ing.unit}
                         </td>
-                        <td className="px-3 py-2.5 text-right text-slate-500">
+                        <td className="px-3 py-2.5 text-right text-slate-500 tabular-nums">
                           {formatStockQty(ing.min_stock)} {ing.unit}
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          {pendingQty > 0 ? (
-                            <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                              +{formatStockQty(pendingQty)} {ing.unit} (Tunggu Terima)
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Input
+                              type="number"
+                              step="0.001"
+                              min="0.001"
+                              value={qtyValue}
+                              onChange={(e) =>
+                                setReqRowQtys((prev) => ({
+                                  ...prev,
+                                  [ing.id]: e.target.value,
+                                }))
+                              }
+                              className="w-24 min-h-[40px] text-right font-bold text-xs"
+                            />
+                            <span className="text-xs text-slate-500">
+                              {ing.unit}
                             </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">-</span>
-                          )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isPending}
+                              onClick={() =>
+                                handleQuickRequestItem(ing.id, suggestedQty)
+                              }
+                              className="min-h-[40px] gap-1 bg-[#0284C7] hover:bg-[#0369a1] text-white font-bold text-xs px-3"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              Request ke Gudang
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -562,8 +669,130 @@ export function WarehouseDistributionManager({
         </div>
       )}
 
-      {/* BANNER NOTIFIKASI KIRIMAN MASUK YANG WAJIB DIKONFIRMASI */}
-      {initialData.incomingPendingTransfers.length > 0 && (
+      {/* TABEL DAFTAR STOK DIKIRIM DARI GUDANG (MENUNGGU KONFIRMASI TERIMA / TOLAK) -> KONFIRMASI & MUTASI OUTLET */}
+      {!isCentral && mode === "transfers" && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <BellRing
+                  className={`h-5 w-5 ${
+                    initialData.incomingPendingTransfers.length > 0
+                      ? "text-amber-600 animate-bounce"
+                      : "text-slate-400"
+                  }`}
+                />
+                Daftar Stok Dikirim dari Gudang ({initialData.activeOutletName})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Konfirmasi stok kiriman masuk dari Gudang Umum dengan tombol Terima atau Tolak (wajib alasan).
+              </p>
+            </div>
+            {initialData.incomingPendingTransfers.length > 0 && (
+              <span className="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-800">
+                {initialData.incomingPendingTransfers.length} Kiriman Menunggu Konfirmasi
+              </span>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
+                  <th className="px-3 py-2.5">No. Mutasi & Tanggal</th>
+                  <th className="px-3 py-2.5">Pengirim & Waktu</th>
+                  <th className="px-3 py-2.5">Daftar Barang & Qty</th>
+                  <th className="px-3 py-2.5 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {initialData.incomingPendingTransfers.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-slate-400">
+                      Belum ada stok kiriman dari Gudang yang menunggu konfirmasi.
+                    </td>
+                  </tr>
+                ) : (
+                  initialData.incomingPendingTransfers.map((trf) => (
+                    <tr key={trf.id}>
+                      <td className="px-3 py-3 align-top">
+                        <div className="font-mono font-extrabold text-slate-900 dark:text-slate-100">
+                          {trf.transfer_no}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {trf.transfer_date}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 align-top text-xs">
+                        <div className="font-bold text-sky-700 dark:text-sky-400">
+                          {trf.source_label}
+                        </div>
+                        <div className="text-slate-500">
+                          {trf.created_by_name} •{" "}
+                          {formatDateTimeWIB(trf.created_at)}
+                        </div>
+                        {trf.notes && (
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            Catatan: {trf.notes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <div className="flex flex-wrap gap-1.5">
+                          {trf.items.map((item) => (
+                            <span
+                              key={item.id}
+                              className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-800 dark:text-slate-100"
+                            >
+                              {item.item_name_snapshot}:{" "}
+                              <span className="text-sky-700 dark:text-sky-400">
+                                {formatStockQty(item.qty)} {item.unit}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 align-top text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-2">
+                          <Button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => handleReceiveTransfer(trf.id)}
+                            className="min-h-[42px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3.5 text-xs"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            Terima
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isPending}
+                            onClick={() => {
+                              setRejectModal({
+                                kind: "transfer",
+                                id: trf.id,
+                                docNo: trf.transfer_no,
+                              });
+                              setRejectReason("");
+                            }}
+                            className="min-h-[42px] gap-1 border-rose-300 text-rose-600 hover:bg-rose-50 font-bold px-3.5 text-xs"
+                          >
+                            <XCircle className="h-4 w-4" />
+                            Tolak
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* BANNER NOTIFIKASI KIRIMAN MASUK YANG WAJIB DIKONFIRMASI (KHUSUS GUDANG PUSAT) */}
+      {isCentral && initialData.incomingPendingTransfers.length > 0 && (
         <div className="rounded-2xl border-2 border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 p-4 sm:p-5 shadow-md space-y-3">
           <div className="flex items-center gap-2.5 text-amber-950 dark:text-amber-100">
             <BellRing className="h-6 w-6 text-amber-600 animate-bounce shrink-0" />
@@ -648,8 +877,8 @@ export function WarehouseDistributionManager({
         </div>
       )}
 
-      {/* Tab Switcher */}
-      {mode !== "requests" && (
+      {/* Tab Switcher (Hanya untuk Gudang Umum / mode all) */}
+      {(isCentral || mode === "all") && (
         <div className="inline-flex flex-wrap rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
           <button
             type="button"
@@ -933,15 +1162,15 @@ export function WarehouseDistributionManager({
                   <Link
                     href={
                       sourceType === "central"
-                        ? "/dashboard/inventory/tambah?target=central"
-                        : "/dashboard/inventory/tambah"
+                        ? "/dashboard/gudang-umum"
+                        : "/dashboard/request-barang"
                     }
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0284C7] px-3 text-xs font-bold text-white hover:bg-[#0369a1]"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {sourceType === "central"
-                      ? "Input Barang ke Gudang Umum"
-                      : "Input Bahan Baku"}
+                      ? "Kelola Master Barang Gudang Umum"
+                      : "Request Barang ke Gudang Umum"}
                   </Link>
                   {sourceType === "central" &&
                     canSelectAnySource &&
@@ -1294,6 +1523,9 @@ export function WarehouseDistributionManager({
       {activeTab === "history" && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 overflow-x-auto">
           <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Riwayat Mutasi Barang ({filteredHistoryTransfers.length})
+            </h2>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 type="date"

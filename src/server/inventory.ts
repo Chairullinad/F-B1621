@@ -3448,36 +3448,68 @@ export async function syncIngredientStorageStockAction(rawInput?: {
 // ============================================================================
 
 export interface WastePageData {
+  activeOutletId: string;
+  activeOutletName: string;
+  canSelectOutlet: boolean;
+  outlets: Array<{ id: string; name: string }>;
   ingredients: IngredientRow[];
   wasteLogs: WasteLogRow[];
   totalRevenueMonth: number;
 }
 
 export async function getWastePageDataForStaff(
-  staff: Pick<AuthenticatedStaff, "outletId">
+  staff: Pick<AuthenticatedStaff, "outletId"> &
+    Partial<Pick<AuthenticatedStaff, "role" | "selectedOutletId">>
 ): Promise<WastePageData> {
   const admin = createSupabaseAdminClient();
+  const resolvedOutletId =
+    (staff.role
+      ? resolveWritableOutletId({
+          role: staff.role,
+          assignedOutletId: staff.outletId,
+          selectedOutletId: staff.selectedOutletId ?? null,
+        })
+      : staff.outletId) ?? staff.outletId;
 
-  const [ingRes, wasteRes, journalsRes] = await Promise.all([
+  const isOwner = staff.role === "owner";
+  const [outletsRes, ingRes, wasteRes, journalsRes] = await Promise.all([
+    isOwner
+      ? admin
+          .from("outlets")
+          .select("id, name")
+          .is("deleted_at", null)
+          .order("created_at", { ascending: true })
+      : admin
+          .from("outlets")
+          .select("id, name")
+          .eq("id", resolvedOutletId)
+          .is("deleted_at", null),
     admin
       .from("ingredients")
       .select("*")
-      .eq("outlet_id", staff.outletId)
+      .eq("outlet_id", resolvedOutletId)
       .is("deleted_at", null)
       .order("name", { ascending: true }),
     admin
       .from("waste_logs")
       .select("*")
-      .eq("outlet_id", staff.outletId)
+      .eq("outlet_id", resolvedOutletId)
       .order("waste_date", { ascending: false })
       .order("created_at", { ascending: false })
       .limit(200),
     admin
       .from("accounting_journals")
       .select("amount")
-      .eq("outlet_id", staff.outletId)
+      .eq("outlet_id", resolvedOutletId)
       .eq("source_type", "order_paid"),
   ]);
+
+  const outlets = (outletsRes.data ?? []).map((o) => ({
+    id: String(o.id),
+    name: String(o.name),
+  }));
+  const activeOutletName =
+    outlets.find((o) => o.id === resolvedOutletId)?.name ?? "Outlet Aktif";
 
   const totalRevenueMonth = (journalsRes.data ?? []).reduce(
     (sum, r) => sum + Number(r.amount),
@@ -3485,12 +3517,13 @@ export async function getWastePageDataForStaff(
   );
 
   return {
-    ingredients: (ingRes.data ?? []).map((r) => ({
-      ...(r as IngredientRow),
-      current_stock: Number(r.current_stock),
-      min_stock: Number(r.min_stock),
-      unit_cost: Number(r.unit_cost),
-    })),
+    activeOutletId: resolvedOutletId,
+    activeOutletName,
+    canSelectOutlet: isOwner && outlets.length > 1,
+    outlets,
+    ingredients: (
+      (ingRes.data ?? []) as Array<Record<string, unknown>>
+    ).map(normalizeIngredientRow),
     wasteLogs: ((wasteRes.data ?? []) as WasteLogRow[]).map((w) => ({
       ...w,
       qty: Number(w.qty),
@@ -3501,12 +3534,13 @@ export async function getWastePageDataForStaff(
 }
 
 export async function getWastePageData(): Promise<WastePageData> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(["owner", "warehouse"], "opname_waste");
   return getWastePageDataForStaff(staff);
 }
 
 const recordWasteSchema = z.object({
   ingredientId: z.string().uuid(),
+  outletId: z.string().uuid().optional(),
   location: warehouseLocationSchema.default("Gudang Utama"),
   qty: z.number().positive("Kuantitas waste harus > 0."),
   reason: z.enum(["Busuk", "Expired", "Tumpah", "Rusak Produksi", "Lainnya"]),
@@ -3514,7 +3548,8 @@ const recordWasteSchema = z.object({
 });
 
 export async function recordWasteForStaff(
-  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "fullName">,
+  staff: Pick<AuthenticatedStaff, "userId" | "outletId" | "fullName"> &
+    Partial<Pick<AuthenticatedStaff, "role" | "selectedOutletId">>,
   input: z.input<typeof recordWasteSchema>
 ): Promise<ActionResult> {
   const parsed = recordWasteSchema.safeParse(input);
@@ -3526,17 +3561,41 @@ export async function recordWasteForStaff(
   }
 
   const admin = createSupabaseAdminClient();
-  const { data: ing } = await admin
-    .from("ingredients")
-    .select("*")
-    .eq("id", parsed.data.ingredientId)
-    .eq("outlet_id", staff.outletId)
-    .single();
+  const writableOutletId =
+    (staff.role
+      ? resolveWritableOutletId({
+          role: staff.role,
+          assignedOutletId: staff.outletId,
+          selectedOutletId: staff.selectedOutletId ?? null,
+        })
+      : staff.outletId) ?? staff.outletId;
+  const targetOutletId =
+    parsed.data.outletId && staff.role === "owner"
+      ? parsed.data.outletId
+      : writableOutletId;
+
+  const [{ data: ing }, { data: outletRow }] = await Promise.all([
+    admin
+      .from("ingredients")
+      .select("*")
+      .eq("id", parsed.data.ingredientId)
+      .eq("outlet_id", targetOutletId)
+      .single(),
+    admin
+      .from("outlets")
+      .select("id, name")
+      .eq("id", targetOutletId)
+      .maybeSingle(),
+  ]);
 
   if (!ing) {
-    return { ok: false, message: "Bahan baku tidak ditemukan." };
+    return {
+      ok: false,
+      message: "Bahan baku tidak ditemukan di outlet yang dipilih.",
+    };
   }
 
+  const outletName = String(outletRow?.name ?? "Outlet Aktif");
   const qty = Number(parsed.data.qty.toFixed(3));
   const deltaRes = applyLocationStockDelta({
     currentStock: Number(ing.current_stock),
@@ -3549,11 +3608,39 @@ export async function recordWasteForStaff(
   const stockAfter = deltaRes.ok
     ? deltaRes.stockAfter
     : Math.max(0, Number((stockBefore - qty).toFixed(3)));
-  const costAmount = roundRupiah(qty * Number(ing.unit_cost));
+
+  let effectiveUnitCost =
+    Number(ing.unit_cost) > 0
+      ? Number(ing.unit_cost)
+      : Number(ing.purchase_price ?? 0);
+  if (effectiveUnitCost <= 0) {
+    const { data: mapRow } = await admin
+      .from("central_outlet_item_mappings")
+      .select("central_ingredient_id")
+      .eq("outlet_id", targetOutletId)
+      .eq("outlet_ingredient_id", ing.id)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (mapRow?.central_ingredient_id) {
+      const { data: cRow } = await admin
+        .from("central_ingredients")
+        .select("unit_cost, purchase_price")
+        .eq("id", mapRow.central_ingredient_id)
+        .maybeSingle();
+      if (cRow) {
+        effectiveUnitCost =
+          Number(cRow.unit_cost ?? 0) > 0
+            ? Number(cRow.unit_cost)
+            : Number(cRow.purchase_price ?? 0);
+      }
+    }
+  }
+
+  const costAmount = roundRupiah(qty * effectiveUnitCost);
   const wibDate = toWibDateString();
 
   const { error: wErr } = await admin.from("waste_logs").insert({
-    outlet_id: staff.outletId,
+    outlet_id: targetOutletId,
     waste_date: wibDate,
     ingredient_id: ing.id,
     ingredient_name_snapshot: ing.name,
@@ -3563,7 +3650,7 @@ export async function recordWasteForStaff(
     cost_amount: costAmount,
     recorded_by_name: staff.fullName,
     created_by: staff.userId,
-    notes: `[${parsed.data.location}] ${parsed.data.notes ?? ""}`.trim(),
+    notes: `[Outlet: ${outletName}] ${parsed.data.notes ?? ""}`.trim(),
   });
 
   if (wErr) {
@@ -3580,26 +3667,27 @@ export async function recordWasteForStaff(
     .eq("id", ing.id);
 
   await admin.from("stock_movements").insert({
-    outlet_id: staff.outletId,
+    outlet_id: targetOutletId,
     ingredient_id: ing.id,
     movement_type: "waste",
     qty_delta: -qty,
     stock_before: stockBefore,
     stock_after: stockAfter,
-    unit_cost: Number(ing.unit_cost),
+    unit_cost: effectiveUnitCost,
     total_cost: costAmount,
     location: parsed.data.location,
     reference_type: "waste",
     reference_id: parsed.data.reason,
-    notes: `[${parsed.data.location}] Waste (${parsed.data.reason}): ${parsed.data.notes ?? ""}`,
+    notes: `[Outlet: ${outletName}] Waste (${parsed.data.reason}): ${parsed.data.notes ?? ""}`,
     created_by: staff.userId,
+    created_by_name: staff.fullName,
   });
 
   await admin.from("accounting_journals").insert({
-    outlet_id: staff.outletId,
+    outlet_id: targetOutletId,
     journal_no: makeRefCode("JV-WST", wibDate),
     entry_date: wibDate,
-    description: `Waste Bahan Baku (${parsed.data.location}): ${ing.name} (${qty} ${ing.unit} - ${parsed.data.reason})`,
+    description: `Waste Bahan Baku (Outlet: ${outletName}): ${ing.name} (${qty} ${ing.unit} - ${parsed.data.reason})`,
     debit_account: "Beban Waste & Spoilage",
     credit_account: "Persediaan Bahan Baku",
     amount: costAmount,
@@ -3610,19 +3698,22 @@ export async function recordWasteForStaff(
 
   revalidatePath("/dashboard/waste");
   revalidatePath("/dashboard/inventory");
+  revalidatePath("/dashboard/inventory/kartu-stok");
+  revalidatePath("/dashboard/inventory/min-stok");
+  revalidatePath("/dashboard/request-barang");
   revalidatePath("/dashboard/keuangan");
   revalidatePath("/dashboard");
 
   return {
     ok: true,
-    message: `Waste ${ing.name} (${qty} ${ing.unit}) tercatat. Stok berkurang & Jurnal Beban Waste Rp ${costAmount.toLocaleString("id-ID")} tercatat otomatis.`,
+    message: `Waste ${ing.name} (${qty} ${ing.unit}) di ${outletName} tercatat. Stok berkurang & Kerugian Beban Waste Rp ${costAmount.toLocaleString("id-ID")} otomatis masuk Laporan Laba Rugi.`,
   };
 }
 
 export async function recordWasteAction(
   input: z.input<typeof recordWasteSchema>
 ): Promise<ActionResult> {
-  const staff = await requireStaffRole(["owner", "warehouse"]);
+  const staff = await requireStaffRole(["owner", "warehouse"], "opname_waste");
   return recordWasteForStaff(staff, input);
 }
 
@@ -4702,6 +4793,119 @@ export async function getOutletStockCardData(params?: {
       : range?.label ?? `Hari Ini (${resolvedStart})`,
     activeStartDate: resolvedStart,
     activeEndDate: resolvedEnd,
+  };
+}
+
+// ============================================================================
+// 8. MASTER MINIMAL STOK OUTLET (ACUAN REQUEST BARANG KE GUDANG UMUM)
+// ============================================================================
+
+export interface OutletMinStockPageData {
+  outletId: string;
+  outletName: string;
+  items: IngredientRow[];
+}
+
+export async function getOutletMinStockPageData(): Promise<OutletMinStockPageData> {
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory"
+  );
+  const admin = createSupabaseAdminClient();
+  const outletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId,
+    }) ?? staff.outletId;
+
+  const [outletRes, ingRes] = await Promise.all([
+    admin.from("outlets").select("name").eq("id", outletId).maybeSingle(),
+    admin
+      .from("ingredients")
+      .select("*")
+      .eq("outlet_id", outletId)
+      .is("deleted_at", null)
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+  ]);
+
+  return {
+    outletId,
+    outletName: String(outletRes.data?.name ?? "Outlet Aktif"),
+    items: (
+      (ingRes.data ?? []) as Array<Record<string, unknown>>
+    ).map(normalizeIngredientRow),
+  };
+}
+
+const saveOutletMinStocksSchema = z.object({
+  updates: z
+    .array(
+      z.object({
+        ingredientId: z.string().uuid("ID barang outlet tidak valid."),
+        minStock: z.number().min(0, "Minimal stok tidak boleh negatif."),
+      })
+    )
+    .min(1, "Minimal 1 data minimal stok diubah."),
+});
+
+export async function saveOutletMinStocksAction(
+  rawInput: z.infer<typeof saveOutletMinStocksSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory"
+  );
+  const parsed = saveOutletMinStocksSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data minimal stok tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const outletId =
+    resolveWritableOutletId({
+      role: staff.role,
+      assignedOutletId: staff.outletId,
+      selectedOutletId: staff.selectedOutletId,
+    }) ?? staff.outletId;
+
+  const nowIso = new Date().toISOString();
+  for (const row of parsed.data.updates) {
+    const cleanMin = roundStockQty(row.minStock);
+    const { error } = await admin
+      .from("ingredients")
+      .update({
+        min_stock: cleanMin,
+        updated_at: nowIso,
+      })
+      .eq("id", row.ingredientId)
+      .eq("outlet_id", outletId)
+      .is("deleted_at", null);
+
+    if (error) {
+      return {
+        ok: false,
+        message: `Gagal menyimpan minimal stok: ${error.message}`,
+      };
+    }
+  }
+
+  revalidatePath("/dashboard/inventory/min-stok");
+  revalidatePath("/dashboard/request-barang");
+  revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/inventory");
+
+  return {
+    ok: true,
+    message:
+      parsed.data.updates.length === 1
+        ? "Minimal stok barang berhasil diperbarui."
+        : `${parsed.data.updates.length} minimal stok barang berhasil diperbarui.`,
   };
 }
 

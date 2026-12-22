@@ -200,10 +200,10 @@ export async function getFinancialReportData(params?: {
   if (selectedOutletId !== "ALL") {
     wasteQuery = wasteQuery.eq("outlet_id", selectedOutletId);
   }
-  if (periodBounds.startIso && periodBounds.endIso) {
+  if (periodBounds.startDateWib && periodBounds.endDateWib) {
     wasteQuery = wasteQuery
-      .gte("created_at", periodBounds.startIso)
-      .lte("created_at", periodBounds.endIso);
+      .gte("waste_date", periodBounds.startDateWib)
+      .lte("waste_date", periodBounds.endDateWib);
   }
 
   const [

@@ -59,6 +59,8 @@ function revalidateDistributionPaths(): void {
   revalidatePath("/dashboard/gudang-umum/distribusi");
   revalidatePath("/dashboard/gudang-umum/kartu-stok");
   revalidatePath("/dashboard/transfer-stok");
+  revalidatePath("/dashboard/request-barang");
+  revalidatePath("/dashboard/inventory/min-stok");
   revalidatePath("/dashboard/inventory");
   revalidatePath("/dashboard/keuangan");
 }
@@ -1570,5 +1572,147 @@ export async function rejectOutletStockRequestAction(params: {
   return {
     ok: true,
     message: `Request ${updated.request_no} berhasil ditolak.`,
+  };
+}
+
+const quickRequestOutletIngredientSchema = z.object({
+  outletIngredientId: z.string().uuid("ID barang outlet tidak valid."),
+  qtyRequested: z.number().positive("Jumlah request harus > 0."),
+  priority: z.enum(["normal", "urgent"]).default("normal"),
+  notes: z.string().trim().max(300).optional(),
+});
+
+export async function requestOutletIngredientToCentralAction(
+  rawInput: z.input<typeof quickRequestOutletIngredientSchema>
+): Promise<ActionResult> {
+  const parsed = quickRequestOutletIngredientSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data request barang tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(
+    ["owner", "warehouse", "cashier"],
+    "inventory_request"
+  );
+  const admin = createSupabaseAdminClient();
+  const outletId = resolveWritableOutletId({
+    role: staff.role,
+    assignedOutletId: staff.outletId,
+    selectedOutletId: staff.selectedOutletId,
+  });
+
+  if (!outletId) {
+    return {
+      ok: false,
+      message:
+        "Pilih outlet aktif terlebih dahulu sebelum membuat request barang.",
+    };
+  }
+
+  const [{ data: outlet }, { data: outletIng }, { data: mapping }] =
+    await Promise.all([
+      admin.from("outlets").select("id, name").eq("id", outletId).maybeSingle(),
+      admin
+        .from("ingredients")
+        .select("id, name, unit")
+        .eq("id", parsed.data.outletIngredientId)
+        .eq("outlet_id", outletId)
+        .is("deleted_at", null)
+        .maybeSingle(),
+      admin
+        .from("central_outlet_item_mappings")
+        .select("central_ingredient_id")
+        .eq("outlet_id", outletId)
+        .eq("outlet_ingredient_id", parsed.data.outletIngredientId)
+        .is("deleted_at", null)
+        .eq("is_active", true)
+        .maybeSingle(),
+    ]);
+
+  if (!outlet || !outletIng) {
+    return { ok: false, message: "Barang outlet tidak ditemukan." };
+  }
+
+  let centralIngredientId = mapping?.central_ingredient_id
+    ? String(mapping.central_ingredient_id)
+    : null;
+
+  if (!centralIngredientId) {
+    const { data: centralCandidates } = await admin
+      .from("central_ingredients")
+      .select("id, name, unit")
+      .ilike("name", String(outletIng.name).trim())
+      .is("deleted_at", null)
+      .eq("is_active", true);
+
+    const exactUnitMatch = (centralCandidates ?? []).find(
+      (c) =>
+        String(c.unit).trim().toLowerCase() ===
+        String(outletIng.unit).trim().toLowerCase()
+    );
+    const fallbackMatch = exactUnitMatch ?? (centralCandidates ?? [])[0];
+    if (fallbackMatch) {
+      centralIngredientId = String(fallbackMatch.id);
+    }
+  }
+
+  if (!centralIngredientId) {
+    return {
+      ok: false,
+      message: `Barang "${outletIng.name}" belum dipetakan ke Master Barang Gudang Umum. Petakan dulu di Gudang Umum atau pilih barang dari katalog di bawah.`,
+    };
+  }
+
+  const reqNo = makeDistDocNo("REQ");
+  const { data: createdReq, error: reqErr } = await admin
+    .from("outlet_stock_requests")
+    .insert({
+      request_no: reqNo,
+      outlet_id: outletId,
+      outlet_name_snapshot: String(outlet.name),
+      status: "pending",
+      priority: parsed.data.priority,
+      notes: parsed.data.notes?.trim() || null,
+      requested_by: staff.userId,
+      requested_by_name: staff.fullName,
+    })
+    .select("id")
+    .single();
+
+  if (reqErr || !createdReq) {
+    return {
+      ok: false,
+      message: formatCentralSchemaHint(
+        reqErr?.message ?? "Gagal mengirim request barang."
+      ),
+    };
+  }
+
+  const { error: itemErr } = await admin
+    .from("outlet_stock_request_items")
+    .insert({
+      request_id: String(createdReq.id),
+      central_ingredient_id: centralIngredientId,
+      outlet_ingredient_id: String(outletIng.id),
+      item_name_snapshot: String(outletIng.name),
+      unit: String(outletIng.unit),
+      qty_requested: roundStockQty(parsed.data.qtyRequested),
+    });
+
+  if (itemErr) {
+    return {
+      ok: false,
+      message: formatCentralSchemaHint(itemErr.message),
+    };
+  }
+
+  revalidateDistributionPaths();
+  return {
+    ok: true,
+    message: `Request ${outletIng.name} (${roundStockQty(parsed.data.qtyRequested)} ${outletIng.unit}) nomor ${reqNo} berhasil dikirim ke Gudang Umum.`,
   };
 }
