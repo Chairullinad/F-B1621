@@ -202,20 +202,20 @@ export function StockCardViewer({
 
       {/* Filter */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          <div className="relative lg:col-span-2">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div className="relative">
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari barang, user, no. dokumen..."
-              className="pl-9 min-h-[44px]"
+              className="pl-9 min-h-[44px] w-full"
             />
           </div>
           <select
             value={selectedIng}
             onChange={(e) => setSelectedIng(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
           >
             <option value="all">Semua Barang</option>
             {ingredients.map((i) => (
@@ -227,7 +227,7 @@ export function StockCardViewer({
           <select
             value={selectedType}
             onChange={(e) => setSelectedType(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
           >
             <option value="all">Semua Jenis Transaksi</option>
             {Object.entries(labelMap).map(([key, label]) => (
@@ -236,19 +236,25 @@ export function StockCardViewer({
               </option>
             ))}
           </select>
-          <div className="flex flex-wrap gap-2">
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
             <Input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="min-h-[44px] w-36 text-xs"
+              className="min-h-[44px] w-full sm:w-40 text-xs"
             />
+            <span className="hidden sm:inline text-xs text-slate-400">s/d</span>
             <Input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="min-h-[44px] w-36 text-xs"
+              className="min-h-[44px] w-full sm:w-40 text-xs"
             />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -276,8 +282,68 @@ export function StockCardViewer({
           </div>
         </div>
 
-        {/* Tabel Kartu Stok */}
-        <div className="overflow-x-auto">
+        {/* Tampilan Kartu Mobile / Tablet Kecil */}
+        <div className="space-y-2.5 md:hidden">
+          {paginated.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-400">
+              Belum ada riwayat Kartu Stok untuk filter ini.
+            </div>
+          ) : (
+            paginated.map((m) => {
+              const isIn = m.qty_delta > 0;
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2 bg-slate-50/40 dark:bg-slate-800/30"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                        {m.ingredient_name}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {formatDateTimeWIB(m.created_at)} • {m.category}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-sm font-extrabold tabular-nums ${
+                        isIn
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {isIn ? "+" : ""}
+                      {formatStockQty(m.qty_delta)} {m.unit}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-block rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold">
+                      {labelMap[m.movement_type] ?? m.movement_type}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                      Awal {formatStockQty(m.stock_before)} → Akhir{" "}
+                      <strong>{formatStockQty(m.stock_after)}</strong> {m.unit}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <span>
+                      Pelaku: <strong>{m.created_by_name ?? "Sistem"}</strong>
+                    </span>
+                    <span className="font-bold text-slate-700 dark:text-slate-200">
+                      {formatRupiah(m.total_cost)}
+                    </span>
+                  </div>
+                  {m.notes && (
+                    <div className="text-[11px] text-slate-500">{m.notes}</div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Tabel Kartu Stok (Tablet Lebar & Desktop) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">

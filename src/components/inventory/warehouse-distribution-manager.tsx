@@ -126,6 +126,13 @@ export function WarehouseDistributionManager({
       : []
   );
 
+  // Pop-up feedback konfirmasi kirim Request ke Gudang Umum
+  const [requestFeedbackModal, setRequestFeedbackModal] = React.useState<{
+    ok: boolean;
+    title: string;
+    message: string;
+  } | null>(null);
+
   // Modal Tolak Kiriman / Tolak Request
   const [rejectModal, setRejectModal] = React.useState<{
     kind: "transfer" | "request";
@@ -331,22 +338,45 @@ export function WarehouseDistributionManager({
   function handleSubmitRequest(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
-      const res = await createOutletStockRequestAction({
-        outletId: initialData.activeOutletId ?? undefined,
-        priority: reqPriority,
-        notes: reqNotes,
-        items: reqLines.map((l) => ({
-          centralIngredientId: l.centralIngredientId,
-          qtyRequested: Number(l.qty || 0),
-        })),
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await createOutletStockRequestAction({
+          outletId: initialData.activeOutletId ?? undefined,
+          priority: reqPriority,
+          notes: reqNotes,
+          items: reqLines.map((l) => ({
+            centralIngredientId: l.centralIngredientId,
+            qtyRequested: Number(l.qty || 0),
+          })),
+        });
+        if (!res.ok) {
+          toast.error(res.message);
+          setRequestFeedbackModal({
+            ok: false,
+            title: "Gagal Mengirim Request",
+            message: res.message,
+          });
+          return;
+        }
+        toast.success(res.message);
+        setRequestFeedbackModal({
+          ok: true,
+          title: "Request Berhasil Dikirim",
+          message: res.message,
+        });
+        setReqNotes("");
+        router.refresh();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kendala saat mengirim request ke Gudang Umum.";
+        toast.error(msg);
+        setRequestFeedbackModal({
+          ok: false,
+          title: "Gagal Mengirim Request",
+          message: msg,
+        });
       }
-      toast.success(res.message);
-      setReqNotes("");
-      router.refresh();
     });
   }
 
@@ -358,22 +388,51 @@ export function WarehouseDistributionManager({
       reqRowQtys[outletIngredientId] ?? defaultSuggestedQty
     );
     if (Number.isNaN(qtyNum) || qtyNum <= 0) {
-      toast.error("Masukkan jumlah qty request lebih dari 0.");
+      const msg = "Masukkan jumlah qty request lebih dari 0.";
+      toast.error(msg);
+      setRequestFeedbackModal({
+        ok: false,
+        title: "Gagal Mengirim Request",
+        message: msg,
+      });
       return;
     }
     startTransition(async () => {
-      const res = await requestOutletIngredientToCentralAction({
-        outletIngredientId,
-        qtyRequested: qtyNum,
-        priority: reqPriority,
-        notes: reqNotes.trim() || undefined,
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await requestOutletIngredientToCentralAction({
+          outletIngredientId,
+          qtyRequested: qtyNum,
+          priority: reqPriority,
+          notes: reqNotes.trim() || undefined,
+        });
+        if (!res.ok) {
+          toast.error(res.message);
+          setRequestFeedbackModal({
+            ok: false,
+            title: "Gagal Mengirim Request",
+            message: res.message,
+          });
+          return;
+        }
+        toast.success(res.message);
+        setRequestFeedbackModal({
+          ok: true,
+          title: "Request Berhasil Dikirim",
+          message: res.message,
+        });
+        router.refresh();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kendala saat mengirim request ke Gudang Umum.";
+        toast.error(msg);
+        setRequestFeedbackModal({
+          ok: false,
+          title: "Gagal Mengirim Request",
+          message: msg,
+        });
       }
-      toast.success(res.message);
-      router.refresh();
     });
   }
 
@@ -1648,6 +1707,48 @@ export function WarehouseDistributionManager({
             onPageChange={setHistPage}
             itemLabel="riwayat mutasi"
           />
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Berhasil / Gagal Request ke Gudang Umum */}
+      {requestFeedbackModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              {requestFeedbackModal.ok ? (
+                <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <XCircle className="h-6 w-6 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-1">
+                <h3
+                  className={`text-base font-extrabold ${
+                    requestFeedbackModal.ok
+                      ? "text-emerald-700 dark:text-emerald-400"
+                      : "text-rose-700 dark:text-rose-400"
+                  }`}
+                >
+                  {requestFeedbackModal.title}
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {requestFeedbackModal.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                onClick={() => setRequestFeedbackModal(null)}
+                className={`min-h-[44px] px-5 font-bold text-white ${
+                  requestFeedbackModal.ok
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-rose-600 hover:bg-rose-700"
+                }`}
+              >
+                OK
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 

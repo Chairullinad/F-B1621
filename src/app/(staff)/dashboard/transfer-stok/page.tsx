@@ -1,19 +1,18 @@
-import { OutletTransferTabs } from "@/components/inventory/outlet-transfer-tabs";
-import { getStockTransferPageData } from "@/server/inventory";
+import { WarehouseDistributionManager } from "@/components/inventory/warehouse-distribution-manager";
 import { getWarehouseDistributionData } from "@/server/warehouse-distribution";
 
 export const dynamic = "force-dynamic";
 
 export default async function TransferStockPage() {
-  const [distributionData, internalTransferData] = await Promise.all([
-    getWarehouseDistributionData({ scope: "outlet", mode: "transfer" }),
-    getStockTransferPageData(),
-  ]);
+  const distributionData = await getWarehouseDistributionData({
+    scope: "outlet",
+    mode: "transfer",
+  });
 
   return (
-    <OutletTransferTabs
-      distributionData={distributionData}
-      internalTransferData={internalTransferData}
+    <WarehouseDistributionManager
+      initialData={distributionData}
+      mode="transfers"
     />
   );
 }

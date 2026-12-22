@@ -50,8 +50,12 @@ export function OpnameManager({
   const [useLocationBreakdown, setUseLocationBreakdown] = React.useState<
     Record<string, boolean>
   >({});
-  const [signature, setSignature] = React.useState("Staff Gudang");
+  const [signature, setSignature] = React.useState("");
   const [notes, setNotes] = React.useState("");
+  const [successPopup, setSuccessPopup] = React.useState<{
+    title: string;
+    message: string;
+  } | null>(null);
   const [opnamePhase, setOpnamePhase] = React.useState<
     "opening" | "closing" | "general"
   >("opening");
@@ -236,6 +240,10 @@ export function OpnameManager({
   }
 
   function handleSaveDraft() {
+    if (!signature.trim() || signature.trim().length < 2) {
+      toast.error("TTD Digital / Nama Pemeriksa wajib diisi (minimal 2 karakter).");
+      return;
+    }
     persistDraftToLocalStorage(
       counts,
       locationCounts,
@@ -243,15 +251,19 @@ export function OpnameManager({
       signature,
       notes
     );
-    toast.success(
-      `Draft Stock Opname (${filledCount}/${totalItems} bahan) tersimpan di perangkat ini.`
-    );
+    const msg = `Draft Stock Opname (${filledCount}/${totalItems} bahan) berhasil disimpan oleh ${signature.trim()}.`;
+    toast.success(msg);
+    setSuccessPopup({
+      title: "Draft Stock Opname Tersimpan",
+      message: msg,
+    });
   }
 
   function handleResetDraft() {
     setCounts({});
     setLocationCounts({});
     setUseLocationBreakdown({});
+    setSignature("");
     setNotes("");
     setDraftSavedAt(null);
     try {
@@ -267,6 +279,10 @@ export function OpnameManager({
       toast.error(
         `Masih ada ${totalItems - filledCount} bahan baku yang belum dihitung fisik!`
       );
+      return;
+    }
+    if (!signature.trim() || signature.trim().length < 2) {
+      toast.error("TTD Digital / Nama Pemeriksa wajib diisi (tidak boleh kosong).");
       return;
     }
 
@@ -296,7 +312,7 @@ export function OpnameManager({
         opnamePhase,
         counts: payload,
         notes,
-        digitalSignature: signature,
+        digitalSignature: signature.trim(),
         autoApprove,
       });
 
@@ -306,6 +322,10 @@ export function OpnameManager({
       }
 
       toast.success(res.message);
+      setSuccessPopup({
+        title: "Stock Opname Berhasil Disimpan",
+        message: res.message,
+      });
       handleResetDraft();
       router.refresh();
     });
@@ -670,8 +690,9 @@ export function OpnameManager({
             <Input
               value={signature}
               onChange={(e) => setSignature(e.target.value)}
-              placeholder="Nama terang"
-              className="w-52"
+              placeholder="Wajib isi nama lengkap pemeriksa..."
+              className="w-56"
+              required
             />
           </div>
           <div>
@@ -889,6 +910,34 @@ export function OpnameManager({
           }}
         />
       </div>
+
+      {/* Pop-up Berhasil Simpan Stock Opname */}
+      {successPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="h-6 w-6 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-emerald-700 dark:text-emerald-400">
+                  {successPopup.title}
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {successPopup.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                onClick={() => setSuccessPopup(null)}
+                className="min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5"
+              >
+                OK
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

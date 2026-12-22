@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { toWibDateString } from "@/lib/datetime";
 import {
   buildCentralCatalogExcelBuffer,
+  buildCentralImportTemplateExcelBuffer,
   buildCentralSupplierPoExcelBuffer,
   buildDistributionExcelBuffer,
   buildOpnameExcelBuffer,
@@ -69,6 +70,13 @@ export async function GET(request: NextRequest) {
         movements: data.movements,
       });
       filename = `gudang-umum-kartu-stok-${dateTag}.xlsx`;
+    } else if (dataset === "central_template") {
+      const data = await getCentralWarehouseCatalogData();
+      buffer = await buildCentralImportTemplateExcelBuffer({
+        categories: data.categories,
+        outlets: data.outlets,
+      });
+      filename = `template-import-gudang-umum-${dateTag}.xlsx`;
     } else {
       const data = await getCentralWarehouseCatalogData();
       buffer = await buildCentralCatalogExcelBuffer({

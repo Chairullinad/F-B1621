@@ -109,8 +109,8 @@ export const getCentralSidebarBadges = unstable_cache(
       ingRes.error || !ingRes.data
         ? 0
         : ingRes.data.filter(
-            (i) => Number(i.current_stock ?? 0) <= Number(i.min_stock ?? 0)
-          ).length;
+          (i) => Number(i.current_stock ?? 0) <= Number(i.min_stock ?? 0)
+        ).length;
 
     return {
       pending_central_requests: reqRes.error ? 0 : (reqRes.count ?? 0),
@@ -369,7 +369,7 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
     ingRes.data && ingRes.data.length > 0
       ? Object.prototype.hasOwnProperty.call(ingRes.data[0], "selling_price")
       : !(await admin.from("ingredients").select("selling_price").limit(1))
-          .error;
+        .error;
 
   const categories = await fetchInventoryCategoriesForOutlet({
     admin,
@@ -391,9 +391,9 @@ export async function getInventoryPageData(): Promise<InventoryPageData> {
   const { data: actorProfiles } =
     actorIds.length > 0
       ? await admin
-          .from("profiles")
-          .select("id, full_name")
-          .in("id", actorIds)
+        .from("profiles")
+        .select("id, full_name")
+        .in("id", actorIds)
       : { data: [] };
   const actorNameMap = new Map(
     (actorProfiles ?? []).map((p) => [String(p.id), String(p.full_name)])
@@ -718,50 +718,50 @@ export async function getAddIngredientPageData(): Promise<AddIngredientPageData>
       .order("created_at", { ascending: true }),
     canManageCentral
       ? admin
-          .from("central_inventory_categories")
-          .select("*")
-          .is("deleted_at", null)
-          .order("sort_order", { ascending: true })
-          .order("name", { ascending: true })
+        .from("central_inventory_categories")
+        .select("*")
+        .is("deleted_at", null)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true })
       : Promise.resolve({ data: [], error: null }),
     canManageCentral
       ? admin
-          .from("central_ingredients")
-          .select("*")
-          .is("deleted_at", null)
-          .eq("is_active", true)
-          .order("name", { ascending: true })
+        .from("central_ingredients")
+        .select("*")
+        .is("deleted_at", null)
+        .eq("is_active", true)
+        .order("name", { ascending: true })
       : Promise.resolve({ data: [], error: null }),
     canManageCentral
       ? admin
-          .from("inventory_categories")
-          .select("*")
-          .eq("scope", "ingredient")
-          .is("deleted_at", null)
-          .order("sort_order", { ascending: true })
-          .order("name", { ascending: true })
+        .from("inventory_categories")
+        .select("*")
+        .eq("scope", "ingredient")
+        .is("deleted_at", null)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true })
       : admin
-          .from("inventory_categories")
-          .select("*")
-          .eq("outlet_id", staff.outletId)
-          .eq("scope", "ingredient")
-          .is("deleted_at", null)
-          .order("sort_order", { ascending: true })
-          .order("name", { ascending: true }),
+        .from("inventory_categories")
+        .select("*")
+        .eq("outlet_id", staff.outletId)
+        .eq("scope", "ingredient")
+        .is("deleted_at", null)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
     canManageCentral
       ? admin
-          .from("ingredients")
-          .select("*")
-          .is("deleted_at", null)
-          .eq("is_active", true)
-          .order("name", { ascending: true })
+        .from("ingredients")
+        .select("*")
+        .is("deleted_at", null)
+        .eq("is_active", true)
+        .order("name", { ascending: true })
       : admin
-          .from("ingredients")
-          .select("*")
-          .eq("outlet_id", staff.outletId)
-          .is("deleted_at", null)
-          .eq("is_active", true)
-          .order("name", { ascending: true }),
+        .from("ingredients")
+        .select("*")
+        .eq("outlet_id", staff.outletId)
+        .is("deleted_at", null)
+        .eq("is_active", true)
+        .order("name", { ascending: true }),
     admin.from("ingredients").select("selling_price").limit(1),
   ]);
 
@@ -951,18 +951,18 @@ export async function submitUnifiedIngredientInputAction(
 
     const existingCentral =
       data.mode === "existing" &&
-      data.existingSourceType === "central" &&
-      data.existingItemId
+        data.existingSourceType === "central" &&
+        data.existingItemId
         ? (allCentral ?? []).find(
-            (r) => String(r.id) === data.existingItemId
-          )
+          (r) => String(r.id) === data.existingItemId
+        )
         : (allCentral ?? []).find(
-            (r) =>
-              String(r.name).trim().toLowerCase() ===
-                data.name.trim().toLowerCase() &&
-              String(r.unit).trim().toLowerCase() ===
-                data.unit.trim().toLowerCase()
-          );
+          (r) =>
+            String(r.name).trim().toLowerCase() ===
+            data.name.trim().toLowerCase() &&
+            String(r.unit).trim().toLowerCase() ===
+            data.unit.trim().toLowerCase()
+        );
 
     if (existingCentral && data.mode === "manual") {
       return {
@@ -979,11 +979,11 @@ export async function submitUnifiedIngredientInputAction(
       const nextUnitCost =
         qtyDelta > 0
           ? calculateWeightedAverageUnitCost({
-              existingQty: before,
-              existingUnitCost: Number(existingCentral.unit_cost ?? 0),
-              incomingQty: qtyDelta,
-              incomingUnitCost: effectiveUnitCost,
-            })
+            existingQty: before,
+            existingUnitCost: Number(existingCentral.unit_cost ?? 0),
+            incomingQty: qtyDelta,
+            incomingUnitCost: effectiveUnitCost,
+          })
           : effectiveUnitCost;
 
       const baseUpdate = {
@@ -1202,16 +1202,16 @@ export async function submitUnifiedIngredientInputAction(
 
   const existingOutletIng =
     data.mode === "existing" &&
-    data.existingSourceType === "outlet" &&
-    data.existingItemId
+      data.existingSourceType === "outlet" &&
+      data.existingItemId
       ? (outletIngs ?? []).find((r) => String(r.id) === data.existingItemId)
       : (outletIngs ?? []).find(
-          (r) =>
-            String(r.name).trim().toLowerCase() ===
-              data.name.trim().toLowerCase() &&
-            String(r.unit).trim().toLowerCase() ===
-              data.unit.trim().toLowerCase()
-        );
+        (r) =>
+          String(r.name).trim().toLowerCase() ===
+          data.name.trim().toLowerCase() &&
+          String(r.unit).trim().toLowerCase() ===
+          data.unit.trim().toLowerCase()
+      );
 
   if (existingOutletIng && data.mode === "manual") {
     return {
@@ -1229,23 +1229,23 @@ export async function submitUnifiedIngredientInputAction(
     const deltaRes =
       qtyDelta > 0
         ? applyLocationStockDelta({
-            currentStock: before,
-            storageStock:
-              existingOutletIng.storage_stock as IngredientStorageStock | null,
-            location: data.outletLocation,
-            qtyDelta,
-          })
+          currentStock: before,
+          storageStock:
+            existingOutletIng.storage_stock as IngredientStorageStock | null,
+          location: data.outletLocation,
+          qtyDelta,
+        })
         : {
-            ok: true as const,
-            stockBefore: before,
-            stockAfter: before,
-            storageStock:
-              (existingOutletIng.storage_stock as IngredientStorageStock | null) ?? {
-                gudang: before,
-                dapur: 0,
-                bar: 0,
-              },
-          };
+          ok: true as const,
+          stockBefore: before,
+          stockAfter: before,
+          storageStock:
+            (existingOutletIng.storage_stock as IngredientStorageStock | null) ?? {
+              gudang: before,
+              dapur: 0,
+              bar: 0,
+            },
+        };
 
     if (!deltaRes.ok) {
       return deltaRes;
@@ -1254,11 +1254,11 @@ export async function submitUnifiedIngredientInputAction(
     const nextUnitCost =
       qtyDelta > 0
         ? calculateWeightedAverageUnitCost({
-            existingQty: before,
-            existingUnitCost: Number(existingOutletIng.unit_cost ?? 0),
-            incomingQty: qtyDelta,
-            incomingUnitCost: effectiveUnitCost,
-          })
+          existingQty: before,
+          existingUnitCost: Number(existingOutletIng.unit_cost ?? 0),
+          incomingQty: qtyDelta,
+          incomingUnitCost: effectiveUnitCost,
+        })
         : effectiveUnitCost;
 
     const baseUpdate = {
@@ -1537,11 +1537,11 @@ export async function createIngredientAction(
   const effectiveUnitCost =
     parsed.data.purchasePrice !== undefined
       ? calculateEffectiveUnitHpp({
-          purchasePrice,
-          purchaseDiscount,
-          shippingCost,
-          ppnAmount,
-        })
+        purchasePrice,
+        purchaseDiscount,
+        shippingCost,
+        ppnAmount,
+      })
       : unitCost;
 
   const basePayload = {
@@ -1666,11 +1666,11 @@ export async function updateIngredientAction(
   const effectiveUnitCost =
     parsed.data.purchasePrice !== undefined
       ? calculateEffectiveUnitHpp({
-          purchasePrice,
-          purchaseDiscount,
-          shippingCost,
-          ppnAmount,
-        })
+        purchasePrice,
+        purchaseDiscount,
+        shippingCost,
+        ppnAmount,
+      })
       : unitCost;
 
   const { data: existing } = await admin
@@ -1785,7 +1785,7 @@ export async function updateIngredientAction(
               (sum, r) =>
                 sum +
                 Number(r.qty_per_portion ?? 0) *
-                  (costByIng.get(String(r.ingredient_id)) ?? 0),
+                (costByIng.get(String(r.ingredient_id)) ?? 0),
               0
             )
         );
@@ -2240,9 +2240,8 @@ export async function updateManualStockMovementAction(
         .from("accounting_journals")
         .update({
           amount: newTotalCost,
-          description: `${
-            mov.movement_type === "stock_in" ? "Stok Masuk" : "Stok Keluar"
-          } ${ing.name} (${newDelta > 0 ? `+${newDelta}` : newDelta} ${ing.unit} • ${parsed.data.location}): ${parsed.data.notes}`,
+          description: `${mov.movement_type === "stock_in" ? "Stok Masuk" : "Stok Keluar"
+            } ${ing.name} (${newDelta > 0 ? `+${newDelta}` : newDelta} ${ing.unit} • ${parsed.data.location}): ${parsed.data.notes}`,
         })
         .eq("id", mov.journal_id);
     } else {
@@ -2466,11 +2465,11 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   const { data: ingredients } =
     ingredientIds.length > 0
       ? await admin
-          .from("ingredients")
-          .select("id, current_stock, unit_cost, storage_stock")
-          .eq("outlet_id", params.outletId)
-          .in("id", ingredientIds)
-          .is("deleted_at", null)
+        .from("ingredients")
+        .select("id, current_stock, unit_cost, storage_stock")
+        .eq("outlet_id", params.outletId)
+        .in("id", ingredientIds)
+        .is("deleted_at", null)
       : { data: [] };
 
   const ingMap = new Map(
@@ -2537,14 +2536,14 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
         (currentStorage.dapur ?? 0) >= qtyUsed
           ? currentStorage.gudang
           : Math.max(
-              0,
-              Number(
-                (
-                  currentStorage.gudang -
-                  (qtyUsed - (currentStorage.dapur ?? 0))
-                ).toFixed(3)
-              )
-            );
+            0,
+            Number(
+              (
+                currentStorage.gudang -
+                (qtyUsed - (currentStorage.dapur ?? 0))
+              ).toFixed(3)
+            )
+          );
 
       ing.current_stock = stockAfter;
       ing.storage_stock = {
@@ -2594,62 +2593,62 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
 
   const journalRows: Array<Record<string, unknown>> = params.isEntertain
     ? [
+      {
+        outlet_id: params.outletId,
+        journal_no: makeRefCode("JV-ENT"),
+        entry_date: entryDateWib,
+        description: `Entertain Order #${params.orderNo}${params.entertainReason ? ` — ${params.entertainReason}` : ""}`,
+        debit_account: "Catatan Entertain (Menu Gratis)",
+        credit_account: "Nilai Jual Komplimen (Non-Kas)",
+        amount: params.orderTotal,
+        source_type: "manual",
+        reference_id: params.orderNo,
+        created_by: params.actorUserId,
+      },
+    ]
+    : params.paymentMethod === "split" &&
+      typeof params.splitCashAmount === "number" &&
+      typeof params.splitQrisAmount === "number"
+      ? [
         {
           outlet_id: params.outletId,
-          journal_no: makeRefCode("JV-ENT"),
+          journal_no: makeRefCode("JV-POS"),
           entry_date: entryDateWib,
-          description: `Entertain Order #${params.orderNo}${params.entertainReason ? ` — ${params.entertainReason}` : ""}`,
-          debit_account: "Catatan Entertain (Menu Gratis)",
-          credit_account: "Nilai Jual Komplimen (Non-Kas)",
-          amount: params.orderTotal,
-          source_type: "manual",
+          description: `Penjualan Order #${params.orderNo} (SPLIT TUNAI)`,
+          debit_account: "Kas Tunai",
+          credit_account: "Pendapatan Penjualan",
+          amount: params.splitCashAmount,
+          source_type: "order_paid",
+          reference_id: params.orderNo,
+          created_by: params.actorUserId,
+        },
+        {
+          outlet_id: params.outletId,
+          journal_no: makeRefCode("JV-POS"),
+          entry_date: entryDateWib,
+          description: `Penjualan Order #${params.orderNo} (SPLIT QRIS)`,
+          debit_account: "Bank / Kas QRIS",
+          credit_account: "Pendapatan Penjualan",
+          amount: params.splitQrisAmount,
+          source_type: "order_paid",
           reference_id: params.orderNo,
           created_by: params.actorUserId,
         },
       ]
-    : params.paymentMethod === "split" &&
-        typeof params.splitCashAmount === "number" &&
-        typeof params.splitQrisAmount === "number"
-      ? [
-          {
-            outlet_id: params.outletId,
-            journal_no: makeRefCode("JV-POS"),
-            entry_date: entryDateWib,
-            description: `Penjualan Order #${params.orderNo} (SPLIT TUNAI)`,
-            debit_account: "Kas Tunai",
-            credit_account: "Pendapatan Penjualan",
-            amount: params.splitCashAmount,
-            source_type: "order_paid",
-            reference_id: params.orderNo,
-            created_by: params.actorUserId,
-          },
-          {
-            outlet_id: params.outletId,
-            journal_no: makeRefCode("JV-POS"),
-            entry_date: entryDateWib,
-            description: `Penjualan Order #${params.orderNo} (SPLIT QRIS)`,
-            debit_account: "Bank / Kas QRIS",
-            credit_account: "Pendapatan Penjualan",
-            amount: params.splitQrisAmount,
-            source_type: "order_paid",
-            reference_id: params.orderNo,
-            created_by: params.actorUserId,
-          },
-        ]
       : [
-          {
-            outlet_id: params.outletId,
-            journal_no: makeRefCode("JV-POS"),
-            entry_date: entryDateWib,
-            description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
-            debit_account: cashAccount,
-            credit_account: "Pendapatan Penjualan",
-            amount: params.orderTotal,
-            source_type: "order_paid",
-            reference_id: params.orderNo,
-            created_by: params.actorUserId,
-          },
-        ];
+        {
+          outlet_id: params.outletId,
+          journal_no: makeRefCode("JV-POS"),
+          entry_date: entryDateWib,
+          description: `Penjualan Order #${params.orderNo} (${params.paymentMethod.toUpperCase()})`,
+          debit_account: cashAccount,
+          credit_account: "Pendapatan Penjualan",
+          amount: params.orderTotal,
+          source_type: "order_paid",
+          reference_id: params.orderNo,
+          created_by: params.actorUserId,
+        },
+      ];
 
   if (totalOrderCogs > 0) {
     journalRows.push({
@@ -3136,12 +3135,12 @@ export async function submitBlindStockOpnameForStaff(
       typeof c.barQty === "number";
     const physicalQty = hasExplicitLocations
       ? Number(
-          (
-            (c.gudangQty ?? 0) +
-            (c.dapurQty ?? 0) +
-            (c.barQty ?? 0)
-          ).toFixed(3)
-        )
+        (
+          (c.gudangQty ?? 0) +
+          (c.dapurQty ?? 0) +
+          (c.barQty ?? 0)
+        ).toFixed(3)
+      )
       : Number(c.physicalQty.toFixed(3));
 
     const varianceQty = Number((physicalQty - systemQty).toFixed(3));
@@ -3155,10 +3154,10 @@ export async function submitBlindStockOpnameForStaff(
       physicalTotal: physicalQty,
       explicitBreakdown: hasExplicitLocations
         ? {
-            gudang: c.gudangQty ?? 0,
-            dapur: c.dapurQty ?? 0,
-            bar: c.barQty ?? 0,
-          }
+          gudang: c.gudangQty ?? 0,
+          dapur: c.dapurQty ?? 0,
+          bar: c.barQty ?? 0,
+        }
         : undefined,
     });
 
@@ -3465,25 +3464,25 @@ export async function getWastePageDataForStaff(
   const resolvedOutletId =
     (staff.role
       ? resolveWritableOutletId({
-          role: staff.role,
-          assignedOutletId: staff.outletId,
-          selectedOutletId: staff.selectedOutletId ?? null,
-        })
+        role: staff.role,
+        assignedOutletId: staff.outletId,
+        selectedOutletId: staff.selectedOutletId ?? null,
+      })
       : staff.outletId) ?? staff.outletId;
 
   const isOwner = staff.role === "owner";
   const [outletsRes, ingRes, wasteRes, journalsRes] = await Promise.all([
     isOwner
       ? admin
-          .from("outlets")
-          .select("id, name")
-          .is("deleted_at", null)
-          .order("created_at", { ascending: true })
+        .from("outlets")
+        .select("id, name")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true })
       : admin
-          .from("outlets")
-          .select("id, name")
-          .eq("id", resolvedOutletId)
-          .is("deleted_at", null),
+        .from("outlets")
+        .select("id, name")
+        .eq("id", resolvedOutletId)
+        .is("deleted_at", null),
     admin
       .from("ingredients")
       .select("*")
@@ -3564,10 +3563,10 @@ export async function recordWasteForStaff(
   const writableOutletId =
     (staff.role
       ? resolveWritableOutletId({
-          role: staff.role,
-          assignedOutletId: staff.outletId,
-          selectedOutletId: staff.selectedOutletId ?? null,
-        })
+        role: staff.role,
+        assignedOutletId: staff.outletId,
+        selectedOutletId: staff.selectedOutletId ?? null,
+      })
       : staff.outletId) ?? staff.outletId;
   const targetOutletId =
     parsed.data.outletId && staff.role === "owner"
@@ -4059,7 +4058,7 @@ export async function createPurchaseOrderAction(
   const resolvedDueDate = isImmediate
     ? null
     : parsed.data.dueDate?.trim() ||
-      (tempoDays > 0 ? computeDefaultDueDateWib(orderDateWib, tempoDays) : null);
+    (tempoDays > 0 ? computeDefaultDueDateWib(orderDateWib, tempoDays) : null);
 
   if (!isImmediate && !resolvedDueDate) {
     return {
@@ -4193,10 +4192,10 @@ export async function receivePurchaseOrderAction(input: {
 
   const rawPoPaymentType =
     typeof (po as Record<string, unknown>).payment_type === "string" &&
-    String((po as Record<string, unknown>).payment_type).trim().length > 0
+      String((po as Record<string, unknown>).payment_type).trim().length > 0
       ? String((po as Record<string, unknown>).payment_type).trim()
       : typeof (sup as Record<string, unknown> | null)?.payment_type === "string" &&
-          String((sup as Record<string, unknown>).payment_type).trim().length > 0
+        String((sup as Record<string, unknown>).payment_type).trim().length > 0
         ? String((sup as Record<string, unknown>).payment_type).trim()
         : String(sup?.payment_term ?? "Tunai");
 

@@ -1,5 +1,6 @@
 "use server";
 
+import ExcelJS from "exceljs";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { z } from "zod";
 import {
@@ -60,6 +61,8 @@ function formatCentralSchemaHint(message: string): string {
 function revalidateWarehousePaths(): void {
   revalidateTag("sidebar_badges");
   revalidatePath("/dashboard/gudang-umum");
+  revalidatePath("/dashboard/gudang-umum/min-stok");
+  revalidatePath("/dashboard/gudang-umum/restok-alert");
   revalidatePath("/dashboard/gudang-umum/kategori");
   revalidatePath("/dashboard/gudang-umum/supplier");
   revalidatePath("/dashboard/gudang-umum/po");
@@ -442,8 +445,16 @@ export async function getCentralCategoryMasterData(): Promise<CentralCategoryMas
   };
 }
 
-export async function getCentralWarehouseCatalogData(): Promise<CentralCatalogData> {
-  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+export async function getCentralWarehouseCatalogData(
+  requiredPermission:
+    | "gudang_umum"
+    | "gudang_min_stock"
+    | "gudang_restok_alert" = "gudang_umum"
+): Promise<CentralCatalogData> {
+  const staff = await requireStaffRole(
+    ["owner", "warehouse"],
+    requiredPermission
+  );
   const admin = createSupabaseAdminClient();
 
   const [initialCountRes, preMapRes] = await Promise.all([
@@ -1082,10 +1093,579 @@ export async function upsertCentralIngredientAction(
     });
   }
 
+  if (data.outletId) {
+    await ensureOutletIngredientMappedForCentral({
+      admin,
+      centralIngredient: {
+        id: String(inserted.id),
+        name: data.name,
+        category: catRow.name,
+        unit: data.unit,
+        min_stock: roundStockQty(data.minStock),
+        unit_cost: effectiveUnitCost,
+      },
+      outletId: data.outletId,
+      actorId: staff.userId,
+      actorName: staff.fullName,
+    });
+  }
+
   revalidateWarehousePaths();
   return {
     ok: true,
     message: `Barang "${data.name}" berhasil ditambahkan ke Gudang Umum.`,
+  };
+}
+
+export interface CentralImportExcelResult extends ActionResult {
+  importedCount?: number;
+  updatedCount?: number;
+  skippedErrors?: string[];
+}
+
+function readExcelCellText(cell: ExcelJS.Cell): string {
+  const val = cell.value;
+  if (val === null || val === undefined) return "";
+  if (typeof val === "object" && "result" in val) {
+    return String(val.result ?? "").trim();
+  }
+  if (typeof val === "object" && "text" in val) {
+    return String((val as { text?: unknown }).text ?? "").trim();
+  }
+  return String(val).trim();
+}
+
+function readExcelCellNumber(cell: ExcelJS.Cell): number {
+  const val = cell.value;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (val && typeof val === "object" && "result" in val) {
+    const resNum = Number(val.result ?? 0);
+    return Number.isFinite(resNum) ? resNum : 0;
+  }
+  const cleaned = readExcelCellText(cell)
+    .replace(/rp/gi, "")
+    .replace(/\s+/g, "")
+    .replace(/\./g, "")
+    .replace(/,/g, ".");
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export async function importCentralIngredientsFromExcelAction(
+  formData: FormData
+): Promise<CentralImportExcelResult> {
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_umum");
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return { ok: false, message: "Pilih file Excel (.xlsx) terlebih dahulu." };
+  }
+  if (!file.name.toLowerCase().endsWith(".xlsx")) {
+    return { ok: false, message: "Format file harus .xlsx sesuai template." };
+  }
+
+  const wb = new ExcelJS.Workbook();
+  try {
+    const arrBuf = await file.arrayBuffer();
+    await wb.xlsx.load(arrBuf);
+  } catch {
+    return {
+      ok: false,
+      message: "File Excel tidak bisa dibaca. Pastikan memakai template .xlsx resmi.",
+    };
+  }
+
+  const sheet = wb.worksheets[0];
+  if (!sheet) {
+    return { ok: false, message: "Sheet data di dalam file Excel kosong." };
+  }
+
+  let headerRowIdx = -1;
+  const colIndexByKey = new Map<string, number>();
+
+  for (let r = 1; r <= Math.min(15, sheet.rowCount); r += 1) {
+    const row = sheet.getRow(r);
+    const values: string[] = [];
+    for (let c = 1; c <= sheet.columnCount; c += 1) {
+      values.push(readExcelCellText(row.getCell(c)).toLowerCase());
+    }
+    if (values.some((v) => v.includes("nama barang"))) {
+      headerRowIdx = r;
+      values.forEach((v, idx) => {
+        const colNum = idx + 1;
+        if (v.includes("sku")) colIndexByKey.set("sku", colNum);
+        else if (v.includes("nama barang")) colIndexByKey.set("name", colNum);
+        else if (v.includes("kategori")) colIndexByKey.set("category", colNum);
+        else if (v.includes("satuan")) colIndexByKey.set("unit", colNum);
+        else if (v.includes("outlet")) colIndexByKey.set("outlet", colNum);
+        else if (v.includes("stok pusat")) colIndexByKey.set("stock", colNum);
+        else if (v.includes("min stok")) colIndexByKey.set("min_stock", colNum);
+        else if (v.includes("max stok")) colIndexByKey.set("max_stock", colNum);
+        else if (v.includes("harga beli")) colIndexByKey.set("purchase_price", colNum);
+        else if (v.includes("diskon")) colIndexByKey.set("discount", colNum);
+        else if (v.includes("ongkir")) colIndexByKey.set("shipping", colNum);
+        else if (v.includes("ppn")) colIndexByKey.set("ppn", colNum);
+        else if (v.includes("harga jual")) colIndexByKey.set("selling_price", colNum);
+        else if (v.includes("toleransi")) colIndexByKey.set("tolerance", colNum);
+        else if (v.includes("catatan")) colIndexByKey.set("notes", colNum);
+      });
+      break;
+    }
+  }
+
+  if (headerRowIdx < 1 || !colIndexByKey.has("name") || !colIndexByKey.has("category") || !colIndexByKey.has("unit")) {
+    return {
+      ok: false,
+      message:
+        "Header kolom Template Excel tidak dikenali. Download Template (.xlsx) terlebih dahulu lalu isi sesuai kolomnya.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const [catsRes, outletsRes, existingCentralRes, existingMapsRes] =
+    await Promise.all([
+      admin
+        .from("central_inventory_categories")
+        .select("id, name")
+        .is("deleted_at", null)
+        .eq("is_active", true),
+      admin
+        .from("outlets")
+        .select("id, name")
+        .is("deleted_at", null),
+      admin
+        .from("central_ingredients")
+        .select("id, sku, name, unit, current_stock")
+        .is("deleted_at", null),
+      admin
+        .from("central_outlet_item_mappings")
+        .select("central_ingredient_id, outlet_id")
+        .is("deleted_at", null)
+        .eq("is_active", true),
+    ]);
+
+  const categoryByName = new Map(
+    (catsRes.data ?? []).map((c) => [
+      String(c.name).trim().toLowerCase(),
+      { id: String(c.id), name: String(c.name) },
+    ])
+  );
+  const outletByName = new Map(
+    (outletsRes.data ?? []).map((o) => [
+      String(o.name).trim().toLowerCase(),
+      { id: String(o.id), name: String(o.name) },
+    ])
+  );
+  const mappedOutletByCentralId = new Map<string, string>();
+  for (const m of existingMapsRes.data ?? []) {
+    if (!mappedOutletByCentralId.has(String(m.central_ingredient_id))) {
+      mappedOutletByCentralId.set(
+        String(m.central_ingredient_id),
+        String(m.outlet_id)
+      );
+    }
+  }
+
+  const existingByKey = new Map<string, { id: string; current_stock: number }>();
+  const existingBySku = new Map<string, { id: string; current_stock: number }>();
+  for (const row of existingCentralRes.data ?? []) {
+    const oId = mappedOutletByCentralId.get(String(row.id)) ?? "UNMAPPED";
+    const key = `${String(row.name).trim().toLowerCase()}::${String(row.unit).trim().toLowerCase()}::${oId}`;
+    existingByKey.set(key, {
+      id: String(row.id),
+      current_stock: Number(row.current_stock ?? 0),
+    });
+    if (row.sku) {
+      existingBySku.set(String(row.sku).trim().toLowerCase(), {
+        id: String(row.id),
+        current_stock: Number(row.current_stock ?? 0),
+      });
+    }
+  }
+
+  let importedCount = 0;
+  let updatedCount = 0;
+  const skippedErrors: string[] = [];
+
+  for (let r = headerRowIdx + 1; r <= sheet.rowCount; r += 1) {
+    const row = sheet.getRow(r);
+    const name = readExcelCellText(row.getCell(colIndexByKey.get("name")!));
+    if (!name) continue;
+
+    const sku = colIndexByKey.has("sku")
+      ? readExcelCellText(row.getCell(colIndexByKey.get("sku")!))
+      : "";
+    const catNameRaw = readExcelCellText(
+      row.getCell(colIndexByKey.get("category")!)
+    );
+    const unitRaw = readExcelCellText(
+      row.getCell(colIndexByKey.get("unit")!)
+    ).toLowerCase();
+    const outletRaw = colIndexByKey.has("outlet")
+      ? readExcelCellText(row.getCell(colIndexByKey.get("outlet")!))
+      : "";
+
+    const catRow = categoryByName.get(catNameRaw.toLowerCase());
+    if (!catRow) {
+      skippedErrors.push(
+        `Baris ${r} (${name}): Kategori "${catNameRaw || "-"}" tidak ditemukan di Master Kategori Umum.`
+      );
+      continue;
+    }
+
+    const parsedUnit = unitEnumSchema.safeParse(unitRaw);
+    if (!parsedUnit.success) {
+      skippedErrors.push(
+        `Baris ${r} (${name}): Satuan "${unitRaw || "-"}" tidak valid.`
+      );
+      continue;
+    }
+
+    let resolvedOutletId: string | null = null;
+    if (
+      outletRaw &&
+      outletRaw !== "-" &&
+      !outletRaw.toLowerCase().includes("belum dipetakan")
+    ) {
+      const outletFound = outletByName.get(outletRaw.toLowerCase());
+      if (!outletFound) {
+        skippedErrors.push(
+          `Baris ${r} (${name}): Outlet "${outletRaw}" tidak ditemukan.`
+        );
+        continue;
+      }
+      resolvedOutletId = outletFound.id;
+    }
+
+    const initialStock = roundStockQty(
+      Math.max(
+        0,
+        colIndexByKey.has("stock")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("stock")!))
+          : 0
+      )
+    );
+    const minStock = roundStockQty(
+      Math.max(
+        0,
+        colIndexByKey.has("min_stock")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("min_stock")!))
+          : 0
+      )
+    );
+    const maxStock = roundStockQty(
+      Math.max(
+        0,
+        colIndexByKey.has("max_stock")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("max_stock")!))
+          : 0
+      )
+    );
+    const purchasePrice = Math.max(
+      0,
+      Math.round(
+        colIndexByKey.has("purchase_price")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("purchase_price")!))
+          : 0
+      )
+    );
+    const purchaseDiscount = Math.max(
+      0,
+      Math.round(
+        colIndexByKey.has("discount")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("discount")!))
+          : 0
+      )
+    );
+    const shippingCost = Math.max(
+      0,
+      Math.round(
+        colIndexByKey.has("shipping")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("shipping")!))
+          : 0
+      )
+    );
+    const ppnAmount = Math.max(
+      0,
+      Math.round(
+        colIndexByKey.has("ppn")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("ppn")!))
+          : 0
+      )
+    );
+    const sellingPrice = Math.max(
+      0,
+      Math.round(
+        colIndexByKey.has("selling_price")
+          ? readExcelCellNumber(row.getCell(colIndexByKey.get("selling_price")!))
+          : 0
+      )
+    );
+    const toleranceRaw = colIndexByKey.has("tolerance")
+      ? readExcelCellNumber(row.getCell(colIndexByKey.get("tolerance")!))
+      : 0;
+    const lossTolerancePercent = Math.max(
+      0,
+      Math.min(1000, Number(toleranceRaw.toFixed(2)))
+    );
+    const notesRaw = colIndexByKey.has("notes")
+      ? readExcelCellText(row.getCell(colIndexByKey.get("notes")!))
+      : "";
+    const notes = notesRaw === "-" ? null : notesRaw || null;
+
+    const effectiveUnitCost = calculateEffectiveUnitHpp({
+      purchasePrice,
+      purchaseDiscount,
+      shippingCost,
+      ppnAmount,
+    });
+
+    const matchByKey = existingByKey.get(
+      `${name.toLowerCase()}::${parsedUnit.data.toLowerCase()}::${resolvedOutletId ?? "UNMAPPED"}`
+    );
+    const matchBySku = sku ? existingBySku.get(sku.toLowerCase()) : undefined;
+    const targetMatch = matchBySku ?? matchByKey;
+
+    if (targetMatch) {
+      const { error: updErr } = await admin
+        .from("central_ingredients")
+        .update({
+          sku: sku || null,
+          name,
+          category_id: catRow.id,
+          category: catRow.name,
+          unit: parsedUnit.data,
+          current_stock: initialStock,
+          min_stock: minStock,
+          max_stock: maxStock,
+          unit_cost: effectiveUnitCost,
+          purchase_price: purchasePrice,
+          purchase_discount: purchaseDiscount,
+          shipping_cost: shippingCost,
+          ppn_amount: ppnAmount,
+          selling_price: sellingPrice,
+          loss_tolerance_percent: lossTolerancePercent,
+          notes,
+          updated_by: staff.userId,
+        })
+        .eq("id", targetMatch.id);
+
+      if (updErr) {
+        skippedErrors.push(`Baris ${r} (${name}): ${updErr.message}`);
+        continue;
+      }
+
+      if (resolvedOutletId) {
+        const nowIso = new Date().toISOString();
+        await admin
+          .from("central_outlet_item_mappings")
+          .update({ deleted_at: nowIso, is_active: false })
+          .eq("central_ingredient_id", targetMatch.id)
+          .neq("outlet_id", resolvedOutletId)
+          .is("deleted_at", null);
+        await ensureOutletIngredientMappedForCentral({
+          admin,
+          centralIngredient: {
+            id: targetMatch.id,
+            name,
+            category: catRow.name,
+            unit: parsedUnit.data,
+            min_stock: minStock,
+            unit_cost: effectiveUnitCost,
+          },
+          outletId: resolvedOutletId,
+          actorId: staff.userId,
+          actorName: staff.fullName,
+        });
+      }
+
+      if (initialStock !== targetMatch.current_stock) {
+        const delta = computeStockAfterDelta(
+          initialStock,
+          -targetMatch.current_stock
+        );
+        await admin.from("central_stock_movements").insert({
+          central_ingredient_id: targetMatch.id,
+          movement_type: "adjustment",
+          qty_delta: delta,
+          stock_before: targetMatch.current_stock,
+          stock_after: initialStock,
+          unit_cost: effectiveUnitCost,
+          total_cost: roundRupiah(Math.abs(delta) * effectiveUnitCost),
+          reference_type: "import_excel",
+          reference_no: makeCentralDocNo("IMP-CTR"),
+          notes: "Pembaruan data melalui Import Excel Gudang Umum",
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+        });
+      }
+
+      updatedCount += 1;
+    } else {
+      const { data: inserted, error: insErr } = await admin
+        .from("central_ingredients")
+        .insert({
+          sku: sku || null,
+          name,
+          category_id: catRow.id,
+          category: catRow.name,
+          unit: parsedUnit.data,
+          current_stock: initialStock,
+          min_stock: minStock,
+          max_stock: maxStock,
+          unit_cost: effectiveUnitCost,
+          purchase_price: purchasePrice,
+          purchase_discount: purchaseDiscount,
+          shipping_cost: shippingCost,
+          ppn_amount: ppnAmount,
+          selling_price: sellingPrice,
+          loss_tolerance_percent: lossTolerancePercent,
+          notes,
+          is_active: true,
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+          updated_by: staff.userId,
+        })
+        .select("id")
+        .single();
+
+      if (insErr || !inserted) {
+        skippedErrors.push(
+          `Baris ${r} (${name}): ${insErr?.message ?? "Gagal menyimpan barang."}`
+        );
+        continue;
+      }
+
+      if (initialStock > 0) {
+        await admin.from("central_stock_movements").insert({
+          central_ingredient_id: String(inserted.id),
+          movement_type: "initial_stock",
+          qty_delta: initialStock,
+          stock_before: 0,
+          stock_after: initialStock,
+          unit_cost: effectiveUnitCost,
+          total_cost: roundRupiah(initialStock * effectiveUnitCost),
+          reference_type: "import_excel",
+          reference_id: String(inserted.id),
+          reference_no: makeCentralDocNo("IMP-CTR"),
+          notes: "Stok awal via Import Excel Master Barang",
+          created_by: staff.userId,
+          created_by_name: staff.fullName,
+        });
+      }
+
+      if (resolvedOutletId) {
+        await ensureOutletIngredientMappedForCentral({
+          admin,
+          centralIngredient: {
+            id: String(inserted.id),
+            name,
+            category: catRow.name,
+            unit: parsedUnit.data,
+            min_stock: minStock,
+            unit_cost: effectiveUnitCost,
+          },
+          outletId: resolvedOutletId,
+          actorId: staff.userId,
+          actorName: staff.fullName,
+        });
+      }
+
+      existingByKey.set(
+        `${name.toLowerCase()}::${parsedUnit.data.toLowerCase()}::${resolvedOutletId ?? "UNMAPPED"}`,
+        { id: String(inserted.id), current_stock: initialStock }
+      );
+      if (sku) {
+        existingBySku.set(sku.toLowerCase(), {
+          id: String(inserted.id),
+          current_stock: initialStock,
+        });
+      }
+      importedCount += 1;
+    }
+  }
+
+  revalidateWarehousePaths();
+
+  if (importedCount === 0 && updatedCount === 0) {
+    return {
+      ok: false,
+      message:
+        skippedErrors[0] ?? "Tidak ada baris data valid yang dapat diimpor.",
+      importedCount,
+      updatedCount,
+      skippedErrors,
+    };
+  }
+
+  return {
+    ok: true,
+    message: `Import selesai: ${importedCount} barang baru ditambahkan, ${updatedCount} barang diperbarui${
+      skippedErrors.length > 0 ? `, ${skippedErrors.length} baris dilewati.` : "."
+    }`,
+    importedCount,
+    updatedCount,
+    skippedErrors,
+  };
+}
+
+const saveCentralMinStocksSchema = z.object({
+  updates: z
+    .array(
+      z.object({
+        centralIngredientId: z.string().uuid("ID barang pusat tidak valid."),
+        minStock: z.number().min(0, "Minimal stok tidak boleh negatif."),
+        maxStock: z.number().min(0, "Maksimal stok tidak boleh negatif.").optional(),
+      })
+    )
+    .min(1, "Minimal 1 baris harus diubah."),
+});
+
+export async function saveCentralMinStocksAction(
+  rawInput: z.infer<typeof saveCentralMinStocksSchema>
+): Promise<ActionResult> {
+  const staff = await requireStaffRole(
+    ["owner", "warehouse"],
+    "gudang_min_stock"
+  );
+  const parsed = saveCentralMinStocksSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ?? "Data minimal stok tidak valid.",
+    };
+  }
+
+  const admin = createSupabaseAdminClient();
+  const nowIso = new Date().toISOString();
+  for (const row of parsed.data.updates) {
+    const updatePayload: Record<string, unknown> = {
+      min_stock: roundStockQty(row.minStock),
+      updated_by: staff.userId,
+      updated_at: nowIso,
+    };
+    if (row.maxStock !== undefined) {
+      updatePayload.max_stock = roundStockQty(row.maxStock);
+    }
+
+    const { error } = await admin
+      .from("central_ingredients")
+      .update(updatePayload)
+      .eq("id", row.centralIngredientId)
+      .is("deleted_at", null);
+
+    if (error) {
+      return { ok: false, message: formatCentralSchemaHint(error.message) };
+    }
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message:
+      parsed.data.updates.length === 1
+        ? "Minimal stok Gudang Umum berhasil diperbarui."
+        : `${parsed.data.updates.length} minimal stok Gudang Umum berhasil diperbarui.`,
   };
 }
 
@@ -2059,6 +2639,66 @@ export async function payCentralPurchaseOrderAction(params: {
 
   revalidateWarehousePaths();
   return { ok: true, message: `PO ${po.po_no} berhasil ditandai Lunas.` };
+}
+
+const cancelCentralPoSchema = z.object({
+  poId: z.string().uuid("ID PO tidak valid."),
+  reason: z.string().trim().min(5, "Alasan pembatalan PO minimal 5 karakter.").max(250),
+});
+
+export async function cancelCentralPurchaseOrderAction(
+  rawInput: z.infer<typeof cancelCentralPoSchema>
+): Promise<ActionResult> {
+  const parsed = cancelCentralPoSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data pembatalan PO tidak valid.",
+    };
+  }
+
+  const staff = await requireStaffRole(["owner", "warehouse"], "gudang_po");
+  const admin = createSupabaseAdminClient();
+
+  const { data: po } = await admin
+    .from("central_purchase_orders")
+    .select("id, po_no, status, notes")
+    .eq("id", parsed.data.poId)
+    .maybeSingle();
+
+  if (!po) {
+    return { ok: false, message: "PO Gudang Umum tidak ditemukan." };
+  }
+  if (po.status !== "pending" && po.status !== "dikirim") {
+    return {
+      ok: false,
+      message:
+        "Hanya PO berstatus Pending / Dikirim (belum diterima barangnya) yang dapat dibatalkan.",
+    };
+  }
+
+  const cancelNote = `[Dibatalkan oleh ${staff.fullName}: ${parsed.data.reason}]`;
+  const mergedNotes = po.notes ? `${String(po.notes)} • ${cancelNote}` : cancelNote;
+
+  const { error } = await admin
+    .from("central_purchase_orders")
+    .update({
+      status: "cancelled",
+      notes: mergedNotes,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", parsed.data.poId)
+    .in("status", ["pending", "dikirim"]);
+
+  if (error) {
+    return { ok: false, message: formatCentralSchemaHint(error.message) };
+  }
+
+  revalidateWarehousePaths();
+  return {
+    ok: true,
+    message: `PO ${po.po_no} berhasil dibatalkan.`,
+  };
 }
 
 // ============================================================================

@@ -427,6 +427,14 @@ export function StaffSidebarShell({
           {
             href: "/dashboard/gudang-umum",
             label: "Master Barang & Pemetaan",
+          },
+          {
+            href: "/dashboard/gudang-umum/min-stok",
+            label: "Master Minimal Stok",
+          },
+          {
+            href: "/dashboard/gudang-umum/restok-alert",
+            label: "Restok Alert",
             badgeCount: badges.central_low_stock,
           },
           {
@@ -507,6 +515,14 @@ export function StaffSidebarShell({
             {
               href: "/dashboard/gudang-umum",
               label: "Master Barang & Pemetaan",
+            },
+            {
+              href: "/dashboard/gudang-umum/min-stok",
+              label: "Master Minimal Stok",
+            },
+            {
+              href: "/dashboard/gudang-umum/restok-alert",
+              label: "Restok Alert",
               badgeCount: badges.central_low_stock,
             },
             {
@@ -655,6 +671,14 @@ export function StaffSidebarShell({
           {
             href: "/dashboard/gudang-umum",
             label: "Master Barang & Pemetaan",
+          },
+          {
+            href: "/dashboard/gudang-umum/min-stok",
+            label: "Master Minimal Stok",
+          },
+          {
+            href: "/dashboard/gudang-umum/restok-alert",
+            label: "Restok Alert",
             badgeCount: badges.central_low_stock,
           },
           {
@@ -1520,6 +1544,7 @@ export function StaffSidebarShell({
 
           {(badges.pending_central_requests > 0 ||
             badges.incoming_central_transfers > 0) &&
+            (pathname.startsWith("/dashboard/gudang-umum") || isHoldingMode) &&
             pathname !== "/dashboard/gudang-umum/distribusi" &&
             hasUserPermission(
               staff.role,

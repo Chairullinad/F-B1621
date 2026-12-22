@@ -84,13 +84,13 @@ export async function getFinancialReportData(params?: {
   const customRange = parseWibDateRange(params?.startDate, params?.endDate);
   const periodBounds = customRange
     ? {
-        period: activePeriod,
-        label: customRange.label,
-        startIso: customRange.startIso,
-        endIso: customRange.endIso,
-        startDateWib: customRange.startDateWib,
-        endDateWib: customRange.endDateWib,
-      }
+      period: activePeriod,
+      label: customRange.label,
+      startIso: customRange.startIso,
+      endIso: customRange.endIso,
+      startDateWib: customRange.startDateWib,
+      endDateWib: customRange.endDateWib,
+    }
     : getWibPeriodBounds(activePeriod);
 
   const isOwner = staff.role === "owner";
@@ -227,35 +227,35 @@ export async function getFinancialReportData(params?: {
     wasteQuery,
     selectedOutletId === "ALL"
       ? admin
-          .from("central_ingredients")
-          .select(
-            "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
-          )
-          .is("deleted_at", null)
+        .from("central_ingredients")
+        .select(
+          "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+        )
+        .is("deleted_at", null)
       : admin
-          .from("central_ingredients")
-          .select(
-            "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
-          )
-          .is("deleted_at", null),
+        .from("central_ingredients")
+        .select(
+          "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+        )
+        .is("deleted_at", null),
     selectedOutletId === "ALL"
       ? admin
-          .from("central_suppliers")
-          .select("payable_balance")
-          .is("deleted_at", null)
+        .from("central_suppliers")
+        .select("payable_balance")
+        .is("deleted_at", null)
       : Promise.resolve({ data: [], error: null }),
     selectedOutletId === "ALL"
       ? (() => {
-          let cq = admin
-            .from("central_purchase_orders")
-            .select("total_amount, paid_amount, status");
-          if (periodBounds.startIso && periodBounds.endIso) {
-            cq = cq
-              .gte("created_at", periodBounds.startIso)
-              .lte("created_at", periodBounds.endIso);
-          }
-          return cq;
-        })()
+        let cq = admin
+          .from("central_purchase_orders")
+          .select("total_amount, paid_amount, status");
+        if (periodBounds.startIso && periodBounds.endIso) {
+          cq = cq
+            .gte("created_at", periodBounds.startIso)
+            .lte("created_at", periodBounds.endIso);
+        }
+        return cq;
+      })()
       : Promise.resolve({ data: [], error: null }),
   ]);
 
@@ -307,8 +307,8 @@ export async function getFinancialReportData(params?: {
         ? centralRows
         : resolvedIngredientsRows
       : resolvedIngredientsRows.some(
-            (r) => Number(r.loss_tolerance_percent ?? 0) > 0
-          )
+        (r) => Number(r.loss_tolerance_percent ?? 0) > 0
+      )
         ? resolvedIngredientsRows
         : centralRows;
 

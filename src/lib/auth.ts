@@ -121,8 +121,20 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
   {
     key: "gudang_umum",
     module: "Gudang Umum (Pusat)",
-    label: "Master Barang Gudang Umum (Min/Max & Toleransi %)",
-    description: "Mengelola master barang Gudang Pusat, min/max stok, toleransi rugi, & pemetaan outlet.",
+    label: "Master Barang & Pemetaan Outlet (Toleransi %)",
+    description: "Mengelola master barang Gudang Pusat, harga, toleransi rugi, & pemetaan outlet.",
+  },
+  {
+    key: "gudang_min_stock",
+    module: "Gudang Umum (Pusat)",
+    label: "Master Minimal Stok Gudang Umum",
+    description: "Mengatur batas minimal dan maksimal stok barang Gudang Umum (Pusat).",
+  },
+  {
+    key: "gudang_restok_alert",
+    module: "Gudang Umum (Pusat)",
+    label: "Restok Alert Gudang Umum",
+    description: "Memantau stok barang Gudang Umum yang berada di bawah batas minimal.",
   },
   {
     key: "gudang_kategori",
@@ -200,6 +212,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory_request: true,
     supplier_po: true,
     gudang_umum: true,
+    gudang_min_stock: true,
+    gudang_restok_alert: true,
     gudang_kategori: true,
     gudang_supplier: true,
     gudang_po: true,
@@ -228,6 +242,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_min_stock: false,
+    gudang_restok_alert: false,
     gudang_kategori: false,
     gudang_supplier: false,
     gudang_po: false,
@@ -256,6 +272,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory_request: false,
     supplier_po: false,
     gudang_umum: true,
+    gudang_min_stock: true,
+    gudang_restok_alert: true,
     gudang_kategori: true,
     gudang_supplier: true,
     gudang_po: true,
@@ -284,6 +302,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_min_stock: false,
+    gudang_restok_alert: false,
     gudang_kategori: false,
     gudang_supplier: false,
     gudang_po: false,
@@ -312,6 +332,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
     inventory_request: false,
     supplier_po: false,
     gudang_umum: false,
+    gudang_min_stock: false,
+    gudang_restok_alert: false,
     gudang_kategori: false,
     gudang_supplier: false,
     gudang_po: false,
@@ -350,6 +372,8 @@ const LEGACY_PERMISSION_FALLBACK: Partial<
   closing_so: "kasir",
   inventory_transfer: "inventory",
   inventory_request: "inventory",
+  gudang_min_stock: "gudang_umum",
+  gudang_restok_alert: "gudang_umum",
   gudang_kategori: "gudang_umum",
   gudang_supplier: "gudang_umum",
   gudang_po: "gudang_umum",
@@ -482,6 +506,18 @@ export function getRequiredPermissionForPathname(
     normalized.startsWith("/dashboard/waste/")
   ) {
     return "opname_waste";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/min-stok" ||
+    normalized.startsWith("/dashboard/gudang-umum/min-stok/")
+  ) {
+    return "gudang_min_stock";
+  }
+  if (
+    normalized === "/dashboard/gudang-umum/restok-alert" ||
+    normalized.startsWith("/dashboard/gudang-umum/restok-alert/")
+  ) {
+    return "gudang_restok_alert";
   }
   if (
     normalized === "/dashboard/gudang-umum/kategori" ||

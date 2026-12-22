@@ -13,6 +13,7 @@ import {
   Trash2,
   Truck,
   X,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { TablePagination } from "@/components/shared/table-pagination";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/supplier-po";
 import type { CentralSupplierRow } from "@/lib/types/database";
 import {
+  cancelCentralPurchaseOrderAction,
   createCentralPurchaseOrderAction,
   deleteCentralSupplierAction,
   payCentralPurchaseOrderAction,
@@ -55,6 +57,9 @@ export function CentralSupplierPoManager({
   const [supPage, setSupPage] = React.useState<number>(1);
   const [poPageSize, setPoPageSize] = React.useState<number>(5);
   const [poPage, setPoPage] = React.useState<number>(1);
+  const [poStatusFilter, setPoStatusFilter] = React.useState<
+    "all" | "pending" | "diterima" | "lunas" | "cancelled"
+  >("all");
   const [filterStartDate, setFilterStartDate] = React.useState<string>(
     initialData.activeStartDate
   );
@@ -120,6 +125,13 @@ export function CentralSupplierPoManager({
   const [payMethod, setPayMethod] = React.useState<"cash" | "transfer">(
     "transfer"
   );
+
+  // Modal Batalkan PO
+  const [cancelPoTarget, setCancelPoTarget] = React.useState<{
+    id: string;
+    poNo: string;
+  } | null>(null);
+  const [cancelPoReason, setCancelPoReason] = React.useState("");
 
   const todayWib = React.useMemo(() => toWibDateString(), []);
   const poSubtotal = React.useMemo(
@@ -307,19 +319,64 @@ export function CentralSupplierPoManager({
     });
   }
 
+  function handleConfirmCancelPo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cancelPoTarget) return;
+    startTransition(async () => {
+      const res = await cancelCentralPurchaseOrderAction({
+        poId: cancelPoTarget.id,
+        reason: cancelPoReason,
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      toast.success(res.message);
+      setCancelPoTarget(null);
+      setCancelPoReason("");
+      router.refresh();
+    });
+  }
+
+  const poCountsByStatus = React.useMemo(() => {
+    let pending = 0;
+    let diterima = 0;
+    let lunas = 0;
+    let cancelled = 0;
+    for (const po of initialData.purchaseOrders) {
+      if (po.status === "pending" || po.status === "dikirim") pending += 1;
+      else if (po.status === "diterima") diterima += 1;
+      else if (po.status === "lunas") lunas += 1;
+      else if (po.status === "cancelled") cancelled += 1;
+    }
+    return {
+      all: initialData.purchaseOrders.length,
+      pending,
+      diterima,
+      lunas,
+      cancelled,
+    };
+  }, [initialData.purchaseOrders]);
+
+  const filteredPos = React.useMemo(() => {
+    return initialData.purchaseOrders.filter((po) => {
+      if (poStatusFilter === "all") return true;
+      if (poStatusFilter === "pending") {
+        return po.status === "pending" || po.status === "dikirim";
+      }
+      return po.status === poStatusFilter;
+    });
+  }, [initialData.purchaseOrders, poStatusFilter]);
+
   if (!initialData.schemaReady) {
     return <CentralSchemaAlert message={initialData.schemaMessage} />;
   }
 
-  const totalPayable = initialData.suppliers.reduce(
-    (sum, s) => sum + Number(s.payable_balance ?? 0),
-    0
-  );
   const paginatedSuppliers = initialData.suppliers.slice(
     (supPage - 1) * supPageSize,
     supPage * supPageSize
   );
-  const paginatedPos = initialData.purchaseOrders.slice(
+  const paginatedPos = filteredPos.slice(
     (poPage - 1) * poPageSize,
     poPage * poPageSize
   );
@@ -399,26 +456,49 @@ export function CentralSupplierPoManager({
       </div>
 
       {/* Ringkasan */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs font-semibold text-slate-500">Total Supplier Aktif</div>
-          <div className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-slate-100">
-            {initialData.suppliers.length}
+      {mode === "suppliers" ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Total Supplier Aktif</div>
+            <div className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-slate-100">
+              {initialData.suppliers.length}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Kategori Master Supplier</div>
+            <div className="mt-1 text-2xl font-extrabold text-sky-700 dark:text-sky-400">
+              {initialData.categories.length}
+            </div>
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs font-semibold text-slate-500">Total PO Pusat</div>
-          <div className="mt-1 text-2xl font-extrabold text-sky-700 dark:text-sky-400">
-            {initialData.purchaseOrders.length}
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Total PO Pusat</div>
+            <div className="mt-1 text-2xl font-extrabold text-sky-700 dark:text-sky-400">
+              {poCountsByStatus.all}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Pending / Dikirim</div>
+            <div className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-slate-100">
+              {poCountsByStatus.pending}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Diterima (Tempo)</div>
+            <div className="mt-1 text-2xl font-extrabold text-amber-600 dark:text-amber-400">
+              {poCountsByStatus.diterima}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-500">Lunas / Selesai</div>
+            <div className="mt-1 text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+              {poCountsByStatus.lunas}
+            </div>
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-          <div className="text-xs font-semibold text-slate-500">Hutang Usaha Tempo</div>
-          <div className="mt-1 text-2xl font-extrabold text-rose-600 dark:text-rose-400">
-            {formatRupiah(totalPayable)}
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Switcher Tab (hanya saat mode === "all") */}
       {mode === "all" && (
@@ -453,10 +533,9 @@ export function CentralSupplierPoManager({
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-bold text-slate-500">
-                <th className="px-3 py-3">Supplier & Kategori</th>
-                <th className="px-3 py-3">Kontak & Alamat</th>
-                <th className="px-3 py-3">Jenis Pembayaran & Tempo</th>
-                <th className="px-3 py-3 text-right">Hutang Usaha</th>
+                <th className="px-3 py-3">Supplier &amp; Kategori</th>
+                <th className="px-3 py-3">Kontak &amp; Alamat</th>
+                <th className="px-3 py-3">Jenis Pembayaran &amp; Tempo</th>
                 <th className="px-3 py-3">Diinput Oleh</th>
                 <th className="px-3 py-3 text-right">Aksi</th>
               </tr>
@@ -464,7 +543,7 @@ export function CentralSupplierPoManager({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {paginatedSuppliers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                  <td colSpan={5} className="py-10 text-center text-slate-400">
                     Belum ada Master Supplier Umum.
                   </td>
                 </tr>
@@ -500,9 +579,6 @@ export function CentralSupplierPoManager({
                           {sup.tempo_due_notes}
                         </div>
                       )}
-                    </td>
-                    <td className="px-3 py-3 text-right font-extrabold text-rose-600">
-                      {formatRupiah(sup.payable_balance)}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-500">
                       <div>{sup.created_by_name ?? "Owner"}</div>
@@ -547,44 +623,74 @@ export function CentralSupplierPoManager({
         </div>
       ) : (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 overflow-x-auto">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="date"
-              value={filterStartDate}
-              onChange={(e) => setFilterStartDate(e.target.value)}
-              className="min-h-[44px] w-40 text-xs"
-            />
-            <span className="text-xs text-slate-400">s/d</span>
-            <Input
-              type="date"
-              value={filterEndDate}
-              onChange={(e) => setFilterEndDate(e.target.value)}
-              className="min-h-[44px] w-40 text-xs"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => applyPoDateFilter(filterStartDate, filterEndDate)}
-              className="min-h-[44px] text-xs font-bold"
-            >
-              Terapkan Tanggal
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => applyPoDateFilter(todayWib, todayWib)}
-              className="min-h-[44px] text-xs font-bold"
-            >
-              Hari Ini
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => applyPoDateFilter("", "", true)}
-              className="min-h-[44px] text-xs font-bold text-slate-600"
-            >
-              Tampilkan Semua
-            </Button>
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+            <div className="inline-flex flex-wrap rounded-xl bg-slate-100 dark:bg-slate-800 p-1 gap-1">
+              {(
+                [
+                  { key: "all", label: `Semua (${poCountsByStatus.all})` },
+                  { key: "pending", label: `Pending (${poCountsByStatus.pending})` },
+                  { key: "diterima", label: `Diterima (${poCountsByStatus.diterima})` },
+                  { key: "lunas", label: `Lunas / Selesai (${poCountsByStatus.lunas})` },
+                  { key: "cancelled", label: `Dibatalkan (${poCountsByStatus.cancelled})` },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.key}
+                  type="button"
+                  onClick={() => {
+                    setPoStatusFilter(st.key);
+                    setPoPage(1);
+                  }}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-bold transition ${
+                    poStatusFilter === st.key
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="date"
+                value={filterStartDate}
+                onChange={(e) => setFilterStartDate(e.target.value)}
+                className="min-h-[42px] w-36 text-xs"
+              />
+              <span className="text-xs text-slate-400">s/d</span>
+              <Input
+                type="date"
+                value={filterEndDate}
+                onChange={(e) => setFilterEndDate(e.target.value)}
+                className="min-h-[42px] w-36 text-xs"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => applyPoDateFilter(filterStartDate, filterEndDate)}
+                className="min-h-[42px] text-xs font-bold"
+              >
+                Terapkan Tanggal
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => applyPoDateFilter(todayWib, todayWib)}
+                className="min-h-[42px] text-xs font-bold"
+              >
+                Hari Ini
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => applyPoDateFilter("", "", true)}
+                className="min-h-[42px] text-xs font-bold text-slate-600"
+              >
+                Semua Tanggal
+              </Button>
+            </div>
           </div>
           <table className="w-full border-collapse text-left text-xs sm:text-sm">
             <thead>
@@ -655,10 +761,16 @@ export function CentralSupplierPoManager({
                               ? "bg-emerald-50 text-emerald-700"
                               : po.status === "diterima"
                                 ? "bg-amber-50 text-amber-800"
-                                : "bg-sky-50 text-sky-700"
+                                : po.status === "cancelled"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : "bg-sky-50 text-sky-700"
                           }`}
                         >
-                          {po.status.toUpperCase()}
+                          {po.status === "cancelled"
+                            ? "DIBATALKAN"
+                            : po.status === "lunas"
+                              ? "LUNAS / SELESAI"
+                              : po.status.toUpperCase()}
                         </span>
                         {po.due_date && (
                           <div
@@ -683,19 +795,40 @@ export function CentralSupplierPoManager({
                             {formatDateTimeWIB(po.received_at)})
                           </div>
                         )}
+                        {po.notes && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {po.notes}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right">
                         {po.status === "pending" || po.status === "dikirim" ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={isPending}
-                            onClick={() => handleReceivePo(po.id)}
-                            className="min-h-[40px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
-                          >
-                            <Truck className="h-3.5 w-3.5" />
-                            Terima Barang
-                          </Button>
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isPending}
+                              onClick={() => handleReceivePo(po.id)}
+                              className="min-h-[40px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                            >
+                              <Truck className="h-3.5 w-3.5" />
+                              Terima Barang
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isPending}
+                              onClick={() => {
+                                setCancelPoTarget({ id: po.id, poNo: po.po_no });
+                                setCancelPoReason("");
+                              }}
+                              className="min-h-[40px] gap-1 border-rose-300 text-rose-600 hover:bg-rose-50 font-bold text-xs"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Batalkan PO
+                            </Button>
+                          </div>
                         ) : po.status === "diterima" ? (
                           <Button
                             type="button"
@@ -707,6 +840,11 @@ export function CentralSupplierPoManager({
                             <CreditCard className="h-3.5 w-3.5" />
                             Lunasi Tempo
                           </Button>
+                        ) : po.status === "cancelled" ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-600">
+                            <XCircle className="h-4 w-4" />
+                            Dibatalkan
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600">
                             <CheckCircle2 className="h-4 w-4" />
@@ -721,7 +859,7 @@ export function CentralSupplierPoManager({
             </tbody>
           </table>
           <TablePagination
-            totalItems={initialData.purchaseOrders.length}
+            totalItems={filteredPos.length}
             pageSize={poPageSize}
             onPageSizeChange={setPoPageSize}
             currentPage={poPage}
@@ -1282,6 +1420,46 @@ export function CentralSupplierPoManager({
                 Konfirmasi Lunas
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Batalkan PO */}
+      {cancelPoTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4">
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+              Batalkan Purchase Order {cancelPoTarget.poNo}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Hanya PO yang belum diterima barangnya yang dapat dibatalkan. Stok Gudang Umum tidak berubah.
+            </p>
+            <form onSubmit={handleConfirmCancelPo} className="space-y-3">
+              <Input
+                value={cancelPoReason}
+                onChange={(e) => setCancelPoReason(e.target.value)}
+                placeholder="Alasan pembatalan PO (wajib minimal 5 karakter)..."
+                className="min-h-[44px]"
+                required
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCancelPoTarget(null)}
+                  className="min-h-[44px]"
+                >
+                  Tutup
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isPending}
+                  className="min-h-[44px] bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                >
+                  Konfirmasi Batalkan PO
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

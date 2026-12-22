@@ -143,16 +143,18 @@ export async function buildCentralCatalogExcelBuffer(params: {
   const s1 = wb.addWorksheet("Master Barang & HPP");
   addBannerAndHeader(
     s1,
-    "MASTER BARANG GUDANG UMUM — RINCIAN HPP, MARGIN & STOK",
-    `Diekspor pada ${formatDateTimeWIB(new Date().toISOString())} (Formula HPP = Harga Beli - Diskon + Ongkir + PPN; Margin = Harga Jual - HPP)`,
+    "MASTER BARANG GUDANG UMUM — DATA BARANG, OUTLET & HPP",
+    `Diekspor pada ${formatDateTimeWIB(new Date().toISOString())} (Aturan 1 Baris = 1 Outlet | Formula HPP = Harga Beli - Diskon + Ongkir + PPN)`,
     [
       "No",
       "SKU",
       "Nama Barang",
       "Kategori Umum",
       "Satuan",
+      "Outlet Tujuan",
       "Stok Pusat",
       "Min Stok",
+      "Max Stok",
       "Harga Beli (Rp)",
       "Diskon (Rp)",
       "Ongkir (Rp)",
@@ -161,18 +163,19 @@ export async function buildCentralCatalogExcelBuffer(params: {
       "Harga Jual (Rp)",
       "Margin (Rp)",
       "Margin (%)",
+      "Toleransi Untung (%)",
       "Nilai Aset Stok (Rp)",
-      "Outlet Terpetakan",
+      "Catatan",
       "User Input",
       "Waktu Input (WIB)",
     ]
   );
 
-  const outletNamesByCentral = new Map<string, string[]>();
+  const outletNameByCentral = new Map<string, string>();
   for (const m of params.mappings) {
-    const list = outletNamesByCentral.get(m.central_ingredient_id) ?? [];
-    list.push(`${m.outlet_name} (${m.outlet_stock})`);
-    outletNamesByCentral.set(m.central_ingredient_id, list);
+    if (!outletNameByCentral.has(m.central_ingredient_id)) {
+      outletNameByCentral.set(m.central_ingredient_id, m.outlet_name);
+    }
   }
 
   params.ingredients.forEach((item, idx) => {
@@ -200,29 +203,32 @@ export async function buildCentralCatalogExcelBuffer(params: {
       item.name,
       item.category,
       item.unit,
+      outletNameByCentral.get(item.id) ?? "Belum Dipetakan",
       Number(item.current_stock),
       Number(item.min_stock),
+      Number(item.max_stock ?? 0),
       buyPrice,
       disc,
       ship,
       ppn,
-      { formula: `MAX(0,H${rNum}-I${rNum}+J${rNum}+K${rNum})`, result: hpp },
+      { formula: `MAX(0,J${rNum}-K${rNum}+L${rNum}+M${rNum})`, result: hpp },
       sellPrice,
-      { formula: `M${rNum}-L${rNum}`, result: margin.marginAmount },
+      { formula: `O${rNum}-N${rNum}`, result: margin.marginAmount },
       {
-        formula: `IF(M${rNum}>0,(M${rNum}-L${rNum})/M${rNum},0)`,
+        formula: `IF(O${rNum}>0,(O${rNum}-N${rNum})/O${rNum},0)`,
         result: margin.sellingPrice > 0 ? margin.marginPercent / 100 : 0,
       },
-      { formula: `F${rNum}*L${rNum}`, result: assetVal },
-      (outletNamesByCentral.get(item.id) ?? []).join(", ") || "Belum dipetakan",
+      Number(item.loss_tolerance_percent ?? 0) / 100,
+      { formula: `G${rNum}*N${rNum}`, result: assetVal },
+      item.notes ?? "-",
       item.created_by_name ?? "Owner / Gudang",
       formatDateTimeWIB(item.created_at),
     ]);
 
     formatDataRow(row, {
-      qtyCols: [6, 7],
-      currencyCols: [8, 9, 10, 11, 12, 13, 14, 16],
-      pctCols: [15],
+      qtyCols: [7, 8, 9],
+      currencyCols: [10, 11, 12, 13, 14, 15, 16, 19],
+      pctCols: [17, 18],
     });
   });
   autoFitSheet(s1);
@@ -231,7 +237,7 @@ export async function buildCentralCatalogExcelBuffer(params: {
   addBannerAndHeader(
     s2,
     "PEMETAAN BARANG GUDANG UMUM KE OUTLET",
-    `Total ${params.mappings.length} relasi aktif`,
+    `Total ${params.mappings.length} relasi aktif (1 Barang = 1 Outlet)`,
     ["No", "Nama Barang Pusat", "Satuan", "Outlet Tujuan", "Stok di Outlet", "Dipetakan Oleh", "Waktu (WIB)"]
   );
   const centralNameMap = new Map(
@@ -251,6 +257,106 @@ export async function buildCentralCatalogExcelBuffer(params: {
     formatDataRow(row, { qtyCols: [5] });
   });
   autoFitSheet(s2);
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+export async function buildCentralImportTemplateExcelBuffer(params: {
+  categories: ReadonlyArray<{ name: string }>;
+  outlets: ReadonlyArray<{ name: string }>;
+}): Promise<Buffer> {
+  const wb = createStyledWorkbook();
+  const sheet = wb.addWorksheet("Template Import Barang");
+  const sampleCategory = params.categories[0]?.name ?? "Bahan Umum";
+  const sampleOutlet = params.outlets[0]?.name ?? "";
+
+  addBannerAndHeader(
+    sheet,
+    "TEMPLATE IMPORT MASTER BARANG GUDANG UMUM (1 BARIS = 1 OUTLET)",
+    "Isi mulai baris ke-5. Kolom bertanda * wajib diisi. Hapus atau timpa 2 baris contoh di bawah sebelum mengunggah file.",
+    [
+      "SKU",
+      "Nama Barang *",
+      "Kategori Umum *",
+      "Satuan *",
+      "Outlet Tujuan (1 Barang = 1 Outlet)",
+      "Stok Pusat",
+      "Min Stok",
+      "Max Stok",
+      "Harga Beli (Rp)",
+      "Diskon (Rp)",
+      "Ongkir (Rp)",
+      "PPN (Rp)",
+      "Harga Jual (Rp)",
+      "Toleransi Untung (%)",
+      "Catatan",
+    ]
+  );
+
+  const example1 = sheet.addRow([
+    "BRG-001",
+    "Contoh Susu UHT Full Cream",
+    sampleCategory,
+    "liter",
+    sampleOutlet,
+    20,
+    5,
+    50,
+    18000,
+    0,
+    0,
+    0,
+    25000,
+    20,
+    "Contoh baris 1 - silakan ubah atau hapus",
+  ]);
+  formatDataRow(example1, {
+    qtyCols: [6, 7, 8],
+    currencyCols: [9, 10, 11, 12, 13],
+  });
+
+  const example2 = sheet.addRow([
+    "",
+    "Contoh Gula Aren Cair",
+    sampleCategory,
+    "kg",
+    "",
+    10,
+    3,
+    30,
+    32000,
+    0,
+    0,
+    0,
+    45000,
+    25,
+    "Contoh baris 2 tanpa outlet - silakan ubah atau hapus",
+  ]);
+  formatDataRow(example2, {
+    qtyCols: [6, 7, 8],
+    currencyCols: [9, 10, 11, 12, 13],
+  });
+
+  autoFitSheet(sheet);
+
+  const refSheet = wb.addWorksheet("Referensi Kategori & Outlet");
+  addBannerAndHeader(
+    refSheet,
+    "REFERENSI NILAI VALID UNTUK IMPORT MASTER BARANG",
+    "Gunakan penulisan persis dari kolom di bawah saat mengisi Template Import Barang.",
+    ["Kategori Umum Tersedia", "Satuan Valid", "Nama Outlet Aktif"]
+  );
+  const units = ["kg", "gram", "liter", "ml", "pcs", "porsi", "pack", "dus", "botol", "kaleng"];
+  const maxRows = Math.max(params.categories.length, units.length, params.outlets.length);
+  for (let i = 0; i < maxRows; i += 1) {
+    const r = refSheet.addRow([
+      params.categories[i]?.name ?? "",
+      units[i] ?? "",
+      params.outlets[i]?.name ?? "",
+    ]);
+    formatDataRow(r);
+  }
+  autoFitSheet(refSheet);
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
@@ -276,7 +382,6 @@ export async function buildCentralSupplierPoExcelBuffer(params: {
       "Jenis Pembayaran",
       "Tempo (Hari)",
       "Catatan Tempo",
-      "Hutang Usaha (Rp)",
       "User Input",
       "Waktu Input (WIB)",
     ]
@@ -292,11 +397,10 @@ export async function buildCentralSupplierPoExcelBuffer(params: {
       sup.payment_type,
       sup.default_tempo_days,
       sup.tempo_due_notes ?? "-",
-      Number(sup.payable_balance ?? 0),
       sup.created_by_name ?? "Owner",
       formatDateTimeWIB(sup.created_at),
     ]);
-    formatDataRow(row, { qtyCols: [8], currencyCols: [10] });
+    formatDataRow(row, { qtyCols: [8] });
   });
   autoFitSheet(s1);
 

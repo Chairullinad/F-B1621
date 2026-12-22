@@ -39,6 +39,8 @@ export type PermissionKey =
   | "inventory_request"
   | "supplier_po"
   | "gudang_umum"
+  | "gudang_min_stock"
+  | "gudang_restok_alert"
   | "gudang_kategori"
   | "gudang_supplier"
   | "gudang_po"

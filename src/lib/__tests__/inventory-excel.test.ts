@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
 import {
   buildCentralCatalogExcelBuffer,
+  buildCentralImportTemplateExcelBuffer,
   buildCentralSupplierPoExcelBuffer,
   buildDistributionExcelBuffer,
   buildOpnameExcelBuffer,
@@ -23,12 +24,14 @@ describe("src/lib/inventory-excel.ts", () => {
           unit: "kg",
           current_stock: 15,
           min_stock: 5,
+          max_stock: 30,
           unit_cost: 127000,
           purchase_price: 120000,
           purchase_discount: 5000,
           shipping_cost: 2000,
           ppn_amount: 10000,
           selling_price: 160000,
+          loss_tolerance_percent: 20,
           notes: null,
           is_active: true,
           created_by: "u1",
@@ -57,17 +60,29 @@ describe("src/lib/inventory-excel.ts", () => {
     assert.ok(sheet);
     const row5 = sheet.getRow(5);
     assert.equal(row5.getCell(3).value, "Biji Kopi Arabika");
-    assert.equal(row5.getCell(8).value, 120000); // Harga Beli
-    assert.equal(row5.getCell(9).value, 5000); // Diskon
-    assert.equal(row5.getCell(10).value, 2000); // Ongkir
-    assert.equal(row5.getCell(11).value, 10000); // PPN
-    const hppCell = row5.getCell(12).value as { formula?: string; result?: number };
-    assert.equal(hppCell.formula, "MAX(0,H5-I5+J5+K5)");
+    assert.equal(row5.getCell(6).value, "Latte Space"); // Outlet Tujuan (1:1)
+    assert.equal(row5.getCell(10).value, 120000); // Harga Beli
+    assert.equal(row5.getCell(11).value, 5000); // Diskon
+    assert.equal(row5.getCell(12).value, 2000); // Ongkir
+    assert.equal(row5.getCell(13).value, 10000); // PPN
+    const hppCell = row5.getCell(14).value as { formula?: string; result?: number };
+    assert.equal(hppCell.formula, "MAX(0,J5-K5+L5+M5)");
     assert.equal(hppCell.result, 127000);
-    assert.equal(row5.getCell(13).value, 160000); // Harga Jual
-    const marginCell = row5.getCell(14).value as { formula?: string; result?: number };
-    assert.equal(marginCell.formula, "M5-L5");
+    assert.equal(row5.getCell(15).value, 160000); // Harga Jual
+    const marginCell = row5.getCell(16).value as { formula?: string; result?: number };
+    assert.equal(marginCell.formula, "O5-N5");
     assert.equal(marginCell.result, 33000);
+
+    const tplBuf = await buildCentralImportTemplateExcelBuffer({
+      categories: [{ name: "Bahan Bar & Minuman" }],
+      outlets: [{ name: "LATTE SPACE" }],
+    });
+    const tplWb = new ExcelJS.Workbook();
+    await tplWb.xlsx.load(new Uint8Array(tplBuf) as unknown as ExcelJS.Buffer);
+    assert.equal(tplWb.worksheets.length, 2);
+    const tplSheet = tplWb.getWorksheet("Template Import Barang");
+    assert.ok(tplSheet);
+    assert.equal(tplSheet.getRow(4).getCell(2).value, "Nama Barang *");
   });
 
   it("membentuk workbook Supplier/PO, Mutasi/Request, SO, Kartu Stok, dan Outlet Lengkap tanpa error", async () => {
