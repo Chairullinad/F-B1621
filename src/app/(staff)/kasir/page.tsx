@@ -1,12 +1,7 @@
 import { redirect } from "next/navigation";
 import { OperationalTabsShell } from "@/components/cashier/operational-tabs-shell";
-import { hasUserPermission } from "@/lib/auth";
 import { requireStaffRole } from "@/server/auth";
 import { getCashierWorkspaceData } from "@/server/cashier";
-import {
-  getKitchenWorkspaceData,
-  getWaiterWorkspaceData,
-} from "@/server/kitchen-waiter";
 
 export const dynamic = "force-dynamic";
 
@@ -19,42 +14,26 @@ export default async function KasirPage({
   if (tab === "shift") {
     redirect("/closing-shift");
   }
+  if (tab === "kitchen" || tab === "dapur") {
+    redirect("/dapur");
+  }
+  if (tab === "antar") {
+    redirect("/antar");
+  }
 
-  const staff = await requireStaffRole(["owner", "cashier"], "kasir");
-
-  const canAccessKitchen = hasUserPermission(
-    staff.role,
-    staff.customPermissions,
-    "dapur"
-  );
-  const canAccessWaiter = hasUserPermission(
-    staff.role,
-    staff.customPermissions,
-    "antar"
-  );
-
-  const initialTab =
-    (tab === "kitchen" || tab === "dapur") && canAccessKitchen
-      ? "kitchen"
-      : tab === "antar" && canAccessWaiter
-        ? "antar"
-        : "kasir";
+  await requireStaffRole(["owner", "cashier"], "kasir");
 
   const initialCashierTab =
     tab === "history" || tab === "riwayat" ? "history" : "pending";
 
-  const [cashierData, kitchenData, waiterData] = await Promise.all([
-    getCashierWorkspaceData(),
-    canAccessKitchen ? getKitchenWorkspaceData() : Promise.resolve(null),
-    canAccessWaiter ? getWaiterWorkspaceData() : Promise.resolve(null),
-  ]);
+  const cashierData = await getCashierWorkspaceData();
 
   return (
     <OperationalTabsShell
       cashierData={cashierData}
-      kitchenData={kitchenData}
-      waiterData={waiterData}
-      initialTab={initialTab}
+      kitchenData={null}
+      waiterData={null}
+      initialTab="kasir"
       initialCashierTab={initialCashierTab}
       initialOrderId={orderId ?? null}
     />

@@ -21,6 +21,7 @@ interface PublicProfileShellProps {
 
 const PUBLIC_NAV_ITEMS = [
   { href: "/", label: "Profil & Cabang" },
+  { href: "/demo", label: "Demo Aplikasi" },
   { href: "/faq", label: "FAQ" },
   { href: "/ketentuan-refund", label: "Ketentuan Refund" },
   { href: "/syarat-ketentuan", label: "Syarat & Ketentuan" },

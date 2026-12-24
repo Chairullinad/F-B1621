@@ -17,6 +17,7 @@ import {
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   pickCashierPrinterStation,
+  summarizeShiftBookkeepingEntries,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
 } from "../shift-closing.ts";
@@ -531,5 +532,77 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(multiExpenses.dailyGroups[1]?.entryDate, "2026-12-13");
     assert.equal(multiExpenses.dailyGroups[1]?.dailySubtotal, 22000);
     assert.equal(multiExpenses.categorySummary.length, 2);
+  });
+
+  it("memisahkan pembukuan tunai vs transfer serta menyinkronkannya ke ekspektasi kas laci", () => {
+    const breakdown = summarizeShiftBookkeepingEntries([
+      {
+        id: "bk-1",
+        journalNo: "JV-IN-1",
+        entryDate: "2026-12-23",
+        direction: "income",
+        method: "cash",
+        category: "Reservasi / Event",
+        description: "DP Event Tunai",
+        amount: 150000,
+        createdAt: "2026-12-23T04:00:00.000Z",
+        actorName: "Kasir A",
+      },
+      {
+        id: "bk-2",
+        journalNo: "JV-IN-2",
+        entryDate: "2026-12-23",
+        direction: "income",
+        method: "transfer",
+        category: "Reservasi / Event",
+        description: "Pelunasan Event TF",
+        amount: 350000,
+        createdAt: "2026-12-23T04:30:00.000Z",
+        actorName: "Kasir A",
+      },
+      {
+        id: "bk-3",
+        journalNo: "JV-OUT-1",
+        entryDate: "2026-12-23",
+        direction: "expense",
+        method: "cash",
+        category: "Operasional Floor/Kasir",
+        description: "Galon Air",
+        amount: 20000,
+        createdAt: "2026-12-23T05:00:00.000Z",
+        actorName: "Kasir A",
+      },
+      {
+        id: "bk-4",
+        journalNo: "JV-TF-1",
+        entryDate: "2026-12-23",
+        direction: "expense",
+        method: "transfer",
+        category: "Listrik, Air & Gas",
+        description: "Token Listrik",
+        amount: 200000,
+        createdAt: "2026-12-23T06:00:00.000Z",
+        actorName: "Owner",
+      },
+    ]);
+
+    assert.equal(breakdown.totalCashIncome, 150000);
+    assert.equal(breakdown.totalTransferIncome, 350000);
+    assert.equal(breakdown.totalCashExpense, 20000);
+    assert.equal(breakdown.totalTransferExpense, 200000);
+
+    const summary = calculateShiftCashSummary({
+      openingCash: 100000,
+      cashRevenue: 500000,
+      cashRefundTotal: 0,
+      incomes: [],
+      expenses: [],
+      bookkeepingCashInTotal: breakdown.totalCashIncome,
+      bookkeepingCashOutTotal: breakdown.totalCashExpense,
+    });
+
+    // 100.000 + 500.000 + 150.000 - 20.000 = 730.000 (TF non-laci tidak mengubah laci)
+    assert.equal(summary.expectedClosingCash, 730000);
+    assert.equal(summary.cashDifference, 0);
   });
 });

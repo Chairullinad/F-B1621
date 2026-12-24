@@ -11,6 +11,14 @@ import {
 } from "@/lib/shift-closing";
 import type { ShiftTransactionMetrics } from "@/server/cashier-shift";
 
+interface ClosingShiftReceiptBookkeepingItem {
+  id: string;
+  journalNo?: string;
+  category: string;
+  description: string;
+  amount: number;
+}
+
 interface ClosingShiftReceiptPreviewProps {
   outletName: string;
   outletAddress: string | null;
@@ -26,6 +34,9 @@ interface ClosingShiftReceiptPreviewProps {
   closingNotes: string;
   incomes: ReadonlyArray<ShiftCashAdjustmentItem>;
   expenses: ReadonlyArray<ShiftCashAdjustmentItem>;
+  bookkeepingCashInEntries?: ReadonlyArray<ClosingShiftReceiptBookkeepingItem>;
+  bookkeepingCashOutEntries?: ReadonlyArray<ClosingShiftReceiptBookkeepingItem>;
+  transferIncomeEntries?: ReadonlyArray<ClosingShiftReceiptBookkeepingItem>;
   transferEntries: ReadonlyArray<TransferBookkeepingEntryView>;
   metrics: ShiftTransactionMetrics;
 }
@@ -45,6 +56,9 @@ export function ClosingShiftReceiptPreview({
   closingNotes,
   incomes,
   expenses,
+  bookkeepingCashInEntries = [],
+  bookkeepingCashOutEntries = [],
+  transferIncomeEntries = [],
   transferEntries,
   metrics,
 }: ClosingShiftReceiptPreviewProps) {
@@ -53,6 +67,18 @@ export function ClosingShiftReceiptPreview({
     [expenses]
   );
 
+  const totalBookkeepingCashIn = React.useMemo(
+    () => bookkeepingCashInEntries.reduce((sum, item) => sum + item.amount, 0),
+    [bookkeepingCashInEntries]
+  );
+  const totalBookkeepingCashOut = React.useMemo(
+    () => bookkeepingCashOutEntries.reduce((sum, item) => sum + item.amount, 0),
+    [bookkeepingCashOutEntries]
+  );
+  const totalTransferIncomes = React.useMemo(
+    () => transferIncomeEntries.reduce((sum, item) => sum + item.amount, 0),
+    [transferIncomeEntries]
+  );
   const totalTransferExpenses = React.useMemo(
     () => transferEntries.reduce((sum, item) => sum + item.amount, 0),
     [transferEntries]
@@ -114,10 +140,27 @@ export function ClosingShiftReceiptPreview({
           <span>(+) Pemasukan Kas Shift ({incomes.length}x):</span>
           <span>{formatRupiah(totalIncomes)}</span>
         </div>
+        {bookkeepingCashInEntries.length > 0 && (
+          <div className="flex justify-between">
+            <span>
+              (+) Pembukuan Masuk Tunai ({bookkeepingCashInEntries.length}x):
+            </span>
+            <span>+{formatRupiah(totalBookkeepingCashIn)}</span>
+          </div>
+        )}
         <div className="flex justify-between">
           <span>(i) Bayar QRIS ({metrics.qrisOrderCount}x):</span>
           <span>{formatRupiah(metrics.qrisRevenue)}</span>
         </div>
+        {transferIncomeEntries.length > 0 && (
+          <div className="flex justify-between">
+            <span>
+              (i) Pembukuan Masuk / Event TF ({transferIncomeEntries.length}x
+              Non-Laci):
+            </span>
+            <span>{formatRupiah(totalTransferIncomes)}</span>
+          </div>
+        )}
         {metrics.cashRefundTotal > 0 && (
           <div className="flex justify-between">
             <span>(-) Refund Tunai:</span>
@@ -128,6 +171,14 @@ export function ClosingShiftReceiptPreview({
           <span>(-) Pengeluaran Shift ({expenses.length}x):</span>
           <span>-{formatRupiah(totalExpenses)}</span>
         </div>
+        {bookkeepingCashOutEntries.length > 0 && (
+          <div className="flex justify-between">
+            <span>
+              (-) Pembukuan Keluar Tunai ({bookkeepingCashOutEntries.length}x):
+            </span>
+            <span>-{formatRupiah(totalBookkeepingCashOut)}</span>
+          </div>
+        )}
         {transferEntries.length > 0 && (
           <div className="flex justify-between">
             <span>(i) Pengeluaran TF (Non-Laci):</span>
@@ -192,6 +243,15 @@ export function ClosingShiftReceiptPreview({
           <span>TOTAL OMZET BERSIH ({metrics.paidOrders.length} trx):</span>
           <span>{formatRupiah(metrics.netSales)}</span>
         </div>
+        {((metrics.entertainCount ?? 0) > 0 ||
+          (metrics.entertainTotal ?? 0) > 0) && (
+          <div className="flex justify-between text-[10px] font-bold text-zinc-800">
+            <span>
+              Entertain / Menu Gratis ({metrics.entertainCount ?? 0}x Non-Kas):
+            </span>
+            <span>{formatRupiah(metrics.entertainTotal ?? 0)}</span>
+          </div>
+        )}
       </div>
 
       {/* BAGIAN C: RINCIAN PEMASUKAN KAS SHIFT */}
@@ -267,6 +327,77 @@ export function ClosingShiftReceiptPreview({
           </>
         )}
       </div>
+
+      {/* RINCIAN PEMBUKUAN UANG MASUK / EVENT & PENGELUARAN TUNAI */}
+      {(bookkeepingCashInEntries.length > 0 ||
+        transferIncomeEntries.length > 0) && (
+        <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
+          <p className="font-black uppercase underline">
+            PEMBUKUAN UANG MASUK / EVENT (
+            {bookkeepingCashInEntries.length + transferIncomeEntries.length})
+          </p>
+          {bookkeepingCashInEntries.map((entry, idx) => (
+            <div key={entry.id} className="space-y-0.5">
+              <div className="flex justify-between">
+                <span>
+                  {idx + 1}. [TUNAI LACI] {entry.description}
+                </span>
+                <span>+{formatRupiah(entry.amount)}</span>
+              </div>
+              <div className="pl-3 text-[10px] text-zinc-700">
+                [{entry.category}]
+                {entry.journalNo ? ` • ${entry.journalNo}` : ""}
+              </div>
+            </div>
+          ))}
+          {transferIncomeEntries.map((entry, idx) => (
+            <div key={entry.id} className="space-y-0.5">
+              <div className="flex justify-between">
+                <span>
+                  {idx + 1}. [TF NON-LACI] {entry.description}
+                </span>
+                <span>{formatRupiah(entry.amount)}</span>
+              </div>
+              <div className="pl-3 text-[10px] text-zinc-700">
+                [{entry.category}]
+                {entry.journalNo ? ` • ${entry.journalNo}` : ""}
+              </div>
+            </div>
+          ))}
+          <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
+            <span>Total Uang Masuk / Event:</span>
+            <span>
+              {formatRupiah(totalBookkeepingCashIn + totalTransferIncomes)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {bookkeepingCashOutEntries.length > 0 && (
+        <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
+          <p className="font-black uppercase underline">
+            PEMBUKUAN KELUAR TUNAI — LACI ({bookkeepingCashOutEntries.length})
+          </p>
+          {bookkeepingCashOutEntries.map((entry, idx) => (
+            <div key={entry.id} className="space-y-0.5">
+              <div className="flex justify-between">
+                <span>
+                  {idx + 1}. {entry.description}
+                </span>
+                <span>-{formatRupiah(entry.amount)}</span>
+              </div>
+              <div className="pl-3 text-[10px] text-zinc-700">
+                [{entry.category}]
+                {entry.journalNo ? ` • ${entry.journalNo}` : ""}
+              </div>
+            </div>
+          ))}
+          <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
+            <span>Total Pembukuan Keluar Tunai:</span>
+            <span>-{formatRupiah(totalBookkeepingCashOut)}</span>
+          </div>
+        </div>
+      )}
 
       {/* INFO TERPISAH: PENGELUARAN TF NON-LACI */}
       {transferEntries.length > 0 && (

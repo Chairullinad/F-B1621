@@ -80,6 +80,7 @@ import {
   groupShiftCashAdjustmentsByDate,
   isValidExpenseCategoryName,
   pickCashierPrinterStation,
+  summarizeShiftBookkeepingEntries,
   summarizeShiftExpensesByCategory,
   type ClosedShiftAdjustmentSource,
   type ShiftCashAdjustmentKind,
@@ -259,12 +260,12 @@ export function ClosingShiftWorkspace({
   const [newExpAmount, setNewExpAmount] = React.useState<string>("");
 
   // Input Pembukuan 2 Arah (Masuk & Keluar — masuk ke accounting_journals, persisten lintas hari & bisa diedit)
-  const [transferEntries, setTransferEntries] = React.useState<
-    TransferBookkeepingEntryView[]
-  >(initialData.transferBookkeepingEntries);
   const [bookkeepingEntries, setBookkeepingEntries] = React.useState<
     BookkeepingEntryView[]
   >(initialData.bookkeepingEntries);
+  const [shiftBookkeepingEntries, setShiftBookkeepingEntries] = React.useState<
+    BookkeepingEntryView[]
+  >(initialData.shiftBookkeepingEntries);
   const [tfRangeStart, setTfRangeStart] = React.useState<string>(
     initialData.bookkeepingRange.startDate
   );
@@ -332,6 +333,12 @@ export function ClosingShiftWorkspace({
   );
   const [loadedReportTransferEntries, setLoadedReportTransferEntries] =
     React.useState<TransferBookkeepingEntryView[] | null>(null);
+  const [loadedReportBookkeeping, setLoadedReportBookkeeping] =
+    React.useState<{
+      cashIn: BookkeepingEntryView[];
+      cashOut: BookkeepingEntryView[];
+      tfIn: BookkeepingEntryView[];
+    } | null>(null);
 
   const [isLoadingMetrics, setIsLoadingMetrics] = React.useState(false);
   const [isSavingDraft, setIsSavingDraft] = React.useState(false);
@@ -407,14 +414,15 @@ export function ClosingShiftWorkspace({
     setHistoryRangeStart(initialData.recentReportsRange.startDate);
     setHistoryRangeEnd(initialData.recentReportsRange.endDate);
     setHistoryPage(1);
-    setTransferEntries(initialData.transferBookkeepingEntries);
     setBookkeepingEntries(initialData.bookkeepingEntries);
+    setShiftBookkeepingEntries(initialData.shiftBookkeepingEntries);
     setTfRangeStart(initialData.bookkeepingRange.startDate);
     setTfRangeEnd(initialData.bookkeepingRange.endDate);
     setClosedAdjustmentShifts(initialData.cashAdjustmentClosedShifts);
     setAdjRangeStart(initialData.cashAdjustmentRange.startDate);
     setAdjRangeEnd(initialData.cashAdjustmentRange.endDate);
     setLoadedReportTransferEntries(null);
+    setLoadedReportBookkeeping(null);
     setExpenseCategories(initialData.expenseCategories);
   }, [initialData]);
 
@@ -580,26 +588,71 @@ export function ClosingShiftWorkspace({
     ]
   );
 
-  const shiftTransferEntries = React.useMemo(() => {
-    if (loadedReportTransferEntries !== null) {
-      return loadedReportTransferEntries;
+  const activeShiftBookkeepingSummary = React.useMemo(() => {
+    if (loadedReportBookkeeping !== null) {
+      const tfOut = loadedReportTransferEntries ?? [];
+      return {
+        cashIncomes: loadedReportBookkeeping.cashIn,
+        cashExpenses: loadedReportBookkeeping.cashOut,
+        transferIncomes: loadedReportBookkeeping.tfIn,
+        transferExpenses: tfOut,
+        totalCashIncome: loadedReportBookkeeping.cashIn.reduce(
+          (sum, e) => sum + e.amount,
+          0
+        ),
+        totalCashExpense: loadedReportBookkeeping.cashOut.reduce(
+          (sum, e) => sum + e.amount,
+          0
+        ),
+        totalTransferIncome: loadedReportBookkeeping.tfIn.reduce(
+          (sum, e) => sum + e.amount,
+          0
+        ),
+        totalTransferExpense: tfOut.reduce((sum, e) => sum + e.amount, 0),
+      };
     }
-    const shiftStartYmd = toWibYmd(metrics.shiftStartIso);
-    const shiftEndYmd = toWibYmd(metrics.shiftEndIso);
-    return transferEntries.filter(
-      (item) => item.entryDate >= shiftStartYmd && item.entryDate <= shiftEndYmd
+
+    const scoped = shiftBookkeepingEntries.filter(
+      (entry) =>
+        entry.createdAt >= metrics.shiftStartIso &&
+        entry.createdAt <= metrics.shiftEndIso
     );
+    const breakdown = summarizeShiftBookkeepingEntries(scoped);
+    return {
+      cashIncomes: breakdown.cashIncomes,
+      cashExpenses: breakdown.cashExpenses,
+      transferIncomes: breakdown.transferIncomes,
+      transferExpenses: breakdown.transferExpenses.map((e) => ({
+        id: e.id,
+        journalNo: e.journalNo,
+        entryDate: e.entryDate,
+        category: e.category,
+        description: e.description,
+        amount: e.amount,
+        createdAt: e.createdAt,
+        actorName: e.actorName,
+      })),
+      totalCashIncome: breakdown.totalCashIncome,
+      totalCashExpense: breakdown.totalCashExpense,
+      totalTransferIncome: breakdown.totalTransferIncome,
+      totalTransferExpense: breakdown.totalTransferExpense,
+    };
   }, [
+    loadedReportBookkeeping,
     loadedReportTransferEntries,
-    transferEntries,
+    shiftBookkeepingEntries,
     metrics.shiftStartIso,
     metrics.shiftEndIso,
   ]);
 
-  const totalTransferExpenses = React.useMemo(
-    () => shiftTransferEntries.reduce((sum, item) => sum + item.amount, 0),
-    [shiftTransferEntries]
-  );
+  const shiftTransferEntries = activeShiftBookkeepingSummary.transferExpenses;
+  const totalTransferExpenses =
+    activeShiftBookkeepingSummary.totalTransferExpense;
+  const totalBookkeepingCashIn = activeShiftBookkeepingSummary.totalCashIncome;
+  const totalBookkeepingCashOut =
+    activeShiftBookkeepingSummary.totalCashExpense;
+  const totalTransferIncomes =
+    activeShiftBookkeepingSummary.totalTransferIncome;
 
   const openingCash = React.useMemo(() => {
     const clean = openingCashInput.replace(/[^\d]/g, "");
@@ -625,6 +678,8 @@ export function ClosingShiftWorkspace({
         cashRefundTotal: metrics.cashRefundTotal,
         incomes,
         expenses,
+        bookkeepingCashInTotal: totalBookkeepingCashIn,
+        bookkeepingCashOutTotal: totalBookkeepingCashOut,
         actualClosingCash: actualClosingOverride,
       }),
     [
@@ -633,6 +688,8 @@ export function ClosingShiftWorkspace({
       metrics.cashRefundTotal,
       incomes,
       expenses,
+      totalBookkeepingCashIn,
+      totalBookkeepingCashOut,
       actualClosingOverride,
     ]
   );
@@ -743,6 +800,11 @@ export function ClosingShiftWorkspace({
         return;
       }
       setMetrics(res.metrics);
+      if (res.shiftBookkeepingEntries) {
+        setShiftBookkeepingEntries(res.shiftBookkeepingEntries);
+      }
+      setLoadedReportTransferEntries(null);
+      setLoadedReportBookkeeping(null);
       setActiveReportNo("DRAFT");
       toast.success("Data transaksi shift berhasil diperbarui.");
     } finally {
@@ -920,7 +982,6 @@ export function ClosingShiftWorkspace({
         toast.error(res.message);
         return;
       }
-      if (res.entries) setTransferEntries(res.entries);
       if (res.bookkeepingEntries) setBookkeepingEntries(res.bookkeepingEntries);
     } finally {
       setIsLoadingTfRange(false);
@@ -1030,26 +1091,9 @@ export function ClosingShiftWorkspace({
               item.entryDate >= tfRangeStart && item.entryDate <= tfRangeEnd
           )
       );
-      if (updated.direction === "expense" && updated.method === "transfer") {
-        setTransferEntries((prev) => {
-          const exists = prev.some((t) => t.id === id);
-          const mapped: TransferBookkeepingEntryView = {
-            id: updated.id,
-            journalNo: updated.journalNo,
-            entryDate: updated.entryDate,
-            category: updated.category,
-            description: updated.description,
-            amount: updated.amount,
-            createdAt: updated.createdAt,
-            actorName: updated.actorName,
-          };
-          return exists
-            ? prev.map((t) => (t.id === id ? mapped : t))
-            : [mapped, ...prev];
-        });
-      } else {
-        setTransferEntries((prev) => prev.filter((t) => t.id !== id));
-      }
+      setShiftBookkeepingEntries((prev) =>
+        prev.map((item) => (item.id === id ? updated : item))
+      );
       setEditingTfId(null);
       toast.success(res.message);
     } finally {
@@ -1066,7 +1110,7 @@ export function ClosingShiftWorkspace({
         return;
       }
       setBookkeepingEntries((prev) => prev.filter((item) => item.id !== id));
-      setTransferEntries((prev) => prev.filter((item) => item.id !== id));
+      setShiftBookkeepingEntries((prev) => prev.filter((item) => item.id !== id));
       setConfirmDeleteTfId(null);
       if (editingTfId === id) {
         setEditingTfId(null);
@@ -1111,23 +1155,9 @@ export function ClosingShiftWorkspace({
         return;
       }
       const created = res.entry;
+      setShiftBookkeepingEntries((prev) => [created, ...prev]);
       if (created.entryDate >= tfRangeStart && created.entryDate <= tfRangeEnd) {
         setBookkeepingEntries((prev) => [created, ...prev]);
-        if (created.direction === "expense" && created.method === "transfer") {
-          setTransferEntries((prev) => [
-            {
-              id: created.id,
-              journalNo: created.journalNo,
-              entryDate: created.entryDate,
-              category: created.category,
-              description: created.description,
-              amount: created.amount,
-              createdAt: created.createdAt,
-              actorName: created.actorName,
-            },
-            ...prev,
-          ]);
-        }
       } else {
         const nextStart =
           created.entryDate < tfRangeStart ? created.entryDate : tfRangeStart;
@@ -1332,6 +1362,17 @@ export function ClosingShiftWorkspace({
           ? res.report.transferBookkeepingEntries
           : []
       );
+      setLoadedReportBookkeeping({
+        cashIn: Array.isArray(res.report.bookkeepingCashInEntries)
+          ? res.report.bookkeepingCashInEntries
+          : [],
+        cashOut: Array.isArray(res.report.bookkeepingCashOutEntries)
+          ? res.report.bookkeepingCashOutEntries
+          : [],
+        tfIn: Array.isArray(res.report.transferIncomeEntries)
+          ? res.report.transferIncomeEntries
+          : [],
+      });
       setRecentReports((prev) => [res.report!, ...prev.slice(0, 14)]);
       setDraftUpdatedAt(null);
       setDraftUpdatedBy(null);
@@ -1391,6 +1432,17 @@ export function ClosingShiftWorkspace({
         ? report.transferBookkeepingEntries
         : []
     );
+    setLoadedReportBookkeeping({
+      cashIn: Array.isArray(report.bookkeepingCashInEntries)
+        ? report.bookkeepingCashInEntries
+        : [],
+      cashOut: Array.isArray(report.bookkeepingCashOutEntries)
+        ? report.bookkeepingCashOutEntries
+        : [],
+      tfIn: Array.isArray(report.transferIncomeEntries)
+        ? report.transferIncomeEntries
+        : [],
+    });
     setMetrics(report.metrics);
     setActiveReportNo(report.reportNo);
     if (openPrintModal) {
@@ -1435,7 +1487,12 @@ export function ClosingShiftWorkspace({
       expectedClosingCash,
       incomes,
       expenses,
+      bookkeepingCashInEntries: activeShiftBookkeepingSummary.cashIncomes,
+      bookkeepingCashOutEntries: activeShiftBookkeepingSummary.cashExpenses,
+      transferIncomeEntries: activeShiftBookkeepingSummary.transferIncomes,
       transferBookkeepingEntries: shiftTransferEntries,
+      totalBookkeepingCashIn,
+      totalBookkeepingCashOut,
       closingNotes,
       metrics,
     };
@@ -1516,14 +1573,33 @@ export function ClosingShiftWorkspace({
     const resolvedIncomes = src?.incomes ?? incomes;
     const resolvedExpenses = src?.expenses ?? expenses;
     const resolvedMetrics = src?.metrics ?? metrics;
+    const resolvedBkCashIn = src
+      ? (src.bookkeepingCashInEntries ?? [])
+      : activeShiftBookkeepingSummary.cashIncomes;
+    const resolvedBkCashOut = src
+      ? (src.bookkeepingCashOutEntries ?? [])
+      : activeShiftBookkeepingSummary.cashExpenses;
+    const resolvedTfIncomes = src
+      ? (src.transferIncomeEntries ?? [])
+      : activeShiftBookkeepingSummary.transferIncomes;
     const resolvedTransfer =
       src?.transferBookkeepingEntries ?? shiftTransferEntries;
+
+    const resolvedBkCashInTotal =
+      src?.totalBookkeepingCashIn ??
+      resolvedBkCashIn.reduce((sum, item) => sum + item.amount, 0);
+    const resolvedBkCashOutTotal =
+      src?.totalBookkeepingCashOut ??
+      resolvedBkCashOut.reduce((sum, item) => sum + item.amount, 0);
+
     const resolvedSummary = calculateShiftCashSummary({
       openingCash: src?.openingCash ?? openingCash,
       cashRevenue: resolvedMetrics.cashRevenue,
       cashRefundTotal: resolvedMetrics.cashRefundTotal,
       incomes: resolvedIncomes,
       expenses: resolvedExpenses,
+      bookkeepingCashInTotal: resolvedBkCashInTotal,
+      bookkeepingCashOutTotal: resolvedBkCashOutTotal,
       actualClosingCash: src?.actualClosingCash ?? actualClosingCash,
     });
 
@@ -1545,6 +1621,9 @@ export function ClosingShiftWorkspace({
         closingNotes={src?.closingNotes ?? closingNotes}
         incomes={resolvedIncomes}
         expenses={resolvedExpenses}
+        bookkeepingCashInEntries={resolvedBkCashIn}
+        bookkeepingCashOutEntries={resolvedBkCashOut}
+        transferIncomeEntries={resolvedTfIncomes}
         transferEntries={resolvedTransfer}
         metrics={resolvedMetrics}
       />
@@ -2396,6 +2475,17 @@ export function ClosingShiftWorkspace({
               + {formatRupiah(totalIncomes)}
             </span>
           </div>
+          {activeShiftBookkeepingSummary.cashIncomes.length > 0 && (
+            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+              <span>
+                (+) Pembukuan Uang Masuk Tunai (
+                {activeShiftBookkeepingSummary.cashIncomes.length} item)
+              </span>
+              <span className="font-semibold">
+                + {formatRupiah(totalBookkeepingCashIn)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-sky-700 dark:text-sky-400">
             <span>
               (i) Pembayaran QRIS Masuk ({metrics.qrisOrderCount} order —
@@ -2405,6 +2495,30 @@ export function ClosingShiftWorkspace({
               {formatRupiah(metrics.qrisRevenue)}
             </span>
           </div>
+          {activeShiftBookkeepingSummary.transferIncomes.length > 0 && (
+            <div className="flex justify-between text-sky-700 dark:text-sky-400">
+              <span>
+                (i) Pembukuan Masuk / Event TF (
+                {activeShiftBookkeepingSummary.transferIncomes.length} item —
+                Non-Laci)
+              </span>
+              <span className="font-semibold">
+                + {formatRupiah(totalTransferIncomes)}
+              </span>
+            </div>
+          )}
+          {((metrics.entertainCount ?? 0) > 0 ||
+            (metrics.entertainTotal ?? 0) > 0) && (
+            <div className="flex justify-between text-violet-700 dark:text-violet-300">
+              <span>
+                (i) Entertain / Menu Gratis ({metrics.entertainCount ?? 0} order
+                — Non-Kas)
+              </span>
+              <span className="font-semibold">
+                {formatRupiah(metrics.entertainTotal ?? 0)}
+              </span>
+            </div>
+          )}
           {metrics.cashRefundTotal > 0 && (
             <div className="flex justify-between text-red-600 dark:text-red-400">
               <span>(-) Refund Tunai Pembatalan</span>
@@ -2421,9 +2535,21 @@ export function ClosingShiftWorkspace({
               - {formatRupiah(totalExpenses)}
             </span>
           </div>
+          {activeShiftBookkeepingSummary.cashExpenses.length > 0 && (
+            <div className="flex justify-between text-rose-600 dark:text-rose-400">
+              <span>
+                (-) Pembukuan Keluar Tunai (
+                {activeShiftBookkeepingSummary.cashExpenses.length} item)
+              </span>
+              <span className="font-semibold">
+                - {formatRupiah(totalBookkeepingCashOut)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-sky-700 dark:text-sky-400">
             <span>
-              (i) Pembukuan TF Shift Ini ({shiftTransferEntries.length} item — Non-Laci)
+              (i) Pembukuan Keluar TF Shift Ini ({shiftTransferEntries.length}{" "}
+              item — Non-Laci)
             </span>
             <span className="font-semibold">
               {formatRupiah(totalTransferExpenses)}
@@ -3619,14 +3745,22 @@ export function ClosingShiftWorkspace({
         <Card className="border-slate-200 dark:border-slate-800 shadow-2xs">
           <CardHeader className="pb-2">
             <CardDescription className="text-xs font-medium">
-              Arus Kas Laci Lainnya
+              Arus Kas &amp; Pembukuan Shift
             </CardDescription>
             <CardTitle className="text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-              +{formatRupiah(totalIncomes)} / -{formatRupiah(totalExpenses)}
+              +{formatRupiah(totalIncomes + totalBookkeepingCashIn)} / -
+              {formatRupiah(totalExpenses + totalBookkeepingCashOut)}
             </CardTitle>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              Pembukuan TF (Non-Laci): {formatRupiah(totalTransferExpenses)}
+              TF Masuk: {formatRupiah(totalTransferIncomes)} &bull; TF Keluar:{" "}
+              {formatRupiah(totalTransferExpenses)}
             </p>
+            {(metrics.entertainCount ?? 0) > 0 && (
+              <p className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
+                Entertain ({metrics.entertainCount}x):{" "}
+                {formatRupiah(metrics.entertainTotal ?? 0)}
+              </p>
+            )}
           </CardHeader>
         </Card>
         <Card className="border-2 border-[#1B5E86]/40 bg-sky-50/40 dark:bg-sky-950/20 shadow-2xs">

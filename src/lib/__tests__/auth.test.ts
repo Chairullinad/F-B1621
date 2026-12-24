@@ -26,6 +26,8 @@ describe("src/lib/auth.ts", () => {
     assert.equal(isPublicPathname("/ketentuan-refund"), true);
     assert.equal(isPublicPathname("/syarat-ketentuan"), true);
     assert.equal(isPublicPathname("/kontak"), true);
+    assert.equal(isPublicPathname("/demo"), true);
+    assert.equal(isPublicPathname("/demo/checkout"), true);
     assert.equal(isPublicPathname("/m/abc123token"), true);
     assert.equal(isPublicPathname("/login"), true);
     assert.equal(isPublicPathname("/reset-password"), true);

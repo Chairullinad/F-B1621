@@ -746,6 +746,9 @@ export function isPublicPathname(pathname: string): boolean {
   if (pathname === "/kontak" || pathname.startsWith("/kontak/")) {
     return true;
   }
+  if (pathname === "/demo" || pathname.startsWith("/demo/")) {
+    return true;
+  }
   if (pathname === "/login" || pathname.startsWith("/login/")) {
     return true;
   }

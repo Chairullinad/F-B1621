@@ -32,6 +32,7 @@ import {
   mapShiftExpenseCategoryToAccounting,
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
+  summarizeShiftBookkeepingEntries,
   summarizeShiftOrderFinancials,
   toWibDateKeyFromIso,
   type ClosedShiftAdjustmentSource,
@@ -160,6 +161,9 @@ export interface SavedShiftClosingReport {
   cashRefundTotal: number;
   totalIncomes?: number;
   totalExpenses: number;
+  totalBookkeepingCashIn?: number;
+  totalBookkeepingCashOut?: number;
+  totalTransferIncomes?: number;
   totalTransferExpenses?: number;
   expectedClosingCash: number;
   actualClosingCash: number;
@@ -167,6 +171,9 @@ export interface SavedShiftClosingReport {
   closingNotes: string;
   incomes?: ShiftCashIncomeItem[];
   expenses: ShiftExpenseItem[];
+  bookkeepingCashInEntries?: BookkeepingEntryView[];
+  bookkeepingCashOutEntries?: BookkeepingEntryView[];
+  transferIncomeEntries?: BookkeepingEntryView[];
   transferBookkeepingEntries?: TransferBookkeepingEntryView[];
   metrics: ShiftTransactionMetrics;
 }
@@ -198,6 +205,7 @@ export interface ShiftClosingWorkspaceData {
   salesMetrics?: ShiftTransactionMetrics;
   recentReports: SavedShiftClosingReport[];
   recentReportsRange: { startDate: string; endDate: string };
+  shiftBookkeepingEntries: BookkeepingEntryView[];
   transferBookkeepingEntries: TransferBookkeepingEntryView[];
   bookkeepingEntries: BookkeepingEntryView[];
   bookkeepingRange: { startDate: string; endDate: string };
@@ -398,6 +406,51 @@ function mapJournalRowsToBookkeepingEntries(params: {
     });
   }
   return result;
+}
+
+async function fetchManualBookkeepingEntriesInWindow(params: {
+  admin: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  shiftStartIso: string;
+  shiftEndIso: string;
+  fallbackActorName: string;
+  profileNameMap?: Map<string, string>;
+}): Promise<BookkeepingEntryView[]> {
+  const [journalsRes, profilesRes] = await Promise.all([
+    params.admin
+      .from("accounting_journals")
+      .select(
+        "id, journal_no, entry_date, description, debit_account, credit_account, amount, source_type, created_by, created_at"
+      )
+      .eq("outlet_id", params.outletId)
+      .gte("created_at", params.shiftStartIso)
+      .lte("created_at", params.shiftEndIso)
+      .order("created_at", { ascending: false })
+      .limit(300),
+    params.profileNameMap
+      ? Promise.resolve({ data: null, error: null })
+      : params.admin
+          .from("profiles")
+          .select("id, full_name")
+          .eq("outlet_id", params.outletId),
+  ]);
+
+  let nameMap = params.profileNameMap;
+  if (!nameMap) {
+    nameMap = new Map<string, string>();
+    for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
+      const pid = String(p.id ?? "");
+      const fname = String(p.full_name ?? "").trim();
+      if (pid && fname) nameMap.set(pid, fname);
+    }
+  }
+
+  return mapJournalRowsToBookkeepingEntries({
+    rows: (journalsRes.data ?? []) as Array<Record<string, unknown>>,
+    profileNameMap: nameMap,
+    fallbackActorName: params.fallbackActorName,
+    fallbackDate: getTodayDateStringWIB(),
+  });
 }
 
 const createExpenseCategorySchema = z.object({
@@ -786,7 +839,12 @@ export async function computeShiftTransactionMetrics(params: {
 export async function getShiftClosingPreviewAction(rawInput: {
   shiftStartIso: string;
   shiftEndIso: string;
-}): Promise<ActionResult & { metrics?: ShiftTransactionMetrics }> {
+}): Promise<
+  ActionResult & {
+    metrics?: ShiftTransactionMetrics;
+    shiftBookkeepingEntries?: BookkeepingEntryView[];
+  }
+> {
   const staff = await requireStaffRole(["owner", "cashier"]);
   const schema = z.object({
     shiftStartIso: z.string().datetime({ offset: true }),
@@ -797,16 +855,27 @@ export async function getShiftClosingPreviewAction(rawInput: {
     return { ok: false, message: "Rentang waktu shift tidak valid." };
   }
 
-  const metrics = await computeShiftTransactionMetrics({
-    outletId: staff.outletId,
-    shiftStartIso: parsed.data.shiftStartIso,
-    shiftEndIso: parsed.data.shiftEndIso,
-  });
+  const admin = createSupabaseAdminClient();
+  const [metrics, shiftBookkeepingEntries] = await Promise.all([
+    computeShiftTransactionMetrics({
+      outletId: staff.outletId,
+      shiftStartIso: parsed.data.shiftStartIso,
+      shiftEndIso: parsed.data.shiftEndIso,
+    }),
+    fetchManualBookkeepingEntriesInWindow({
+      admin,
+      outletId: staff.outletId,
+      shiftStartIso: parsed.data.shiftStartIso,
+      shiftEndIso: parsed.data.shiftEndIso,
+      fallbackActorName: staff.fullName,
+    }),
+  ]);
 
   return {
     ok: true,
     message: "Data transaksi shift berhasil dimuat.",
     metrics,
+    shiftBookkeepingEntries,
   };
 }
 
@@ -1064,6 +1133,17 @@ async function fetchSavedShiftClosingReportsInRange(
     )
       ? afterObj.transferBookkeepingEntries
       : [];
+    const normalizedBkCashIn = Array.isArray(afterObj.bookkeepingCashInEntries)
+      ? afterObj.bookkeepingCashInEntries
+      : [];
+    const normalizedBkCashOut = Array.isArray(
+      afterObj.bookkeepingCashOutEntries
+    )
+      ? afterObj.bookkeepingCashOutEntries
+      : [];
+    const normalizedTfIncomes = Array.isArray(afterObj.transferIncomeEntries)
+      ? afterObj.transferIncomeEntries
+      : [];
 
     reports.push({
       ...afterObj,
@@ -1073,7 +1153,22 @@ async function fetchSavedShiftClosingReportsInRange(
           ? afterObj.totalIncomes
           : normalizedIncomes.reduce((sum, item) => sum + item.amount, 0),
       expenses: normalizedExpenses,
+      bookkeepingCashInEntries: normalizedBkCashIn,
+      bookkeepingCashOutEntries: normalizedBkCashOut,
+      transferIncomeEntries: normalizedTfIncomes,
+      totalBookkeepingCashIn:
+        typeof afterObj.totalBookkeepingCashIn === "number"
+          ? afterObj.totalBookkeepingCashIn
+          : normalizedBkCashIn.reduce((sum, item) => sum + item.amount, 0),
+      totalBookkeepingCashOut:
+        typeof afterObj.totalBookkeepingCashOut === "number"
+          ? afterObj.totalBookkeepingCashOut
+          : normalizedBkCashOut.reduce((sum, item) => sum + item.amount, 0),
       transferBookkeepingEntries: normalizedTransferEntries,
+      totalTransferIncomes:
+        typeof afterObj.totalTransferIncomes === "number"
+          ? afterObj.totalTransferIncomes
+          : normalizedTfIncomes.reduce((sum, item) => sum + item.amount, 0),
       totalTransferExpenses:
         typeof afterObj.totalTransferExpenses === "number"
           ? afterObj.totalTransferExpenses
@@ -1239,11 +1334,21 @@ export async function getShiftClosingWorkspaceData(options?: {
         )
       : fallbackDraft;
 
-  const currentMetrics = await computeShiftTransactionMetrics({
-    outletId: staff.outletId,
-    shiftStartIso: activeDraft.shiftStartIso,
-    shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
-  });
+  const [currentMetrics, shiftBookkeepingEntries] = await Promise.all([
+    computeShiftTransactionMetrics({
+      outletId: staff.outletId,
+      shiftStartIso: activeDraft.shiftStartIso,
+      shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
+    }),
+    fetchManualBookkeepingEntriesInWindow({
+      admin,
+      outletId: staff.outletId,
+      shiftStartIso: activeDraft.shiftStartIso,
+      shiftEndIso: activeDraft.shiftEndIso ?? nowIso,
+      fallbackActorName: staff.fullName,
+      profileNameMap,
+    }),
+  ]);
 
   const monthRange = getDefaultMonthToDateRangeWIB();
   const salesMetrics = options?.defaultSalesToMonth
@@ -1309,6 +1414,7 @@ export async function getShiftClosingWorkspaceData(options?: {
     salesMetrics,
     recentReports,
     recentReportsRange,
+    shiftBookkeepingEntries,
     transferBookkeepingEntries,
     bookkeepingEntries,
     bookkeepingRange,
@@ -2274,65 +2380,58 @@ export async function saveShiftClosingReportAction(rawInput: {
   const device = hdrs.get("user-agent") ?? "cashier-browser";
 
   const admin = createSupabaseAdminClient();
-  const [outletRes, metrics, transferJournalsRes, profilesRes] =
-    await Promise.all([
-      admin
-        .from("outlets")
-        .select("id, name, address")
-        .eq("id", staff.outletId)
-        .single(),
-      computeShiftTransactionMetrics({
-        outletId: staff.outletId,
-        shiftStartIso: parsed.data.shiftStartIso,
-        shiftEndIso: parsed.data.shiftEndIso,
-      }),
-      admin
-        .from("accounting_journals")
-        .select(
-          "id, journal_no, entry_date, description, amount, created_by, created_at"
-        )
-        .eq("outlet_id", staff.outletId)
-        .eq("credit_account", "Bank / Transfer")
-        .gte("created_at", parsed.data.shiftStartIso)
-        .lte("created_at", parsed.data.shiftEndIso)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      admin
-        .from("profiles")
-        .select("id, full_name")
-        .eq("outlet_id", staff.outletId),
-    ]);
+  const [outletRes, metrics, shiftBookkeepingEntries] = await Promise.all([
+    admin
+      .from("outlets")
+      .select("id, name, address")
+      .eq("id", staff.outletId)
+      .single(),
+    computeShiftTransactionMetrics({
+      outletId: staff.outletId,
+      shiftStartIso: parsed.data.shiftStartIso,
+      shiftEndIso: parsed.data.shiftEndIso,
+    }),
+    fetchManualBookkeepingEntriesInWindow({
+      admin,
+      outletId: staff.outletId,
+      shiftStartIso: parsed.data.shiftStartIso,
+      shiftEndIso: parsed.data.shiftEndIso,
+      fallbackActorName: staff.fullName,
+    }),
+  ]);
 
   const outletRow = outletRes.data;
-  const profileNameMap = new Map<string, string>();
-  for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
-    const pid = String(p.id ?? "");
-    const fname = String(p.full_name ?? "").trim();
-    if (pid && fname) profileNameMap.set(pid, fname);
-  }
+  const bkBreakdown = summarizeShiftBookkeepingEntries(shiftBookkeepingEntries);
 
-  const snapshotTransferEntries: TransferBookkeepingEntryView[] = (
-    (transferJournalsRes.data ?? []) as Array<Record<string, unknown>>
-  ).map((j) => {
-    const parsedDesc = parseTransferBookkeepingDescription(
-      String(j.description ?? "")
-    );
-    const createdBy = j.created_by ? String(j.created_by) : "";
-    return {
-      id: String(j.id),
-      journalNo: String(j.journal_no ?? ""),
-      entryDate: String(j.entry_date ?? getTodayDateStringWIB()),
-      category: parsedDesc.category,
-      description: parsedDesc.description,
-      amount: Number(j.amount ?? 0),
-      createdAt: String(j.created_at ?? parsed.data.shiftEndIso),
-      actorName: profileNameMap.get(createdBy) ?? staff.fullName,
-    };
-  });
-  const totalTransferExpenses = snapshotTransferEntries.reduce(
-    (sum, item) => sum + item.amount,
-    0
+  const snapshotCashInEntries = shiftBookkeepingEntries.filter(
+    (entry) =>
+      entry.method === "cash" &&
+      (entry.direction === "income" || entry.direction === "capital")
   );
+  const snapshotCashOutEntries = shiftBookkeepingEntries.filter(
+    (entry) => entry.method === "cash" && entry.direction === "expense"
+  );
+  const snapshotTfIncomeEntries = shiftBookkeepingEntries.filter(
+    (entry) =>
+      entry.method === "transfer" &&
+      (entry.direction === "income" || entry.direction === "capital")
+  );
+  const snapshotTransferEntries: TransferBookkeepingEntryView[] =
+    shiftBookkeepingEntries
+      .filter(
+        (entry) => entry.method === "transfer" && entry.direction === "expense"
+      )
+      .map((entry) => ({
+        id: entry.id,
+        journalNo: entry.journalNo,
+        entryDate: entry.entryDate,
+        category: entry.category,
+        description: entry.description,
+        amount: entry.amount,
+        createdAt: entry.createdAt,
+        actorName: entry.actorName,
+      }));
+  const totalTransferExpenses = bkBreakdown.totalTransferExpense;
 
   const cashSummary = calculateShiftCashSummary({
     openingCash: parsed.data.openingCash,
@@ -2340,6 +2439,8 @@ export async function saveShiftClosingReportAction(rawInput: {
     cashRefundTotal: metrics.cashRefundTotal,
     incomes: parsed.data.incomes,
     expenses: parsed.data.expenses,
+    bookkeepingCashInTotal: bkBreakdown.totalCashIncome,
+    bookkeepingCashOutTotal: bkBreakdown.totalCashExpense,
     actualClosingCash: parsed.data.actualClosingCash,
   });
 
@@ -2367,6 +2468,9 @@ export async function saveShiftClosingReportAction(rawInput: {
     cashRefundTotal: metrics.cashRefundTotal,
     totalIncomes: cashSummary.totalIncomes,
     totalExpenses: cashSummary.totalExpenses,
+    totalBookkeepingCashIn: bkBreakdown.totalCashIncome,
+    totalBookkeepingCashOut: bkBreakdown.totalCashExpense,
+    totalTransferIncomes: bkBreakdown.totalTransferIncome,
     totalTransferExpenses,
     expectedClosingCash: cashSummary.expectedClosingCash,
     actualClosingCash: cashSummary.actualClosingCash,
@@ -2374,6 +2478,9 @@ export async function saveShiftClosingReportAction(rawInput: {
     closingNotes: parsed.data.closingNotes,
     incomes: parsed.data.incomes,
     expenses: parsed.data.expenses,
+    bookkeepingCashInEntries: snapshotCashInEntries,
+    bookkeepingCashOutEntries: snapshotCashOutEntries,
+    transferIncomeEntries: snapshotTfIncomeEntries,
     transferBookkeepingEntries: snapshotTransferEntries,
     metrics,
   };

@@ -99,25 +99,105 @@ export function summarizeShiftExpensesByCategory(
   return ordered;
 }
 
+export interface ShiftBookkeepingEntryItem {
+  id: string;
+  journalNo: string;
+  entryDate: string;
+  direction: "income" | "expense" | "capital";
+  method: "cash" | "transfer";
+  category: string;
+  description: string;
+  amount: number;
+  createdAt: string;
+  actorName: string;
+}
+
+export interface ShiftBookkeepingBreakdown {
+  cashIncomes: ShiftBookkeepingEntryItem[];
+  cashExpenses: ShiftBookkeepingEntryItem[];
+  transferIncomes: ShiftBookkeepingEntryItem[];
+  transferExpenses: ShiftBookkeepingEntryItem[];
+  totalCashIncome: number;
+  totalCashExpense: number;
+  totalTransferIncome: number;
+  totalTransferExpense: number;
+}
+
+/**
+ * Memisahkan entri Pembukuan 2 Arah (Uang Masuk, Modal, & Uang Keluar) berdasarkan
+ * metode Tunai (memengaruhi laci) vs Transfer Bank (non-laci).
+ */
+export function summarizeShiftBookkeepingEntries(
+  entries: ReadonlyArray<ShiftBookkeepingEntryItem>
+): ShiftBookkeepingBreakdown {
+  const cashIncomes: ShiftBookkeepingEntryItem[] = [];
+  const cashExpenses: ShiftBookkeepingEntryItem[] = [];
+  const transferIncomes: ShiftBookkeepingEntryItem[] = [];
+  const transferExpenses: ShiftBookkeepingEntryItem[] = [];
+
+  let totalCashIncome = 0;
+  let totalCashExpense = 0;
+  let totalTransferIncome = 0;
+  let totalTransferExpense = 0;
+
+  for (const entry of entries) {
+    const amount = Math.max(0, Math.round(Number(entry.amount ?? 0)));
+    const normalized = { ...entry, amount };
+    const isIncomeSide =
+      normalized.direction === "income" || normalized.direction === "capital";
+
+    if (normalized.method === "cash") {
+      if (isIncomeSide) {
+        cashIncomes.push(normalized);
+        totalCashIncome += amount;
+      } else {
+        cashExpenses.push(normalized);
+        totalCashExpense += amount;
+      }
+    } else if (isIncomeSide) {
+      transferIncomes.push(normalized);
+      totalTransferIncome += amount;
+    } else {
+      transferExpenses.push(normalized);
+      totalTransferExpense += amount;
+    }
+  }
+
+  return {
+    cashIncomes,
+    cashExpenses,
+    transferIncomes,
+    transferExpenses,
+    totalCashIncome,
+    totalCashExpense,
+    totalTransferIncome,
+    totalTransferExpense,
+  };
+}
+
 export interface ShiftCashSummaryInput {
   openingCash: number;
   cashRevenue: number;
   cashRefundTotal: number;
   incomes: ReadonlyArray<Pick<ShiftCashAdjustmentItem, "amount">>;
   expenses: ReadonlyArray<Pick<ShiftCashAdjustmentItem, "amount">>;
+  bookkeepingCashInTotal?: number;
+  bookkeepingCashOutTotal?: number;
   actualClosingCash?: number | null;
 }
 
 export interface ShiftCashSummaryResult {
   totalIncomes: number;
   totalExpenses: number;
+  bookkeepingCashInTotal: number;
+  bookkeepingCashOutTotal: number;
   expectedClosingCash: number;
   actualClosingCash: number;
   cashDifference: number;
 }
 
 /**
- * Menghitung total pemasukan kas tambahan, total pengeluaran kas,
+ * Menghitung total pemasukan kas tambahan, pembukuan tunai masuk/keluar, total pengeluaran kas,
  * ekspektasi kas akhir di laci, dan selisih kas aktual shift.
  */
 export function calculateShiftCashSummary(
@@ -128,12 +208,22 @@ export function calculateShiftCashSummary(
     (sum, item) => sum + item.amount,
     0
   );
+  const bookkeepingCashInTotal = Math.max(
+    0,
+    Math.round(input.bookkeepingCashInTotal ?? 0)
+  );
+  const bookkeepingCashOutTotal = Math.max(
+    0,
+    Math.round(input.bookkeepingCashOutTotal ?? 0)
+  );
   const expectedClosingCash =
     input.openingCash +
     input.cashRevenue +
-    totalIncomes -
+    totalIncomes +
+    bookkeepingCashInTotal -
     input.cashRefundTotal -
-    totalExpenses;
+    totalExpenses -
+    bookkeepingCashOutTotal;
 
   const actualClosingCash =
     typeof input.actualClosingCash === "number" &&
@@ -146,6 +236,8 @@ export function calculateShiftCashSummary(
   return {
     totalIncomes,
     totalExpenses,
+    bookkeepingCashInTotal,
+    bookkeepingCashOutTotal,
     expectedClosingCash,
     actualClosingCash,
     cashDifference,
@@ -649,6 +741,21 @@ export interface ShiftClosingPrintableSource {
   closingNotes: string;
   incomes?: ReadonlyArray<ShiftCashAdjustmentItem>;
   expenses: ReadonlyArray<ShiftCashAdjustmentItem>;
+  bookkeepingCashInEntries?: ReadonlyArray<{
+    category: string;
+    description: string;
+    amount: number;
+  }>;
+  bookkeepingCashOutEntries?: ReadonlyArray<{
+    category: string;
+    description: string;
+    amount: number;
+  }>;
+  transferIncomeEntries?: ReadonlyArray<{
+    category: string;
+    description: string;
+    amount: number;
+  }>;
   transferBookkeepingEntries?: ReadonlyArray<{
     category: string;
     description: string;
@@ -661,11 +768,15 @@ export interface ShiftClosingPrintableSource {
     qrisRevenue: number;
     cashRefundTotal: number;
     netSales: number;
+    entertainCount?: number;
+    entertainTotal?: number;
     paidOrders: ReadonlyArray<unknown>;
   };
   expectedClosingCash?: number;
   totalIncomes?: number;
   totalExpenses?: number;
+  totalBookkeepingCashIn?: number;
+  totalBookkeepingCashOut?: number;
 }
 
 /**
@@ -680,12 +791,40 @@ export function buildShiftClosingEscPosInputData<
 ) {
   const incomes = Array.isArray(source.incomes) ? [...source.incomes] : [];
   const expenses = Array.isArray(source.expenses) ? [...source.expenses] : [];
+  const bookkeepingCashInEntries = Array.isArray(source.bookkeepingCashInEntries)
+    ? [...source.bookkeepingCashInEntries]
+    : [];
+  const bookkeepingCashOutEntries = Array.isArray(
+    source.bookkeepingCashOutEntries
+  )
+    ? [...source.bookkeepingCashOutEntries]
+    : [];
+  const transferIncomeEntries = Array.isArray(source.transferIncomeEntries)
+    ? [...source.transferIncomeEntries]
+    : [];
+
+  const computedBookkeepingCashIn = bookkeepingCashInEntries.reduce(
+    (sum, item) => sum + item.amount,
+    0
+  );
+  const computedBookkeepingCashOut = bookkeepingCashOutEntries.reduce(
+    (sum, item) => sum + item.amount,
+    0
+  );
+
+  const totalBookkeepingCashIn =
+    source.totalBookkeepingCashIn ?? computedBookkeepingCashIn;
+  const totalBookkeepingCashOut =
+    source.totalBookkeepingCashOut ?? computedBookkeepingCashOut;
+
   const summary = calculateShiftCashSummary({
     openingCash: source.openingCash,
     cashRevenue: source.metrics.cashRevenue,
     cashRefundTotal: source.metrics.cashRefundTotal,
     incomes,
     expenses,
+    bookkeepingCashInTotal: totalBookkeepingCashIn,
+    bookkeepingCashOutTotal: totalBookkeepingCashOut,
     actualClosingCash: source.actualClosingCash,
   });
 
@@ -704,14 +843,21 @@ export function buildShiftClosingEscPosInputData<
     cashRefundTotal: source.metrics.cashRefundTotal,
     totalIncomes: source.totalIncomes ?? summary.totalIncomes,
     totalExpenses: source.totalExpenses ?? summary.totalExpenses,
+    totalBookkeepingCashIn,
+    totalBookkeepingCashOut,
     expectedClosingCash:
       source.expectedClosingCash ?? summary.expectedClosingCash,
     actualClosingCash: source.actualClosingCash,
     cashDifference: source.cashDifference,
     paidOrdersCount: source.metrics.paidOrders.length,
     netSales: source.metrics.netSales,
+    entertainCount: source.metrics.entertainCount ?? 0,
+    entertainTotal: source.metrics.entertainTotal ?? 0,
     incomes,
     expenses,
+    bookkeepingCashInEntries,
+    bookkeepingCashOutEntries,
+    transferIncomeEntries,
     transferBookkeepingEntries: source.transferBookkeepingEntries ?? [],
     closingNotes: source.closingNotes.trim(),
   };
