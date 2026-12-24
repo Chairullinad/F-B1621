@@ -132,9 +132,9 @@ export async function getOwnerHoldingAnalytics(params?: {
     : nowWib.year;
   const selectedYear =
     requestedYear &&
-    Number.isInteger(requestedYear) &&
-    requestedYear >= 2020 &&
-    requestedYear <= nowWib.year + 1
+      Number.isInteger(requestedYear) &&
+      requestedYear >= 2020 &&
+      requestedYear <= nowWib.year + 1
       ? requestedYear
       : fallbackYear;
 
@@ -170,11 +170,13 @@ export async function getOwnerHoldingAnalytics(params?: {
         total: number | null;
         paid_at: string | null;
         created_at: string | null;
+        is_entertain?: boolean | null;
       }>((from, to) =>
         admin
           .from("orders")
-          .select("outlet_id, status, total, paid_at, created_at")
+          .select("outlet_id, status, total, paid_at, created_at, is_entertain")
           .is("deleted_at", null)
+          .in("status", ["paid", "ready", "served"])
           .gte("created_at", queryStartUtc.toISOString())
           .lt("created_at", queryEndUtc.toISOString())
           .order("created_at", { ascending: true })
@@ -269,6 +271,9 @@ export async function getOwnerHoldingAnalytics(params?: {
   }
 
   for (const row of yearOrders) {
+    if (Boolean(row.is_entertain)) {
+      continue;
+    }
     const status = row.status as OrderStatus;
     if (!isCountedPaidStatus(status)) {
       continue;
@@ -413,10 +418,10 @@ export async function getOwnerHoldingAnalytics(params?: {
     monthlyChart,
     dailyHoldings: useDailyBuckets
       ? bucketKeys.map((dateYmd, idx) => ({
-          dateYmd,
-          totalSales: monthlyChart[idx]?.totalSales ?? 0,
-          totalBills: monthlyChart[idx]?.totalBills ?? 0,
-        }))
+        dateYmd,
+        totalSales: monthlyChart[idx]?.totalSales ?? 0,
+        totalBills: monthlyChart[idx]?.totalBills ?? 0,
+      }))
       : undefined,
     bookkeepingSummary: (() => {
       let otherIncome = 0;
@@ -438,7 +443,7 @@ export async function getOwnerHoldingAnalytics(params?: {
           j.source_type === "waste" ||
           j.source_type === "stock_out" ||
           (j.source_type === "opname" || j.source_type === "central_opname") &&
-            String(j.debit_account ?? "").toLowerCase().includes("beban")
+          String(j.debit_account ?? "").toLowerCase().includes("beban")
         ) {
           operatingExpenses += amt;
         } else if (

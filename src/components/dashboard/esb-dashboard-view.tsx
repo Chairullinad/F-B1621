@@ -89,38 +89,56 @@ function BusinessTipsStockTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-medium">
-            {products.map((p, idx) => (
-              <tr
-                key={`${idx}-${p.name}`}
-                className={
-                  idx % 2 === 1
-                    ? "bg-slate-50/60 dark:bg-slate-800/30"
-                    : "bg-white dark:bg-slate-900"
-                }
-              >
+            {products.length === 0 ? (
+              <tr>
                 <td
+                  colSpan={3}
                   className={`${
-                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
-                  } font-bold text-slate-800 dark:text-slate-100`}
+                    compact ? "py-5 px-3" : "py-6 px-3.5"
+                  } text-center text-xs text-slate-400 dark:text-slate-500 italic`}
                 >
-                  {p.name}
-                </td>
-                <td
-                  className={`${
-                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
-                  } text-right font-extrabold tabular-nums text-sky-700 dark:text-sky-400`}
-                >
-                  {p.dailySuggestedStock}
-                </td>
-                <td
-                  className={`${
-                    compact ? "py-2 px-3" : "py-2.5 px-3.5"
-                  } text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100`}
-                >
-                  {p.weeklySuggestedStock}
+                  Belum ada data penjualan menu pada periode filter aktif.
                 </td>
               </tr>
-            ))}
+            ) : (
+              products.map((p, idx) => (
+                <tr
+                  key={`${idx}-${p.name}`}
+                  className={
+                    idx % 2 === 1
+                      ? "bg-slate-50/60 dark:bg-slate-800/30"
+                      : "bg-white dark:bg-slate-900"
+                  }
+                >
+                  <td
+                    className={`${
+                      compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                    } font-bold text-slate-800 dark:text-slate-100`}
+                  >
+                    {p.name}
+                    {typeof p.soldQty === "number" && (
+                      <span className="block text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                        Terjual {p.soldQty} porsi pada periode ini
+                      </span>
+                    )}
+                  </td>
+                  <td
+                    className={`${
+                      compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                    } text-right font-extrabold tabular-nums text-sky-700 dark:text-sky-400`}
+                  >
+                    {p.dailySuggestedStock}
+                  </td>
+                  <td
+                    className={`${
+                      compact ? "py-2 px-3" : "py-2.5 px-3.5"
+                    } text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100`}
+                  >
+                    {p.weeklySuggestedStock}
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -144,6 +162,30 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
 
   const data = initialData;
   const isOwner = data.staff.role === "owner";
+
+  React.useEffect(() => {
+    setPeriod(initialData.filter.period);
+    setSelectedOutletId(initialData.filter.outletId);
+    setStockPage(1);
+  }, [
+    initialData.filter.period,
+    initialData.filter.outletId,
+    initialData.filter.startDate,
+    initialData.filter.endDate,
+  ]);
+
+  const handleOutletChange = (nextOutletId: string) => {
+    setSelectedOutletId(nextOutletId);
+    startTransition(() => {
+      const url = new URL(window.location.href);
+      if (isOwner && nextOutletId) {
+        url.searchParams.set("outletId", nextOutletId);
+      } else {
+        url.searchParams.delete("outletId");
+      }
+      router.push(url.pathname + url.search);
+    });
+  };
 
   const handlePeriodChange = (newPeriod: "today" | "month") => {
     setPeriod(newPeriod);
@@ -306,7 +348,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
             {isOwner ? (
               <select
                 value={selectedOutletId}
-                onChange={(e) => setSelectedOutletId(e.target.value)}
+                onChange={(e) => handleOutletChange(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 shadow-2xs focus:border-[#0284C7] focus:ring-2 focus:ring-sky-100 dark:focus:ring-sky-900 focus:outline-hidden cursor-pointer"
               >
                 {data.availableOutlets.map((out) => (
@@ -347,7 +389,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
               INFORMASI
             </span>
             <h4 className="mt-3 text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
-              5 Menu Terlaris di {data.staff.outletName}!
+              5 Menu Terlaris di {data.staff.outletName} ({data.filter.periodLabel})
             </h4>
             <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               Cek dan optimalkan stok bahan baku untuk menjaga ketersediaan menu favorit pelanggan.
@@ -831,14 +873,22 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
         }}
       />
 
-      {/* 7. Section Tips Bisnis (Persis Screenshot Rekomendasi 5 Menu Terlaris & Kurang Laris) */}
-      <div className="space-y-4" id="tabel-menu-terlaris">
-        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 md:p-6 shadow-xs space-y-5">
+      {/* 7. Section Tips Bisnis (Tersambung dengan Filter Aktif Outlet & Periode) */}
+      <div className="space-y-4" id="tips-bisnis">
+        <div
+          id="tabel-menu-terlaris"
+          className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 md:p-6 shadow-xs space-y-5"
+        >
           {/* Header Tips Bisnis */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-              Tips Bisnis
-            </h3>
+            <div>
+              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                Tips Bisnis — {data.staff.outletName}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Periode filter aktif: <strong>{data.filter.periodLabel}</strong>
+              </p>
+            </div>
             <span className="text-xs text-slate-400 font-medium">
               Data diperbarui pada {data.businessTips.lastUpdatedDateStr}
             </span>
@@ -853,13 +903,13 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <BusinessTipsStockTable
               title="Menu Terlaris"
-              subtitle="Pastikan stok menu favorit pelanggan selalu tersedia"
+              subtitle={`Menu dengan penjualan tertinggi (${data.filter.periodLabel})`}
               variant="top"
               products={data.businessTips.topProducts}
             />
             <BusinessTipsStockTable
               title="Menu Kurang Laris"
-              subtitle="Anda bisa sesuaikan stok untuk menu di bawah ini"
+              subtitle={`Menu dengan penjualan terendah (${data.filter.periodLabel})`}
               variant="bottom"
               products={data.businessTips.bottomProducts}
             />
@@ -877,7 +927,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
             <li>Buatlah menu dengan varian atau menu bundling antara menu terlaris dan kurang laris untuk memaksimalkan stok bahan baku Anda.</li>
             <li>Buatlah Promo Spesial menggunakan menu kurang laris pada hari atau jam tertentu.</li>
             <li>Lakukan eksplorasi menu dengan Varian baru untuk meningkatkan minat pelanggan.</li>
-            <li>Fitur ini membutuhkan minimal 1 bulan data, segera pakai aplikasi POSLite Anda sekarang!</li>
+            <li>Analisis ini mengikuti periode filter aktif pada f&amp;b1621 dan akurasinya akan semakin baik dengan data minimal 1 bulan.</li>
           </ol>
         </div>
 
@@ -934,7 +984,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
                   Tips Bisnis — {data.staff.outletName}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Data diperbarui pada {data.businessTips.lastUpdatedDateStr}
+                  Periode: <strong className="text-slate-700 dark:text-slate-300">{data.filter.periodLabel}</strong> • Diperbarui {data.businessTips.lastUpdatedDateStr}
                 </p>
               </div>
               <button
@@ -980,7 +1030,7 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
                 <li>Buatlah menu dengan varian atau menu bundling antara menu terlaris dan kurang laris untuk memaksimalkan stok bahan baku Anda.</li>
                 <li>Buatlah Promo Spesial menggunakan menu kurang laris pada hari atau jam tertentu.</li>
                 <li>Lakukan eksplorasi menu dengan Varian baru untuk meningkatkan minat pelanggan.</li>
-                <li>Fitur ini membutuhkan minimal 1 bulan data, segera pakai aplikasi POSLite Anda sekarang!</li>
+                <li>Analisis ini mengikuti periode filter aktif pada f&amp;b1621 dan akurasinya akan semakin baik dengan data minimal 1 bulan.</li>
               </ol>
             </div>
 
@@ -1199,25 +1249,33 @@ function CompositionCard({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50 dark:divide-slate-800/70 text-slate-700 dark:text-slate-200 font-medium">
-            {slices.map((s) => (
-              <tr key={s.label}>
-                <td className="py-2 flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-sm shrink-0"
-                    style={{ backgroundColor: s.color }}
-                  />
-                  <span className="truncate max-w-[120px] font-bold text-slate-800 dark:text-slate-100">
-                    {s.label}
-                  </span>
-                </td>
-                <td className="py-2 text-right font-medium">
-                  {formatRupiah(s.value)}
-                </td>
-                <td className="py-2 text-right font-extrabold text-slate-900 dark:text-slate-100">
-                  {s.percentage}%
+            {slices.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="py-4 text-center text-xs text-slate-400 italic">
+                  Belum ada penjualan pada filter ini.
                 </td>
               </tr>
-            ))}
+            ) : (
+              slices.map((s) => (
+                <tr key={s.label}>
+                  <td className="py-2 flex items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 rounded-sm shrink-0"
+                      style={{ backgroundColor: s.color }}
+                    />
+                    <span className="truncate max-w-[120px] font-bold text-slate-800 dark:text-slate-100">
+                      {s.label}
+                    </span>
+                  </td>
+                  <td className="py-2 text-right font-medium">
+                    {formatRupiah(s.value)}
+                  </td>
+                  <td className="py-2 text-right font-extrabold text-slate-900 dark:text-slate-100">
+                    {s.percentage}%
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>

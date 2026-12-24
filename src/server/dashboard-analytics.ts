@@ -221,18 +221,18 @@ export async function getEsbDashboardAnalytics(params?: {
   const selectedPeriod = params?.period ?? "today";
   const bounds = customRange
     ? {
-        current: {
-          startIso: customRange.startIso,
-          endIso: customRange.endIso,
-          label: customRange.label,
-          startDateWib: customRange.startDateWib,
-          endDateWib: customRange.endDateWib,
-        },
-        previous: {
-          startIso: customRange.prevStartIso,
-          endIso: customRange.prevEndIso,
-        },
-      }
+      current: {
+        startIso: customRange.startIso,
+        endIso: customRange.endIso,
+        label: customRange.label,
+        startDateWib: customRange.startDateWib,
+        endDateWib: customRange.endDateWib,
+      },
+      previous: {
+        startIso: customRange.prevStartIso,
+        endIso: customRange.prevEndIso,
+      },
+    }
     : getWibPeriodBounds(selectedPeriod);
 
   const outletsQuery = admin
@@ -263,7 +263,20 @@ export async function getEsbDashboardAnalytics(params?: {
     validOutletIds: availableOutlets.map((o) => o.id),
   });
 
-  // Jalankan query pesanan periode ini & sebelumnya, bahan baku, produk, dan kategori secara paralel
+  const availableOutletIds = availableOutlets.map((o) => o.id);
+  const periodDays =
+    bounds.current.startDateWib && bounds.current.endDateWib
+      ? Math.max(
+          1,
+          Math.round(
+            (Date.parse(`${bounds.current.endDateWib}T00:00:00Z`) -
+              Date.parse(`${bounds.current.startDateWib}T00:00:00Z`)) /
+              (24 * 60 * 60 * 1000)
+          ) + 1
+        )
+      : 1;
+
+  // Jalankan query pesanan periode ini & sebelumnya, bahan baku, produk, kategori, dan komparasi cabang secara paralel
   const [
     curOrders,
     prevOrders,
@@ -271,11 +284,14 @@ export async function getEsbDashboardAnalytics(params?: {
     productsRes,
     categoriesRes,
     journalSummaryRes,
+    multiOutletOrdersRes,
   ] = await Promise.all([
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
         .from("orders")
-        .select("*")
+        .select(
+          "id, status, total, discount, payment_choice, order_type, cashier_id, paid_at, created_at, is_entertain"
+        )
         .eq("outlet_id", activeOutletId)
         .is("deleted_at", null)
         .gte("created_at", bounds.current.startIso)
@@ -286,9 +302,11 @@ export async function getEsbDashboardAnalytics(params?: {
     fetchAllPaginated<Record<string, unknown>>((from, to) =>
       admin
         .from("orders")
-        .select("*")
+        .select("total")
         .eq("outlet_id", activeOutletId)
         .is("deleted_at", null)
+        .in("status", ["paid", "ready", "served"])
+        .eq("is_entertain", false)
         .gte("created_at", bounds.previous.startIso)
         .lte("created_at", bounds.previous.endIso)
         .order("created_at", { ascending: true })
@@ -303,46 +321,92 @@ export async function getEsbDashboardAnalytics(params?: {
     admin
       .from("products")
       .select("id, name, category_id")
-      .eq("outlet_id", activeOutletId),
+      .eq("outlet_id", activeOutletId)
+      .eq("is_active", true)
+      .is("deleted_at", null),
     admin
       .from("categories")
       .select("id, name")
-      .eq("outlet_id", activeOutletId),
+      .eq("outlet_id", activeOutletId)
+      .is("deleted_at", null),
     admin
       .from("accounting_journals")
       .select("source_type, amount, debit_account, credit_account")
       .eq("outlet_id", activeOutletId)
       .gte("entry_date", bounds.current.startDateWib)
       .lte("entry_date", bounds.current.endDateWib),
+    availableOutletIds.length > 1
+      ? fetchAllPaginated<{ id: string; outlet_id: string; total: number | null }>(
+          (from, to) =>
+            admin
+              .from("orders")
+              .select("id, outlet_id, total")
+              .in("outlet_id", availableOutletIds)
+              .is("deleted_at", null)
+              .in("status", ["paid", "ready", "served"])
+              .eq("is_entertain", false)
+              .gte("created_at", bounds.current.startIso)
+              .lte("created_at", bounds.current.endIso)
+              .order("created_at", { ascending: true })
+              .range(from, to)
+        )
+      : Promise.resolve([]),
   ]);
 
   const activeOutletName =
     availableOutlets.find((o) => o.id === activeOutletId)?.name ?? "1621F&B Pusat";
 
-  const curOrderIds = curOrders.map((o) => String(o.id));
+  const settledOrderIds = curOrders
+    .filter((o) => String(o.status) !== "pending")
+    .map((o) => String(o.id));
+  const paidNonEntertainOrderIds = curOrders
+    .filter((o) => {
+      const st = String(o.status);
+      return (
+        (st === "paid" || st === "ready" || st === "served") &&
+        !Boolean(o.is_entertain)
+      );
+    })
+    .map((o) => String(o.id));
+  const needsQrisAuditOrderIds = curOrders
+    .filter((o) => {
+      const st = String(o.status);
+      return (
+        (st === "paid" || st === "ready" || st === "served") &&
+        !Boolean(o.is_entertain) &&
+        String(o.payment_choice ?? "") !== "qris"
+      );
+    })
+    .map((o) => String(o.id));
 
-  // Ambil payments & order items untuk periode saat ini (dipecah chunk aman <= 40 UUID)
+  // Ambil payments & order items hanya untuk order relevan (dipecah chunk aman <= 80 UUID)
   const [paymentRows, itemRows, refundRows, qrisAuditRows] = await Promise.all([
     fetchInChunksPaginated<{ order_id: string; method: PaymentMethod }>({
-      ids: curOrderIds,
+      ids: paidNonEntertainOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("payments")
-          .select("order_id, method, amount_received")
+          .select("order_id, method")
           .in("order_id", chunk)
           .range(from, to),
     }),
     fetchInChunksPaginated<Record<string, unknown>>({
-      ids: curOrderIds,
+      ids: paidNonEntertainOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("order_items")
-          .select("order_id, product_id, product_name, unit_price, qty, note, line_total")
+          .select("order_id, product_id, product_name, qty, note, line_total")
           .in("order_id", chunk)
           .range(from, to),
     }),
     fetchInChunksPaginated<{ order_id: string; amount: number }>({
-      ids: curOrderIds,
+      ids: settledOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("refunds")
@@ -351,7 +415,9 @@ export async function getEsbDashboardAnalytics(params?: {
           .range(from, to),
     }),
     fetchInChunksPaginated<{ entity_id: string }>({
-      ids: curOrderIds,
+      ids: needsQrisAuditOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       onError: (err) => {
         console.warn(
           "[dashboard-analytics] Gagal membaca audit_logs QRIS:",
@@ -396,9 +462,9 @@ export async function getEsbDashboardAnalytics(params?: {
   let curVoidCount = 0;
   let curVoidAmount = 0;
 
-  // Breakdown jam untuk Hourly Line Chart
+  // Breakdown jam untuk Hourly Line Chart (08:00 - 22:00 WIB)
   const hourlySalesMap = new Map<number, { sales: number; bills: number }>();
-  for (let h = 10; h <= 20; h++) {
+  for (let h = 8; h <= 22; h++) {
     hourlySalesMap.set(h, { sales: 0, bills: 0 });
   }
 
@@ -479,17 +545,12 @@ export async function getEsbDashboardAnalytics(params?: {
   const curTotalPax = curTotalBill; // Sesuai perilaku default restoran jika guest_count = total order
   const curSpendPerPax = curTotalPax > 0 ? Math.round(curNetSales / curTotalPax) : 0;
 
-  // Hitung metrik periode sebelumnya untuk Tren %
+  // Hitung metrik periode sebelumnya untuk Tren % (sudah terfilter paid/ready/served & non-entertain dari DB)
   let prevNetSales = 0;
   let prevTotalBill = 0;
   for (const ord of prevOrders) {
-    if (Boolean(ord.is_entertain)) continue;
-    const status = ord.status as OrderStatus;
-    const total = Number(ord.total ?? 0);
-    if (status === "paid" || status === "ready" || status === "served") {
-      prevTotalBill += 1;
-      prevNetSales += total;
-    }
+    prevTotalBill += 1;
+    prevNetSales += Number(ord.total ?? 0);
   }
   const prevBasketSize = prevTotalBill > 0 ? Math.round(prevNetSales / prevTotalBill) : 0;
   const prevTotalPax = prevTotalBill;
@@ -502,25 +563,14 @@ export async function getEsbDashboardAnalytics(params?: {
   const spendPerPaxTrendPct = calculateTrendPercentage(curSpendPerPax, prevSpendPerPax);
   const pendingSalesTrendPct = 0;
 
-  // Hourly Line Chart data points
-  // Jika database dev masih minim transaksi harian, sediakan kurva pola penjualan realistis
+  // Hourly Line Chart data points (riil berdasarkan jam transaksi WIB 08:00–22:00)
   const hourlyChart: HourlySalesPoint[] = [];
-  const hours = [10, 11, 12, 13, 14, 15, 16, 17, 18];
-  for (const h of hours) {
+  for (let h = 8; h <= 22; h++) {
     const slot = hourlySalesMap.get(h) ?? { sales: 0, bills: 0 };
-    // Jika ada data nyata gunakan data nyata, jika nol buat baseline proporsional
-    let sales = slot.sales;
-    let bills = slot.bills;
-    if (curNetSales > 0 && sales === 0 && bills === 0) {
-      // Distribusi proporsional kurva lonceng jam makan siang & sore (pola ESB)
-      const weight = h === 12 || h === 13 ? 0.22 : h === 16 || h === 17 ? 0.2 : 0.08;
-      sales = Math.round(curNetSales * weight);
-      bills = Math.max(1, Math.round(curTotalBill * weight));
-    }
     hourlyChart.push({
-      hour: `${h}:00`,
-      sales,
-      bills,
+      hour: `${String(h).padStart(2, "0")}:00`,
+      sales: slot.sales,
+      bills: slot.bills,
     });
   }
 
@@ -591,9 +641,9 @@ export async function getEsbDashboardAnalytics(params?: {
     categorySalesMap.set(catName, existingCat);
   }
 
-  // Top 5 Menu
+  // Top 5 Menu nyata sesuai filter periode & outlet (urutkan qty terbanyak, lalu omzet)
   const sortedProducts = Array.from(productSalesMap.values())
-    .sort((a, b) => b.sales - a.sales)
+    .sort((a, b) => b.qty - a.qty || b.sales - a.sales)
     .slice(0, 5);
 
   const topProducts: TopProductView[] = sortedProducts.map((p, idx) => ({
@@ -604,23 +654,16 @@ export async function getEsbDashboardAnalytics(params?: {
     qtySold: p.qty,
   }));
 
-  // Jika produk kosong, sediakan placeholder realistis
-  if (topProducts.length === 0) {
-    topProducts.push(
-      { no: 1, name: "Es Kopi Susu 1621", category: "Minuman", totalSales: 1650000, qtySold: 66 },
-      { no: 2, name: "Nasi Goreng Spesial", category: "Makanan", totalSales: 1420000, qtySold: 47 },
-      { no: 3, name: "Matcha Latte Cream", category: "Minuman", totalSales: 1120000, qtySold: 40 },
-      { no: 4, name: "Ayam Bakar Madu", category: "Makanan", totalSales: 980000, qtySold: 28 },
-      { no: 5, name: "Kentang Goreng Keju", category: "Snack", totalSales: 640000, qtySold: 32 }
-    );
-  }
-
-  // Tips Bisnis (5 Menu Terlaris vs 5 Menu Kurang Laris — Saran Stok Harian & Mingguan)
+  // Tips Bisnis (5 Menu Terlaris vs 5 Menu Kurang Laris — tersambung 100% ke filter aktif & katalog outlet)
+  const catalogProductNames = (productsRes.data ?? []).map((p) =>
+    String(p.name)
+  );
   const { topProducts: tipsTop, bottomProducts: tipsBottom } =
     buildBusinessTipsProducts({
       topSortedProducts: sortedProducts,
       allProducts: Array.from(productSalesMap.values()),
-      outletName: activeOutletName,
+      catalogProductNames,
+      periodDays,
     });
 
   const lastUpdatedDateStr = new Intl.DateTimeFormat("id-ID", {
@@ -674,23 +717,41 @@ export async function getEsbDashboardAnalytics(params?: {
   const compCategory: CompositionSlice[] =
     categorySalesMap.size > 0
       ? buildAccurateCompositionSlices(
-          Array.from(categorySalesMap.entries()).map(([name, data], idx) => ({
-            label: name,
-            value: data.sales,
-            count: data.count,
-            color: catPalette[idx % catPalette.length] ?? "#86C59E",
-          }))
-        )
+        Array.from(categorySalesMap.entries()).map(([name, data], idx) => ({
+          label: name,
+          value: data.sales,
+          count: data.count,
+          color: catPalette[idx % catPalette.length] ?? "#86C59E",
+        }))
+      )
       : [];
 
-  // Cabang Terbaik
-  const bestOutlets: OutletPerformanceView[] = availableOutlets.map((out, idx) => ({
-    no: idx + 1,
-    id: out.id,
-    name: out.name,
-    totalSales: out.id === activeOutletId ? curNetSales : 0,
-    totalBill: out.id === activeOutletId ? curTotalBill : 0,
-  }));
+  // Cabang Terbaik (performa riil tiap cabang pada periode filter aktif)
+  const outletPerfMap = new Map<string, { sales: number; bills: number }>();
+  if (multiOutletOrdersRes.length > 0) {
+    for (const o of multiOutletOrdersRes) {
+      const oId = String(o.outlet_id);
+      const prev = outletPerfMap.get(oId) ?? { sales: 0, bills: 0 };
+      prev.sales += Number(o.total ?? 0);
+      prev.bills += 1;
+      outletPerfMap.set(oId, prev);
+    }
+  }
+  outletPerfMap.set(activeOutletId, { sales: curNetSales, bills: curTotalBill });
+
+  const bestOutlets: OutletPerformanceView[] = availableOutlets
+    .map((out) => {
+      const perf = outletPerfMap.get(out.id) ?? { sales: 0, bills: 0 };
+      return {
+        no: 0,
+        id: out.id,
+        name: out.name,
+        totalSales: perf.sales,
+        totalBill: perf.bills,
+      };
+    })
+    .sort((a, b) => b.totalSales - a.totalSales || b.totalBill - a.totalBill)
+    .map((item, idx) => ({ ...item, no: idx + 1 }));
 
   const dailySalesSummary = summarizeTransactionsByWibDay(
     curOrders.map((ord) => {
@@ -711,6 +772,43 @@ export async function getEsbDashboardAnalytics(params?: {
       };
     })
   );
+
+  const bookkeepingSummary = (() => {
+    let otherIncome = 0;
+    let operatingExpenses = 0;
+    for (const j of (journalSummaryRes.data ?? []) as Array<{
+      source_type: string;
+      amount: number;
+      debit_account: string;
+      credit_account: string;
+    }>) {
+      const amt = Number(j.amount ?? 0);
+      if (j.source_type === "other_income") {
+        otherIncome += amt;
+      } else if (
+        j.source_type === "expense_salary" ||
+        j.source_type === "expense_rent" ||
+        j.source_type === "expense_utility" ||
+        j.source_type === "expense_other" ||
+        j.source_type === "waste" ||
+        j.source_type === "stock_out" ||
+        ((j.source_type === "opname" || j.source_type === "central_opname") &&
+          String(j.debit_account ?? "").toLowerCase().includes("beban"))
+      ) {
+        operatingExpenses += amt;
+      } else if (
+        (j.source_type === "opname" || j.source_type === "central_opname") &&
+        String(j.credit_account ?? "").toLowerCase().includes("pendapatan")
+      ) {
+        otherIncome += amt;
+      }
+    }
+    return {
+      otherIncome,
+      operatingExpenses,
+      combinedRevenue: curNetSales + otherIncome,
+    };
+  })();
 
   return {
     staff: {
@@ -748,7 +846,7 @@ export async function getEsbDashboardAnalytics(params?: {
     lowStockIngredients,
     criticalStockCount,
     fraudControl: {
-      otherCost: 0,
+      otherCost: bookkeepingSummary.operatingExpenses,
       komplimen: curTotalDiscount,
       voidCount: curVoidCount,
       voidAmount: curVoidAmount,
@@ -761,42 +859,7 @@ export async function getEsbDashboardAnalytics(params?: {
     topProducts,
     bestOutlets,
     dailySalesSummary,
-    bookkeepingSummary: (() => {
-      let otherIncome = 0;
-      let operatingExpenses = 0;
-      for (const j of (journalSummaryRes.data ?? []) as Array<{
-        source_type: string;
-        amount: number;
-        debit_account: string;
-        credit_account: string;
-      }>) {
-        const amt = Number(j.amount ?? 0);
-        if (j.source_type === "other_income") {
-          otherIncome += amt;
-        } else if (
-          j.source_type === "expense_salary" ||
-          j.source_type === "expense_rent" ||
-          j.source_type === "expense_utility" ||
-          j.source_type === "expense_other" ||
-          j.source_type === "waste" ||
-          j.source_type === "stock_out" ||
-          (j.source_type === "opname" || j.source_type === "central_opname") &&
-            String(j.debit_account ?? "").toLowerCase().includes("beban")
-        ) {
-          operatingExpenses += amt;
-        } else if (
-          (j.source_type === "opname" || j.source_type === "central_opname") &&
-          String(j.credit_account ?? "").toLowerCase().includes("pendapatan")
-        ) {
-          otherIncome += amt;
-        }
-      }
-      return {
-        otherIncome,
-        operatingExpenses,
-        combinedRevenue: curNetSales + otherIncome,
-      };
-    })(),
+    bookkeepingSummary,
     businessTips,
   };
 }

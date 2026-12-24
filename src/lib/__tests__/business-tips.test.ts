@@ -24,11 +24,11 @@ describe("src/lib/business-tips.ts", () => {
     });
   });
 
-  it("menyusun menu terlaris & kurang laris dengan saran stok harian dan mingguan dari data penjualan nyata", () => {
+  it("menyusun menu terlaris & kurang laris dari data penjualan nyata + katalog aktif sesuai jumlah hari filter tanpa fallback dummy", () => {
     const products = [
-      { name: "Steak Barbeque", sales: 320000, qty: 10 },
+      { name: "Steak Barbeque", sales: 320000, qty: 14 },
       { name: "Mix Platter", sales: 240000, qty: 8 },
-      { name: "Cappucinno", sales: 200000, qty: 8 },
+      { name: "Cappucinno", sales: 200000, qty: 7 },
       { name: "Black", sales: 150000, qty: 6 },
       { name: "Leci Tea", sales: 120000, qty: 5 },
       { name: "Lemon Tea", sales: 20000, qty: 1 },
@@ -37,37 +37,55 @@ describe("src/lib/business-tips.ts", () => {
     const res = buildBusinessTipsProducts({
       topSortedProducts: products.slice(0, 5),
       allProducts: products,
-      outletName: "LATTE SPACE",
+      catalogProductNames: [...products.map((p) => p.name), "Roti Bakar Coklat"],
+      periodDays: 7,
     });
 
     assert.equal(res.topProducts.length, 5);
-    assert.equal(res.bottomProducts.length, 5);
+    assert.equal(res.bottomProducts.length, 2);
 
+    // 14 porsi / 7 hari = 2 porsi/hari -> mingguan 14 porsi, harian 2 porsi
     assert.deepEqual(res.topProducts[0], {
       name: "Steak Barbeque",
-      weeklySuggestedStock: 55, // Math.round(10 * 3.5 + 20)
-      dailySuggestedStock: 8, // Math.ceil(55 / 7)
+      dailySuggestedStock: 2,
+      weeklySuggestedStock: 14,
+      soldQty: 14,
+      totalSales: 320000,
     });
 
+    // Item katalog belum terjual pada periode filter muncul paling atas di Kurang Laris
     assert.deepEqual(res.bottomProducts[0], {
-      name: "Lemon Tea",
-      weeklySuggestedStock: 2, // Math.round(1 * 0.5 + 1)
+      name: "Roti Bakar Coklat",
       dailySuggestedStock: 1,
+      weeklySuggestedStock: 1,
+      soldQty: 0,
+      totalSales: 0,
     });
+    assert.equal(res.bottomProducts[1]?.name, "Lemon Tea");
   });
 
-  it("menyediakan fallback harian dan mingguan saat data penjualan belum mencapai 5 menu", () => {
-    const res = buildBusinessTipsProducts({
-      topSortedProducts: [{ name: "Ramen", sales: 50000, qty: 1 }],
-      allProducts: [{ name: "Ramen", sales: 50000, qty: 1 }],
-      outletName: "SAIKO RAMEN",
+  it("tidak menimpa penjualan nyata dengan data dummy saat item terjual < 5 atau 0", () => {
+    const fewRes = buildBusinessTipsProducts({
+      topSortedProducts: [{ name: "Ramen", sales: 50000, qty: 2 }],
+      allProducts: [{ name: "Ramen", sales: 50000, qty: 2 }],
+      catalogProductNames: ["Ramen", "Gyoza"],
+      periodDays: 1,
     });
 
-    assert.equal(res.topProducts.length, 5);
-    assert.equal(res.bottomProducts.length, 5);
-    for (const p of [...res.topProducts, ...res.bottomProducts]) {
-      assert.ok(p.dailySuggestedStock >= 1);
-      assert.ok(p.weeklySuggestedStock >= p.dailySuggestedStock);
-    }
+    assert.equal(fewRes.topProducts.length, 1);
+    assert.equal(fewRes.topProducts[0]?.name, "Ramen");
+    assert.equal(fewRes.topProducts[0]?.dailySuggestedStock, 2);
+    assert.equal(fewRes.topProducts[0]?.weeklySuggestedStock, 14);
+    assert.equal(fewRes.bottomProducts.length, 1);
+    assert.equal(fewRes.bottomProducts[0]?.name, "Gyoza");
+
+    const emptyRes = buildBusinessTipsProducts({
+      topSortedProducts: [],
+      allProducts: [],
+      catalogProductNames: [],
+      periodDays: 1,
+    });
+    assert.equal(emptyRes.topProducts.length, 0);
+    assert.equal(emptyRes.bottomProducts.length, 0);
   });
 });
