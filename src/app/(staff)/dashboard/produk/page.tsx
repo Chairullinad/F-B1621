@@ -25,7 +25,7 @@ export default async function ProdukPage() {
         .maybeSingle(),
       admin
         .from("ingredients")
-        .select("id, name, category, unit, current_stock, selling_price")
+        .select("id, name, category, unit, current_stock, unit_cost, selling_price")
         .eq("outlet_id", staff.outletId)
         .is("deleted_at", null)
         .eq("is_active", true)
@@ -38,6 +38,7 @@ export default async function ProdukPage() {
     category: String(row.category ?? "Bahan Umum"),
     unit: String(row.unit ?? "pcs"),
     current_stock: Number(row.current_stock ?? 0),
+    unit_cost: Number(row.unit_cost ?? 0),
     selling_price: Number(row.selling_price ?? 0),
   }));
 

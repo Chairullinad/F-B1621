@@ -45,6 +45,7 @@ export interface ProductManagerIngredientOption {
   category: string;
   unit: string;
   current_stock: number;
+  unit_cost?: number;
   selling_price: number;
 }
 
@@ -103,6 +104,7 @@ export function ProductManager({
     initialCategories[0]?.id ?? ""
   );
   const [priceStr, setPriceStr] = React.useState("");
+  const [cogsStr, setCogsStr] = React.useState("");
   const [imageUrl, setImageUrl] = React.useState("");
   const [isAvailable, setIsAvailable] = React.useState(true);
   const [linkedIngredientId, setLinkedIngredientId] = React.useState<string>("");
@@ -123,6 +125,7 @@ export function ProductManager({
   const [editName, setEditName] = React.useState("");
   const [editCategoryId, setEditCategoryId] = React.useState("");
   const [editPriceStr, setEditPriceStr] = React.useState("");
+  const [editCogsStr, setEditCogsStr] = React.useState("");
   const [editImageUrl, setEditImageUrl] = React.useState("");
   const [editIsAvailable, setEditIsAvailable] = React.useState(true);
   const [editLinkedIngredientId, setEditLinkedIngredientId] = React.useState<string>("");
@@ -320,12 +323,19 @@ export function ProductManager({
       toast.error("Harga harus berupa bilangan bulat Rupiah (contoh: 25000).");
       return;
     }
+    const parsedCogs =
+      cogsStr.trim() === "" ? 0 : Number.parseInt(cogsStr.trim(), 10);
+    if (!Number.isInteger(parsedCogs) || parsedCogs < 0) {
+      toast.error("Modal / HPP harus berupa bilangan bulat Rupiah.");
+      return;
+    }
 
     startTransition(async () => {
       const res = await createProductAction({
         categoryId: categoryId || (categories[0]?.id ?? ""),
         name,
         price: parsedPrice,
+        cogsEstimate: parsedCogs,
         imageUrl: imageUrl.trim() || null,
         isAvailable,
         isActive: true,
@@ -347,6 +357,7 @@ export function ProductManager({
       }
       setName("");
       setPriceStr("");
+      setCogsStr("");
       setImageUrl("");
       setIsAvailable(true);
       setLinkedIngredientId("");
@@ -392,6 +403,11 @@ export function ProductManager({
     const effectivePrice =
       linked && linked.selling_price > 0 ? linked.selling_price : product.price;
     setEditPriceStr(String(effectivePrice));
+    const effectiveCogs =
+      linked && (linked.unit_cost ?? 0) > 0
+        ? Math.round(Number(linked.unit_cost))
+        : Number(product.cogs_estimate ?? 0);
+    setEditCogsStr(effectiveCogs > 0 ? String(effectiveCogs) : "");
     setEditImageUrl(product.image_url ?? "");
     setEditIsAvailable(product.is_available);
     setEditAddonGroupIds(addonGroupIdsByProduct.get(product.id) ?? []);
@@ -405,6 +421,12 @@ export function ProductManager({
       toast.error("Harga harus berupa bilangan bulat Rupiah.");
       return;
     }
+    const parsedEditCogs =
+      editCogsStr.trim() === "" ? 0 : Number.parseInt(editCogsStr.trim(), 10);
+    if (!Number.isInteger(parsedEditCogs) || parsedEditCogs < 0) {
+      toast.error("Modal / HPP harus berupa bilangan bulat Rupiah.");
+      return;
+    }
 
     const targetId = editingProduct.id;
     const targetAddonGroupIds = [...editAddonGroupIds];
@@ -416,6 +438,7 @@ export function ProductManager({
               name: editName,
               category_id: editCategoryId,
               price: parsedPrice,
+              cogs_estimate: parsedEditCogs,
               image_url: editImageUrl.trim() || null,
               is_available: editIsAvailable,
               linked_ingredient_id: editLinkedIngredientId || null,
@@ -431,6 +454,7 @@ export function ProductManager({
         categoryId: editCategoryId,
         name: editName,
         price: parsedPrice,
+        cogsEstimate: parsedEditCogs,
         imageUrl: editImageUrl.trim() || null,
         isAvailable: editIsAvailable,
         isActive: true,
@@ -708,6 +732,18 @@ export function ProductManager({
                           Dari Master Outlet
                         </div>
                       )}
+                      {(() => {
+                        const modalVal =
+                          linkedIng && (linkedIng.unit_cost ?? 0) > 0
+                            ? Math.round(Number(linkedIng.unit_cost))
+                            : Number(product.cogs_estimate ?? 0);
+                        if (modalVal <= 0) return null;
+                        return (
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            Modal HPP: {formatRupiah(modalVal)}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     <td className="px-4 py-3.5 text-center">
@@ -840,6 +876,9 @@ export function ProductManager({
                         if (ing.selling_price > 0) {
                           setPriceStr(String(ing.selling_price));
                         }
+                        if ((ing.unit_cost ?? 0) > 0) {
+                          setCogsStr(String(Math.round(Number(ing.unit_cost))));
+                        }
                       }
                     }}
                     className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
@@ -877,6 +916,24 @@ export function ProductManager({
                     {formatRupiah(Number(priceStr))}
                   </p>
                 )}
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Modal / HPP per Porsi (Rupiah — Opsional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  placeholder="Kosongkan jika pakai Resep BOM atau 32%"
+                  value={cogsStr}
+                  onChange={(e) => setCogsStr(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Prioritas HPP otomatis: Resep BOM → Harga Pokok Master Barang → Modal manual ini → Estimasi 32%.
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -1068,8 +1125,13 @@ export function ProductManager({
                       const nextId = e.target.value;
                       setEditLinkedIngredientId(nextId);
                       const ing = ingredientById.get(nextId);
-                      if (ing && ing.selling_price > 0) {
-                        setEditPriceStr(String(ing.selling_price));
+                      if (ing) {
+                        if (ing.selling_price > 0) {
+                          setEditPriceStr(String(ing.selling_price));
+                        }
+                        if ((ing.unit_cost ?? 0) > 0) {
+                          setEditCogsStr(String(Math.round(Number(ing.unit_cost))));
+                        }
                       }
                     }}
                     className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
@@ -1098,6 +1160,21 @@ export function ProductManager({
                   required
                   value={editPriceStr}
                   onChange={(e) => setEditPriceStr(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[13px] font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Modal / HPP per Porsi (Rupiah — Opsional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  placeholder="Kosongkan jika pakai Resep BOM atau 32%"
+                  value={editCogsStr}
+                  onChange={(e) => setEditCogsStr(e.target.value)}
                   className="w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-[14px] text-slate-800 dark:text-slate-100 focus:border-[#1E88E5] outline-hidden"
                 />
               </div>

@@ -75,6 +75,13 @@ const productCreateSchema = z.object({
   isActive: z.boolean(),
   linkedIngredientId: z.string().uuid().nullable().optional(),
   stockQty: z.number().int().min(0).nullable().optional(),
+  cogsEstimate: z
+    .number()
+    .int("Modal / HPP wajib berupa bilangan bulat Rupiah.")
+    .min(0, "Modal / HPP tidak boleh negatif.")
+    .max(100_000_000, "Modal / HPP melebihi batas wajar.")
+    .nullable()
+    .optional(),
 });
 
 const productUpdateSchema = productCreateSchema.extend({
@@ -353,6 +360,7 @@ export async function createProductAction(rawInput: {
   isActive: boolean;
   linkedIngredientId?: string | null;
   stockQty?: number | null;
+  cogsEstimate?: number | null;
 }): Promise<ActionResult & { product?: ProductRow }> {
   const parsed = productCreateSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -383,11 +391,12 @@ export async function createProductAction(rawInput: {
 
   let resolvedPrice = parsed.data.price;
   let resolvedStockQty = parsed.data.stockQty ?? null;
+  let resolvedCogsEstimate = parsed.data.cogsEstimate ?? 0;
   const linkedIngId = parsed.data.linkedIngredientId ?? null;
   if (linkedIngId) {
     const { data: linkedIng } = await admin
       .from("ingredients")
-      .select("id, current_stock, selling_price")
+      .select("id, current_stock, unit_cost, selling_price")
       .eq("id", linkedIngId)
       .eq("outlet_id", staff.outletId)
       .is("deleted_at", null)
@@ -401,6 +410,9 @@ export async function createProductAction(rawInput: {
       }
       if (resolvedPrice <= 0 && Number(linkedIng.selling_price ?? 0) > 0) {
         resolvedPrice = Math.round(Number(linkedIng.selling_price));
+      }
+      if (resolvedCogsEstimate <= 0 && Number(linkedIng.unit_cost ?? 0) > 0) {
+        resolvedCogsEstimate = Math.round(Number(linkedIng.unit_cost));
       }
     }
   }
@@ -424,6 +436,7 @@ export async function createProductAction(rawInput: {
       ...basePayload,
       linked_ingredient_id: linkedIngId,
       stock_qty: resolvedStockQty,
+      cogs_estimate: resolvedCogsEstimate,
     })
     .select("*")
     .single();
@@ -431,7 +444,8 @@ export async function createProductAction(rawInput: {
   if (
     error &&
     (error.message.toLowerCase().includes("linked_ingredient_id") ||
-      error.message.toLowerCase().includes("stock_qty"))
+      error.message.toLowerCase().includes("stock_qty") ||
+      error.message.toLowerCase().includes("cogs_estimate"))
   ) {
     const retry = await admin
       .from("products")
@@ -504,6 +518,7 @@ export async function updateProductAction(rawInput: {
   isActive: boolean;
   linkedIngredientId?: string | null;
   stockQty?: number | null;
+  cogsEstimate?: number | null;
 }): Promise<ActionResult> {
   const parsed = productUpdateSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -534,11 +549,12 @@ export async function updateProductAction(rawInput: {
 
   let resolvedPrice = parsed.data.price;
   let resolvedStockQty = parsed.data.stockQty ?? null;
+  let resolvedCogsEstimate = parsed.data.cogsEstimate ?? 0;
   const linkedIngId = parsed.data.linkedIngredientId ?? null;
   if (linkedIngId) {
     const { data: linkedIng } = await admin
       .from("ingredients")
-      .select("id, current_stock, selling_price")
+      .select("id, current_stock, unit_cost, selling_price")
       .eq("id", linkedIngId)
       .eq("outlet_id", staff.outletId)
       .is("deleted_at", null)
@@ -552,6 +568,9 @@ export async function updateProductAction(rawInput: {
       }
       if (resolvedPrice <= 0 && Number(linkedIng.selling_price ?? 0) > 0) {
         resolvedPrice = Math.round(Number(linkedIng.selling_price));
+      }
+      if (resolvedCogsEstimate <= 0 && Number(linkedIng.unit_cost ?? 0) > 0) {
+        resolvedCogsEstimate = Math.round(Number(linkedIng.unit_cost));
       }
     }
   }
@@ -574,6 +593,7 @@ export async function updateProductAction(rawInput: {
       ...baseUpdate,
       linked_ingredient_id: linkedIngId,
       stock_qty: resolvedStockQty,
+      cogs_estimate: resolvedCogsEstimate,
     })
     .eq("id", parsed.data.id)
     .eq("outlet_id", staff.outletId)
@@ -582,7 +602,8 @@ export async function updateProductAction(rawInput: {
   if (
     error &&
     (error.message.toLowerCase().includes("linked_ingredient_id") ||
-      error.message.toLowerCase().includes("stock_qty"))
+      error.message.toLowerCase().includes("stock_qty") ||
+      error.message.toLowerCase().includes("cogs_estimate"))
   ) {
     const retry = await admin
       .from("products")

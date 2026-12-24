@@ -2435,11 +2435,18 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
 
   const productIds = [...new Set(orderItems.map((i) => i.product_id as string))];
 
-  const { data: recipes } = await admin
-    .from("product_recipes")
-    .select("product_id, ingredient_id, qty_per_portion")
-    .eq("outlet_id", params.outletId)
-    .in("product_id", productIds);
+  const [{ data: recipes }, { data: productsMeta }] = await Promise.all([
+    admin
+      .from("product_recipes")
+      .select("product_id, ingredient_id, qty_per_portion")
+      .eq("outlet_id", params.outletId)
+      .in("product_id", productIds),
+    admin
+      .from("products")
+      .select("id, cogs_estimate, linked_ingredient_id")
+      .eq("outlet_id", params.outletId)
+      .in("id", productIds),
+  ]);
 
   const typedRecipes = (recipes ?? []) as Array<{
     product_id: string;
@@ -2447,8 +2454,25 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
     qty_per_portion: number;
   }>;
 
+  const productMetaMap = new Map(
+    (productsMeta ?? []).map((p) => [
+      String(p.id),
+      {
+        cogs_estimate: Math.max(0, roundRupiah(Number(p.cogs_estimate ?? 0))),
+        linked_ingredient_id: p.linked_ingredient_id
+          ? String(p.linked_ingredient_id)
+          : null,
+      },
+    ])
+  );
+
   const ingredientIds = [
-    ...new Set(typedRecipes.map((r) => String(r.ingredient_id))),
+    ...new Set([
+      ...typedRecipes.map((r) => String(r.ingredient_id)),
+      ...Array.from(productMetaMap.values())
+        .map((p) => p.linked_ingredient_id)
+        .filter((v): v is string => Boolean(v)),
+    ]),
   ];
 
   const { data: ingredients } =
@@ -2487,6 +2511,7 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
 
   let totalOrderCogs = 0;
   const dirtyIngredientIds = new Set<string>();
+  const linkedProductIngIds = new Set<string>();
   const stockMovementRows: Array<Record<string, unknown>> = [];
   const orderItemUpdates: Array<{
     id: string;
@@ -2495,71 +2520,138 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   }> = [];
 
   for (const item of orderItems) {
-    const prodRecipes = recipesByProduct.get(item.product_id as string) ?? [];
+    const productId = String(item.product_id);
+    const prodRecipes = recipesByProduct.get(productId) ?? [];
+    const prodMeta = productMetaMap.get(productId);
     let unitCogs = 0;
 
-    for (const r of prodRecipes) {
-      const ing = ingMap.get(r.ingredient_id);
-      if (!ing) continue;
+    if (prodRecipes.length > 0) {
+      for (const r of prodRecipes) {
+        const ing = ingMap.get(r.ingredient_id);
+        if (!ing) continue;
 
-      const qtyUsed = Number(
-        (Number(r.qty_per_portion) * Number(item.qty)).toFixed(3)
-      );
-      const stockBefore = Number(ing.current_stock);
-      const stockAfter = Math.max(0, Number((stockBefore - qtyUsed).toFixed(3)));
-      const unitCost = Number(ing.unit_cost);
-      const lineCost = roundRupiah(qtyUsed * unitCost);
+        const qtyUsed = Number(
+          (Number(r.qty_per_portion) * Number(item.qty)).toFixed(3)
+        );
+        const stockBefore = Number(ing.current_stock);
+        const stockAfter = Math.max(0, Number((stockBefore - qtyUsed).toFixed(3)));
+        const unitCost = Number(ing.unit_cost);
+        const lineCost = roundRupiah(qtyUsed * unitCost);
 
-      unitCogs += roundRupiah(Number(r.qty_per_portion) * unitCost);
+        unitCogs += roundRupiah(Number(r.qty_per_portion) * unitCost);
 
-      const currentStorage = ing.storage_stock ?? {
+        const currentStorage = ing.storage_stock ?? {
+          gudang: stockBefore,
+          dapur: 0,
+          bar: 0,
+        };
+        const nextDapur = Math.max(
+          0,
+          Number(((currentStorage.dapur ?? 0) - qtyUsed).toFixed(3))
+        );
+        const nextGudang =
+          (currentStorage.dapur ?? 0) >= qtyUsed
+            ? currentStorage.gudang
+            : Math.max(
+              0,
+              Number(
+                (
+                  currentStorage.gudang -
+                  (qtyUsed - (currentStorage.dapur ?? 0))
+                ).toFixed(3)
+              )
+            );
+
+        ing.current_stock = stockAfter;
+        ing.storage_stock = {
+          ...currentStorage,
+          gudang: nextGudang,
+          dapur: nextDapur,
+        };
+        dirtyIngredientIds.add(ing.id);
+
+        stockMovementRows.push({
+          outlet_id: params.outletId,
+          ingredient_id: ing.id,
+          movement_type: "sale_deduct",
+          qty_delta: -qtyUsed,
+          stock_before: stockBefore,
+          stock_after: stockAfter,
+          unit_cost: unitCost,
+          total_cost: lineCost,
+          reference_type: "order",
+          reference_id: params.orderNo,
+          notes: `Auto-deduct penjualan ${item.qty}x ${item.product_name} (${params.orderNo})`,
+          created_by: params.actorUserId,
+        });
+      }
+    } else if (
+      prodMeta?.linked_ingredient_id &&
+      ingMap.has(prodMeta.linked_ingredient_id)
+    ) {
+      const linkedIng = ingMap.get(prodMeta.linked_ingredient_id)!;
+      const qtyUsed = roundStockQty(Number(item.qty));
+      const stockBefore = Number(linkedIng.current_stock);
+      const stockAfter = Math.max(0, roundStockQty(stockBefore - qtyUsed));
+      const ingUnitCost = Math.max(0, roundRupiah(Number(linkedIng.unit_cost)));
+      unitCogs =
+        ingUnitCost > 0
+          ? ingUnitCost
+          : prodMeta.cogs_estimate > 0
+            ? prodMeta.cogs_estimate
+            : 0;
+      const lineCost = roundRupiah(qtyUsed * unitCogs);
+
+      const currentStorage = linkedIng.storage_stock ?? {
         gudang: stockBefore,
         dapur: 0,
         bar: 0,
       };
       const nextDapur = Math.max(
         0,
-        Number(((currentStorage.dapur ?? 0) - qtyUsed).toFixed(3))
+        roundStockQty((currentStorage.dapur ?? 0) - qtyUsed)
       );
       const nextGudang =
         (currentStorage.dapur ?? 0) >= qtyUsed
           ? currentStorage.gudang
           : Math.max(
             0,
-            Number(
-              (
-                currentStorage.gudang -
-                (qtyUsed - (currentStorage.dapur ?? 0))
-              ).toFixed(3)
+            roundStockQty(
+              currentStorage.gudang - (qtyUsed - (currentStorage.dapur ?? 0))
             )
           );
 
-      ing.current_stock = stockAfter;
-      ing.storage_stock = {
+      linkedIng.current_stock = stockAfter;
+      linkedIng.storage_stock = {
         ...currentStorage,
         gudang: nextGudang,
         dapur: nextDapur,
       };
-      dirtyIngredientIds.add(ing.id);
+      dirtyIngredientIds.add(linkedIng.id);
+      linkedProductIngIds.add(linkedIng.id);
 
       stockMovementRows.push({
         outlet_id: params.outletId,
-        ingredient_id: ing.id,
+        ingredient_id: linkedIng.id,
         movement_type: "sale_deduct",
         qty_delta: -qtyUsed,
         stock_before: stockBefore,
         stock_after: stockAfter,
-        unit_cost: unitCost,
+        unit_cost: unitCogs,
         total_cost: lineCost,
         reference_type: "order",
         reference_id: params.orderNo,
-        notes: `Auto-deduct penjualan ${item.qty}x ${item.product_name} (${params.orderNo})`,
+        notes: `Auto-deduct penjualan langsung ${item.qty}x ${item.product_name} (${params.orderNo})`,
         created_by: params.actorUserId,
       });
     }
 
+    if (unitCogs === 0 && prodMeta && prodMeta.cogs_estimate > 0) {
+      unitCogs = prodMeta.cogs_estimate;
+    }
+
     if (unitCogs === 0) {
-      // Fallback estimasi HPP 32% jika produk belum memiliki resep bahan baku
+      // Fallback estimasi HPP 32% hanya jika tidak ada resep, barang master terhubung, maupun modal manual
       unitCogs = roundRupiah(
         (Number(item.line_total) / Math.max(1, Number(item.qty))) * 0.32
       );
@@ -2576,7 +2668,7 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
   }
 
   const nowIso = new Date().toISOString();
-  const entryDateWib = nowIso.slice(0, 10);
+  const entryDateWib = toWibDateString();
   const cashAccount =
     params.paymentMethod === "qris" ? "Bank / Kas QRIS" : "Kas Tunai";
 
@@ -2667,6 +2759,19 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
         })
         .eq("id", ingId);
     }),
+    ...Array.from(linkedProductIngIds).map((ingId) => {
+      const ing = ingMap.get(ingId)!;
+      const roundedProdQty = Math.max(0, Math.round(ing.current_stock));
+      return admin
+        .from("products")
+        .update({
+          stock_qty: roundedProdQty,
+          is_available: roundedProdQty > 0,
+        })
+        .eq("outlet_id", params.outletId)
+        .eq("linked_ingredient_id", ingId)
+        .is("deleted_at", null);
+    }),
     ...orderItemUpdates.map((u) =>
       admin
         .from("order_items")
@@ -2707,7 +2812,7 @@ export async function recordOrderRefundInventoryAndAccounting(params: {
   await admin.from("accounting_journals").insert({
     outlet_id: params.outletId,
     journal_no: makeRefCode("JV-RFD"),
-    entry_date: new Date().toISOString().slice(0, 10),
+    entry_date: toWibDateString(),
     description: `Refund Order #${params.orderNo} — ${params.reason}`,
     debit_account: "Retur & Refund Penjualan",
     credit_account: "Kas & Bank",
@@ -2742,19 +2847,36 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
   ];
 
   if (productIds.length > 0) {
-    const { data: recipes } = await admin
-      .from("product_recipes")
-      .select("product_id, ingredient_id, qty_per_portion")
-      .eq("outlet_id", params.outletId)
-      .in("product_id", productIds);
+    const [{ data: recipes }, { data: productsMeta }] = await Promise.all([
+      admin
+        .from("product_recipes")
+        .select("product_id, ingredient_id, qty_per_portion")
+        .eq("outlet_id", params.outletId)
+        .in("product_id", productIds),
+      admin
+        .from("products")
+        .select("id, linked_ingredient_id")
+        .eq("outlet_id", params.outletId)
+        .in("id", productIds),
+    ]);
 
     const typedRecipes = (recipes ?? []) as Array<{
       product_id: string;
       ingredient_id: string;
       qty_per_portion: number;
     }>;
+    const linkedIngByProduct = new Map<string, string>();
+    for (const p of productsMeta ?? []) {
+      if (p.linked_ingredient_id) {
+        linkedIngByProduct.set(String(p.id), String(p.linked_ingredient_id));
+      }
+    }
+
     const ingredientIds = [
-      ...new Set(typedRecipes.map((r) => String(r.ingredient_id))),
+      ...new Set([
+        ...typedRecipes.map((r) => String(r.ingredient_id)),
+        ...Array.from(linkedIngByProduct.values()),
+      ]),
     ];
 
     if (ingredientIds.length > 0) {
@@ -2791,40 +2913,83 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
       }
 
       const dirtyIngredientIds = new Set<string>();
+      const linkedProductIngIds = new Set<string>();
       const stockMovementRows: Array<Record<string, unknown>> = [];
 
       for (const item of params.voidedItems) {
         if (item.qtyCancelled <= 0) continue;
         const prodRecipes = recipesByProduct.get(item.productId) ?? [];
-        for (const r of prodRecipes) {
-          const ing = ingMap.get(r.ingredient_id);
-          if (!ing) continue;
+        if (prodRecipes.length > 0) {
+          for (const r of prodRecipes) {
+            const ing = ingMap.get(r.ingredient_id);
+            if (!ing) continue;
 
-          const qtyRestored = Number(
-            (Number(r.qty_per_portion) * item.qtyCancelled).toFixed(3)
-          );
+            const qtyRestored = Number(
+              (Number(r.qty_per_portion) * item.qtyCancelled).toFixed(3)
+            );
+            if (qtyRestored <= 0) continue;
+
+            const stockBefore = Number(ing.current_stock);
+            const stockAfter = Number((stockBefore + qtyRestored).toFixed(3));
+            const unitCost = Number(ing.unit_cost);
+            const lineCost = roundRupiah(qtyRestored * unitCost);
+
+            const currentStorage = ing.storage_stock ?? {
+              gudang: stockBefore,
+              dapur: 0,
+              bar: 0,
+            };
+            ing.current_stock = stockAfter;
+            ing.storage_stock = {
+              ...currentStorage,
+              dapur: Number(((currentStorage.dapur ?? 0) + qtyRestored).toFixed(3)),
+            };
+            dirtyIngredientIds.add(ing.id);
+
+            stockMovementRows.push({
+              outlet_id: params.outletId,
+              ingredient_id: ing.id,
+              movement_type: "refund_restore",
+              qty_delta: qtyRestored,
+              stock_before: stockBefore,
+              stock_after: stockAfter,
+              unit_cost: unitCost,
+              total_cost: lineCost,
+              reference_type: "order",
+              reference_id: params.orderNo,
+              notes: `Retur stok batal per item ${item.qtyCancelled}x ${item.productName} (${params.orderNo})`,
+              created_by: params.actorUserId,
+            });
+          }
+        } else {
+          const linkedIngId = linkedIngByProduct.get(item.productId);
+          const linkedIng = linkedIngId ? ingMap.get(linkedIngId) : undefined;
+          if (!linkedIng) continue;
+
+          const qtyRestored = roundStockQty(item.qtyCancelled);
           if (qtyRestored <= 0) continue;
 
-          const stockBefore = Number(ing.current_stock);
-          const stockAfter = Number((stockBefore + qtyRestored).toFixed(3));
-          const unitCost = Number(ing.unit_cost);
+          const stockBefore = Number(linkedIng.current_stock);
+          const stockAfter = roundStockQty(stockBefore + qtyRestored);
+          const unitCost = Number(linkedIng.unit_cost);
           const lineCost = roundRupiah(qtyRestored * unitCost);
 
-          const currentStorage = ing.storage_stock ?? {
+          const currentStorage = linkedIng.storage_stock ?? {
             gudang: stockBefore,
             dapur: 0,
             bar: 0,
           };
-          ing.current_stock = stockAfter;
-          ing.storage_stock = {
+          linkedIng.current_stock = stockAfter;
+          linkedIng.storage_stock = {
             ...currentStorage,
-            dapur: Number(((currentStorage.dapur ?? 0) + qtyRestored).toFixed(3)),
+            dapur: roundStockQty((currentStorage.dapur ?? 0) + qtyRestored),
           };
-          dirtyIngredientIds.add(ing.id);
+          dirtyIngredientIds.add(linkedIng.id);
+          linkedProductIngIds.add(linkedIng.id);
 
           stockMovementRows.push({
             outlet_id: params.outletId,
-            ingredient_id: ing.id,
+            ingredient_id: linkedIng.id,
             movement_type: "refund_restore",
             qty_delta: qtyRestored,
             stock_before: stockBefore,
@@ -2833,15 +2998,15 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
             total_cost: lineCost,
             reference_type: "order",
             reference_id: params.orderNo,
-            notes: `Retur stok batal per item ${item.qtyCancelled}x ${item.productName} (${params.orderNo})`,
+            notes: `Retur stok barang langsung ${item.qtyCancelled}x ${item.productName} (${params.orderNo})`,
             created_by: params.actorUserId,
           });
         }
       }
 
       const nowIso = new Date().toISOString();
-      const tasks: PromiseLike<unknown>[] = Array.from(dirtyIngredientIds).map(
-        (ingId) => {
+      const tasks: PromiseLike<unknown>[] = [
+        ...Array.from(dirtyIngredientIds).map((ingId) => {
           const ing = ingMap.get(ingId)!;
           return admin
             .from("ingredients")
@@ -2851,8 +3016,21 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
               updated_at: nowIso,
             })
             .eq("id", ingId);
-        }
-      );
+        }),
+        ...Array.from(linkedProductIngIds).map((ingId) => {
+          const ing = ingMap.get(ingId)!;
+          const roundedProdQty = Math.max(0, Math.round(ing.current_stock));
+          return admin
+            .from("products")
+            .update({
+              stock_qty: roundedProdQty,
+              is_available: roundedProdQty > 0,
+            })
+            .eq("outlet_id", params.outletId)
+            .eq("linked_ingredient_id", ingId)
+            .is("deleted_at", null);
+        }),
+      ];
       if (stockMovementRows.length > 0) {
         tasks.push(admin.from("stock_movements").insert(stockMovementRows));
       }
@@ -2866,7 +3044,7 @@ export async function recordPartialVoidInventoryAndAccounting(params: {
     await admin.from("accounting_journals").insert({
       outlet_id: params.outletId,
       journal_no: makeRefCode("JV-RFD"),
-      entry_date: new Date().toISOString().slice(0, 10),
+      entry_date: toWibDateString(),
       description: `Refund Batal Per Item Order #${params.orderNo} — ${params.reason}`,
       debit_account: "Retur & Refund Penjualan",
       credit_account: "Kas & Bank",
@@ -3078,7 +3256,7 @@ async function applyApprovedOpnameToIngredients(params: {
     await admin.from("accounting_journals").insert({
       outlet_id: outletId,
       journal_no: makeRefCode("JV-OPN"),
-      entry_date: new Date().toISOString().slice(0, 10),
+      entry_date: toWibDateString(),
       description: `Penyesuaian Selisih Stock Opname (${opnameNo})`,
       debit_account:
         totalVarianceAmount < 0

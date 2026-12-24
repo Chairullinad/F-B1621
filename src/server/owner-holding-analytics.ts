@@ -182,7 +182,7 @@ export async function getOwnerHoldingAnalytics(params?: {
       ),
       admin
         .from("accounting_journals")
-        .select("source_type, amount, debit_account")
+        .select("source_type, amount, debit_account, credit_account")
         .gte("entry_date", customRange ? customRange.startDateWib : `${selectedYear}-01-01`)
         .lte("entry_date", customRange ? customRange.endDateWib : `${selectedYear}-12-31`),
     ]);
@@ -425,6 +425,7 @@ export async function getOwnerHoldingAnalytics(params?: {
         source_type: string;
         amount: number;
         debit_account: string;
+        credit_account: string;
       }>) {
         const amt = Number(j.amount ?? 0);
         if (j.source_type === "other_income") {
@@ -436,10 +437,15 @@ export async function getOwnerHoldingAnalytics(params?: {
           j.source_type === "expense_other" ||
           j.source_type === "waste" ||
           j.source_type === "stock_out" ||
-          (j.source_type === "opname" &&
-            String(j.debit_account ?? "").toLowerCase().includes("beban"))
+          (j.source_type === "opname" || j.source_type === "central_opname") &&
+            String(j.debit_account ?? "").toLowerCase().includes("beban")
         ) {
           operatingExpenses += amt;
+        } else if (
+          (j.source_type === "opname" || j.source_type === "central_opname") &&
+          String(j.credit_account ?? "").toLowerCase().includes("pendapatan")
+        ) {
+          otherIncome += amt;
         }
       }
       return {

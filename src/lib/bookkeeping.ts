@@ -386,6 +386,22 @@ export interface ComputedFinancialStatementsInput {
     cost_amount: number;
   }>;
   periodLabel: string;
+  poPpnInputAmount?: number;
+  cumulativeBalanceSheet?: {
+    journalsUpToEnd: ReadonlyArray<
+      Pick<
+        AccountingJournalRow,
+        | "source_type"
+        | "debit_account"
+        | "credit_account"
+        | "amount"
+        | "reference_id"
+      >
+    >;
+    paidOrdersUpToEndTotal?: number;
+    refundsUpToEndTotal?: number;
+    poPaidUpToEndTotal?: number;
+  } | null;
 }
 
 export interface ComputedFinancialStatementsOutput {
@@ -510,7 +526,18 @@ export function computeFinancialStatements(
       .filter((j) => j.source_type === src)
       .reduce((s, j) => s + Number(j.amount ?? 0), 0);
 
-  const otherIncome = sumBySource("other_income");
+  const otherIncomeFromJournals = sumBySource("other_income");
+  const isOpnameSource = (src: AccountingJournalSourceType) =>
+    src === "opname" || src === "central_opname";
+  const opnameSurplusIncome = input.journals
+    .filter(
+      (j) =>
+        isOpnameSource(j.source_type) &&
+        j.credit_account.toLowerCase().includes("pendapatan")
+    )
+    .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+  const otherIncome = otherIncomeFromJournals + opnameSurplusIncome;
+
   const posGrossRevenue = dineInRevenue + takeawayRevenue + qrTableRevenue;
   const posRevenue = Math.max(0, posGrossRevenue - input.refundAmount);
   const totalRevenue = Math.max(0, posGrossRevenue + otherIncome - input.refundAmount);
@@ -536,7 +563,7 @@ export function computeFinancialStatements(
   const opnameExpense = input.journals
     .filter(
       (j) =>
-        j.source_type === "opname" &&
+        isOpnameSource(j.source_type) &&
         j.debit_account.toLowerCase().includes("beban")
     )
     .reduce((s, j) => s + Number(j.amount ?? 0), 0);
@@ -565,36 +592,9 @@ export function computeFinancialStatements(
     0
   );
 
-  const kitchenEquipment =
-    input.journals
-      .filter(
-        (j) =>
-          j.source_type === "asset_purchase" &&
-          (j.debit_account.toLowerCase().includes("dapur") ||
-            j.debit_account.toLowerCase().includes("peralatan"))
-      )
-      .reduce((s, j) => s + Number(j.amount ?? 0), 0) || 0;
-
-  const tablesAndChairs =
-    input.journals
-      .filter(
-        (j) =>
-          j.source_type === "asset_purchase" &&
-          j.debit_account.toLowerCase().includes("meja")
-      )
-      .reduce((s, j) => s + Number(j.amount ?? 0), 0) || 0;
-
-  const accumulatedDepreciation = roundRupiah(
-    (kitchenEquipment + tablesAndChairs) * 0.1
-  );
-  const totalFixedAssets =
-    kitchenEquipment + tablesAndChairs - accumulatedDepreciation;
-
-  const ownerCapital = sumBySource("owner_capital");
-
-  // Pajak: gunakan PPN/PB1 aktual yang dipungut pada order bila aktif
+  // Pajak: PPN/PB1 keluaran dari order aktual, PPN masukan dari PO diterima/lunas
   const ppnOutput = roundRupiah(collectedOrderTax);
-  const ppnInput = 0;
+  const ppnInput = roundRupiah(Math.max(0, Number(input.poPpnInputAmount ?? 0)));
   const ppnPayable = Math.max(0, ppnOutput - ppnInput);
   const pph21 = roundRupiah(salaryExpense * 0.05);
   const pphFinalUmkm = roundRupiah(totalRevenue * 0.005);
@@ -602,11 +602,13 @@ export function computeFinancialStatements(
   const taxPayables = ppnPayable;
   const totalLiabilities = supplierPayables + taxPayables;
 
-  // Arus Kas aktual (tanpa menggandakan PO + 65% HPP, dan memasukkan setoran modal ke kas)
+  // Arus Kas periode aktif (PO langsung lunas + pelunasan tempo po_paid/central_po_paid + stock_in tunai/transfer)
   const paidPoTotal = input.purchaseOrders.reduce(
     (s, p) => s + Number(p.paid_amount ?? 0),
     0
   );
+  const poJournalPaidTotal =
+    sumBySource("po_paid") + sumBySource("central_po_paid");
   const cashStockInTotal = input.journals
     .filter((j) => {
       if (j.source_type !== "stock_in") return false;
@@ -620,17 +622,105 @@ export function computeFinancialStatements(
     })
     .reduce((s, j) => s + Number(j.amount ?? 0), 0);
 
-  const cashToSuppliers = paidPoTotal + cashStockInTotal;
+  const cashToSuppliers = paidPoTotal + poJournalPaidTotal + cashStockInTotal;
   const cashForOperatingExpenses = rentExpense + utilityExpense + otherExpense;
   const netOperatingCashFlow =
     totalRevenue - cashToSuppliers - salaryExpense - cashForOperatingExpenses;
 
+  const periodOwnerCapital = sumBySource("owner_capital");
   const equipmentPurchases = sumBySource("asset_purchase");
   const netInvestingCashFlow = -equipmentPurchases;
   const netCashIncrease =
-    netOperatingCashFlow + netInvestingCashFlow + ownerCapital;
+    netOperatingCashFlow + netInvestingCashFlow + periodOwnerCapital;
 
-  const cashAndBank = Math.max(0, netCashIncrease);
+  // Neraca (Balance Sheet): gunakan data kumulatif s/d akhir periode bila tersedia agar Modal & Aset Tetap historis tidak hilang
+  const cum = input.cumulativeBalanceSheet;
+  const bsJournals = cum ? cum.journalsUpToEnd : input.journals;
+  const cumSumBySource = (src: AccountingJournalSourceType) =>
+    bsJournals
+      .filter((j) => j.source_type === src)
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+
+  const kitchenEquipment =
+    bsJournals
+      .filter(
+        (j) =>
+          j.source_type === "asset_purchase" &&
+          (j.debit_account.toLowerCase().includes("dapur") ||
+            j.debit_account.toLowerCase().includes("peralatan"))
+      )
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0) || 0;
+
+  const tablesAndChairs =
+    bsJournals
+      .filter(
+        (j) =>
+          j.source_type === "asset_purchase" &&
+          j.debit_account.toLowerCase().includes("meja")
+      )
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0) || 0;
+
+  const accumulatedDepreciation = roundRupiah(
+    (kitchenEquipment + tablesAndChairs) * 0.1
+  );
+  const totalFixedAssets =
+    kitchenEquipment + tablesAndChairs - accumulatedDepreciation;
+
+  const ownerCapital = cum ? cumSumBySource("owner_capital") : periodOwnerCapital;
+
+  let cashAndBank = Math.max(0, netCashIncrease);
+  if (cum) {
+    const cumHistPos = bsJournals
+      .filter((j) => j.source_type === "order_paid" && !j.reference_id)
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+    const cumOpnameIncome = bsJournals
+      .filter(
+        (j) =>
+          isOpnameSource(j.source_type) &&
+          j.credit_account.toLowerCase().includes("pendapatan")
+      )
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+    const cumRevenue = Math.max(
+      0,
+      Number(cum.paidOrdersUpToEndTotal ?? 0) +
+        cumHistPos +
+        cumSumBySource("other_income") +
+        cumOpnameIncome -
+        Number(cum.refundsUpToEndTotal ?? 0)
+    );
+    const cumPoPaid =
+      Number(cum.poPaidUpToEndTotal ?? 0) +
+      cumSumBySource("po_paid") +
+      cumSumBySource("central_po_paid");
+    const cumCashStockIn = bsJournals
+      .filter((j) => {
+        if (j.source_type !== "stock_in") return false;
+        const credit = j.credit_account.toLowerCase();
+        return (
+          credit.includes("kas") ||
+          credit.includes("bank") ||
+          credit.includes("transfer") ||
+          credit.includes("tunai")
+        );
+      })
+      .reduce((s, j) => s + Number(j.amount ?? 0), 0);
+    const cumCashToSuppliers = cumPoPaid + cumCashStockIn;
+    const cumSalaries = cumSumBySource("expense_salary");
+    const cumOpCashExpenses =
+      cumSumBySource("expense_rent") +
+      cumSumBySource("expense_utility") +
+      cumSumBySource("expense_other");
+    const cumEquipment = cumSumBySource("asset_purchase");
+    const cumNetCash =
+      cumRevenue -
+      cumCashToSuppliers -
+      cumSalaries -
+      cumOpCashExpenses -
+      cumEquipment +
+      ownerCapital;
+    cashAndBank = Math.max(0, cumNetCash);
+  }
+
   const totalCurrentAssets = cashAndBank + inventoryValue;
   const totalAssets = totalCurrentAssets + totalFixedAssets;
 
@@ -700,7 +790,7 @@ export function computeFinancialStatements(
       cashForOperatingExpenses,
       netOperatingCashFlow,
       equipmentPurchases,
-      ownerCapitalInflow: ownerCapital,
+      ownerCapitalInflow: periodOwnerCapital,
       netInvestingCashFlow,
       netCashIncrease,
     },
@@ -723,9 +813,9 @@ export function computeFinancialStatements(
           taxType: "PPN Masukan (PO Bahan Baku)",
           period: input.periodLabel,
           dppAmount: cogsAmount,
-          rateLabel: "0%",
+          rateLabel: ppnInput > 0 ? "Aktual PO" : "0%",
           taxAmount: ppnInput,
-          status: "Draft",
+          status: ppnInput > 0 ? "Ready" : "Draft",
         },
         {
           taxType: "PPh 21 Karyawan",

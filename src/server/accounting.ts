@@ -129,41 +129,35 @@ export async function getFinancialReportData(params?: {
     .select("*")
     .order("entry_date", { ascending: false })
     .order("created_at", { ascending: false })
-    .limit(2000);
+    .limit(10000);
   if (selectedOutletId !== "ALL") {
     journalsQuery = journalsQuery.eq("outlet_id", selectedOutletId);
   }
-  if (periodBounds.startDateWib && periodBounds.endDateWib) {
-    journalsQuery = journalsQuery
-      .gte("entry_date", periodBounds.startDateWib)
-      .lte("entry_date", periodBounds.endDateWib);
+  if (periodBounds.endDateWib) {
+    journalsQuery = journalsQuery.lte("entry_date", periodBounds.endDateWib);
   }
 
   let ordersQuery = admin
     .from("orders")
-    .select("*")
+    .select("id, source, order_type, status, total, cogs_amount, tax_amount, is_entertain, created_at")
     .in("status", ["paid", "ready", "served"])
     .is("deleted_at", null);
   if (selectedOutletId !== "ALL") {
     ordersQuery = ordersQuery.eq("outlet_id", selectedOutletId);
   }
-  if (periodBounds.startIso && periodBounds.endIso) {
-    ordersQuery = ordersQuery
-      .gte("created_at", periodBounds.startIso)
-      .lte("created_at", periodBounds.endIso);
+  if (periodBounds.endIso) {
+    ordersQuery = ordersQuery.lte("created_at", periodBounds.endIso);
   }
 
   let refundsQuery = admin
     .from("refunds")
-    .select("amount, orders!inner(outlet_id, deleted_at)")
+    .select("amount, created_at, orders!inner(outlet_id, deleted_at)")
     .is("orders.deleted_at", null);
   if (selectedOutletId !== "ALL") {
     refundsQuery = refundsQuery.eq("orders.outlet_id", selectedOutletId);
   }
-  if (periodBounds.startIso && periodBounds.endIso) {
-    refundsQuery = refundsQuery
-      .gte("created_at", periodBounds.startIso)
-      .lte("created_at", periodBounds.endIso);
+  if (periodBounds.endIso) {
+    refundsQuery = refundsQuery.lte("created_at", periodBounds.endIso);
   }
 
   let ingredientsQuery = admin
@@ -186,14 +180,9 @@ export async function getFinancialReportData(params?: {
 
   let posQuery = admin
     .from("purchase_orders")
-    .select("total_amount, paid_amount, status");
+    .select("id, total_amount, paid_amount, status, ppn_amount, paid_at, received_at, created_at");
   if (selectedOutletId !== "ALL") {
     posQuery = posQuery.eq("outlet_id", selectedOutletId);
-  }
-  if (periodBounds.startIso && periodBounds.endIso) {
-    posQuery = posQuery
-      .gte("created_at", periodBounds.startIso)
-      .lte("created_at", periodBounds.endIso);
   }
 
   let wasteQuery = admin.from("waste_logs").select("cost_amount");
@@ -217,6 +206,7 @@ export async function getFinancialReportData(params?: {
     centralIngredientsRes,
     centralSuppliersRes,
     centralPosRes,
+    outletMappingsRes,
   ] = await Promise.all([
     journalsQuery,
     ordersQuery,
@@ -225,19 +215,12 @@ export async function getFinancialReportData(params?: {
     suppliersQuery,
     posQuery,
     wasteQuery,
-    selectedOutletId === "ALL"
-      ? admin
-        .from("central_ingredients")
-        .select(
-          "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
-        )
-        .is("deleted_at", null)
-      : admin
-        .from("central_ingredients")
-        .select(
-          "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
-        )
-        .is("deleted_at", null),
+    admin
+      .from("central_ingredients")
+      .select(
+        "id, name, category, unit, current_stock, unit_cost, selling_price, loss_tolerance_percent"
+      )
+      .is("deleted_at", null),
     selectedOutletId === "ALL"
       ? admin
         .from("central_suppliers")
@@ -245,28 +228,54 @@ export async function getFinancialReportData(params?: {
         .is("deleted_at", null)
       : Promise.resolve({ data: [], error: null }),
     selectedOutletId === "ALL"
-      ? (() => {
-        let cq = admin
-          .from("central_purchase_orders")
-          .select("total_amount, paid_amount, status");
-        if (periodBounds.startIso && periodBounds.endIso) {
-          cq = cq
-            .gte("created_at", periodBounds.startIso)
-            .lte("created_at", periodBounds.endIso);
-        }
-        return cq;
-      })()
+      ? admin
+        .from("central_purchase_orders")
+        .select(
+          "id, total_amount, paid_amount, status, ppn_amount, paid_at, received_at, created_at"
+        )
+      : Promise.resolve({ data: [], error: null }),
+    selectedOutletId !== "ALL"
+      ? admin
+        .from("central_outlet_item_mappings")
+        .select("central_ingredient_id")
+        .eq("outlet_id", selectedOutletId)
       : Promise.resolve({ data: [], error: null }),
   ]);
 
-  const journals = ((journalsRes.data ?? []) as AccountingJournalRow[]).map(
+  // Fallback jika kolom ppn_amount belum tersedia pada DB lama
+  const fallbackPosRes = posRes.error
+    ? await (() => {
+        let q = admin
+          .from("purchase_orders")
+          .select("id, total_amount, paid_amount, status, paid_at, received_at, created_at");
+        if (selectedOutletId !== "ALL") q = q.eq("outlet_id", selectedOutletId);
+        return q;
+      })()
+    : posRes;
+
+  const fallbackCentralPosRes =
+    selectedOutletId === "ALL" && centralPosRes.error
+      ? await admin
+          .from("central_purchase_orders")
+          .select("id, total_amount, paid_amount, status, paid_at, received_at, created_at")
+      : centralPosRes;
+
+  const allJournalsUpToEnd = ((journalsRes.data ?? []) as AccountingJournalRow[]).map(
     (j) => ({
       ...j,
       amount: Number(j.amount),
     })
   );
+  const journals =
+    periodBounds.startDateWib && periodBounds.endDateWib
+      ? allJournalsUpToEnd.filter(
+          (j) =>
+            j.entry_date >= periodBounds.startDateWib! &&
+            j.entry_date <= periodBounds.endDateWib!
+        )
+      : allJournalsUpToEnd;
 
-  const paidOrders = (ordersRes.data ?? []) as Array<{
+  const allPaidOrdersUpToEnd = (ordersRes.data ?? []) as Array<{
     id: string;
     source: string;
     order_type: string;
@@ -275,7 +284,29 @@ export async function getFinancialReportData(params?: {
     cogs_amount: number | null;
     tax_amount: number | null;
     is_entertain?: boolean;
+    created_at: string;
   }>;
+  const paidOrders =
+    periodBounds.startIso && periodBounds.endIso
+      ? allPaidOrdersUpToEnd.filter(
+          (o) =>
+            o.created_at >= periodBounds.startIso! &&
+            o.created_at <= periodBounds.endIso!
+        )
+      : allPaidOrdersUpToEnd;
+
+  const allRefundsUpToEnd = (refundsRes.data ?? []) as Array<{
+    amount: number;
+    created_at: string;
+  }>;
+  const periodRefunds =
+    periodBounds.startIso && periodBounds.endIso
+      ? allRefundsUpToEnd.filter(
+          (r) =>
+            r.created_at >= periodBounds.startIso! &&
+            r.created_at <= periodBounds.endIso!
+        )
+      : allRefundsUpToEnd;
 
   let resolvedIngredientsRows = (ingredientsRes.data ?? []) as Array<
     Record<string, unknown>
@@ -292,25 +323,34 @@ export async function getFinancialReportData(params?: {
     resolvedIngredientsRows = (fbRows ?? []) as Array<Record<string, unknown>>;
   }
 
-  const centralRows = centralIngredientsRes.error
+  const mappedCentralIds = new Set(
+    (outletMappingsRes.error ? [] : (outletMappingsRes.data ?? [])).map((m) =>
+      String(m.central_ingredient_id)
+    )
+  );
+  const allCentralRows = centralIngredientsRes.error
     ? []
     : ((centralIngredientsRes.data ?? []) as Array<Record<string, unknown>>);
+  const scopedCentralRows =
+    selectedOutletId === "ALL"
+      ? allCentralRows
+      : allCentralRows.filter((r) => mappedCentralIds.has(String(r.id)));
 
   const valuationIngredients =
     selectedOutletId === "ALL"
-      ? [...resolvedIngredientsRows, ...centralRows]
+      ? [...resolvedIngredientsRows, ...scopedCentralRows]
       : resolvedIngredientsRows;
 
   const toleranceSourceRows =
     selectedOutletId === "ALL"
-      ? centralRows.length > 0
-        ? centralRows
+      ? scopedCentralRows.length > 0
+        ? scopedCentralRows
         : resolvedIngredientsRows
       : resolvedIngredientsRows.some(
-        (r) => Number(r.loss_tolerance_percent ?? 0) > 0
+        (r) => Number(r.loss_tolerance_percent ?? 0) > 0 || Number(r.selling_price ?? 0) > 0
       )
         ? resolvedIngredientsRows
-        : centralRows;
+        : scopedCentralRows;
 
   const toleranceRows: FinancialToleranceItemView[] = toleranceSourceRows
     .map((row) => {
@@ -335,6 +375,88 @@ export async function getFinancialReportData(params?: {
   const profitCount = toleranceRows.filter((r) => r.status === "profit").length;
   const lossCount = toleranceRows.filter((r) => r.status === "loss").length;
 
+  const allPoRows = [
+    ...((fallbackPosRes.data ?? []) as Array<Record<string, unknown>>),
+    ...(fallbackCentralPosRes.error
+      ? []
+      : ((fallbackCentralPosRes.data ?? []) as Array<Record<string, unknown>>)),
+  ];
+
+  const isInActivePeriodIso = (isoStr?: string | null): boolean => {
+    if (!isoStr) return !periodBounds.startIso;
+    if (!periodBounds.startIso || !periodBounds.endIso) return true;
+    return isoStr >= periodBounds.startIso && isoStr <= periodBounds.endIso;
+  };
+  const isUpToEndIso = (isoStr?: string | null): boolean => {
+    if (!isoStr) return !periodBounds.endIso;
+    if (!periodBounds.endIso) return true;
+    return isoStr <= periodBounds.endIso;
+  };
+
+  // Hitung PPN Masukan dari PO berstatus diterima/lunas/selesai di periode aktif
+  const receivedStatuses = new Set(["diterima", "lunas", "selesai"]);
+  const poPpnInputAmount = allPoRows
+    .filter((p) => {
+      if (!receivedStatuses.has(String(p.status ?? ""))) return false;
+      const effectiveDate =
+        (p.received_at as string | null) ?? (p.created_at as string | null);
+      return isInActivePeriodIso(effectiveDate);
+    })
+    .reduce((s, p) => s + Math.max(0, Math.round(Number(p.ppn_amount ?? 0))), 0);
+
+  // Hindari pencatatan ganda dengan jurnal pelunasan po_paid / central_po_paid
+  const periodPaidPoJournalIds = new Set(
+    journals
+      .filter(
+        (j) =>
+          (j.source_type === "po_paid" || j.source_type === "central_po_paid") &&
+          Boolean(j.reference_id)
+      )
+      .map((j) => String(j.reference_id))
+  );
+  const directPaidPosInPeriod = allPoRows
+    .filter((p) => {
+      const paidAmt = Number(p.paid_amount ?? 0);
+      if (paidAmt <= 0) return false;
+      if (periodPaidPoJournalIds.has(String(p.id))) return false;
+      const settledDate =
+        (p.paid_at as string | null) ??
+        (p.received_at as string | null) ??
+        (p.created_at as string | null);
+      return isInActivePeriodIso(settledDate);
+    })
+    .map((p) => ({ paid_amount: Number(p.paid_amount ?? 0) }));
+
+  const upToEndPaidPoJournalIds = new Set(
+    allJournalsUpToEnd
+      .filter(
+        (j) =>
+          (j.source_type === "po_paid" || j.source_type === "central_po_paid") &&
+          Boolean(j.reference_id)
+      )
+      .map((j) => String(j.reference_id))
+  );
+  const directPaidPosUpToEndTotal = allPoRows
+    .filter((p) => {
+      const paidAmt = Number(p.paid_amount ?? 0);
+      if (paidAmt <= 0) return false;
+      if (upToEndPaidPoJournalIds.has(String(p.id))) return false;
+      const settledDate =
+        (p.paid_at as string | null) ??
+        (p.received_at as string | null) ??
+        (p.created_at as string | null);
+      return isUpToEndIso(settledDate);
+    })
+    .reduce((s, p) => s + Number(p.paid_amount ?? 0), 0);
+
+  const paidOrdersUpToEndTotal = allPaidOrdersUpToEnd
+    .filter((o) => !Boolean(o.is_entertain))
+    .reduce((s, o) => s + Number(o.total ?? 0), 0);
+  const refundsUpToEndTotal = allRefundsUpToEnd.reduce(
+    (s, r) => s + Number(r.amount ?? 0),
+    0
+  );
+
   const statements = computeFinancialStatements({
     journals,
     paidOrders: paidOrders.map((o) => ({
@@ -344,7 +466,7 @@ export async function getFinancialReportData(params?: {
       tax_amount: o.tax_amount !== null ? Number(o.tax_amount) : 0,
       is_entertain: Boolean(o.is_entertain),
     })),
-    refundAmount: (refundsRes.data ?? []).reduce(
+    refundAmount: periodRefunds.reduce(
       (s, r) => s + Number(r.amount ?? 0),
       0
     ),
@@ -358,16 +480,18 @@ export async function getFinancialReportData(params?: {
     ].map((sup) => ({
       payable_balance: Number(sup.payable_balance ?? 0),
     })),
-    purchaseOrders: [
-      ...(posRes.data ?? []),
-      ...(centralPosRes.error ? [] : (centralPosRes.data ?? [])),
-    ].map((p) => ({
-      paid_amount: Number(p.paid_amount ?? 0),
-    })),
+    purchaseOrders: directPaidPosInPeriod,
     wasteLogs: (wasteRes.data ?? []).map((w) => ({
       cost_amount: Number(w.cost_amount ?? 0),
     })),
     periodLabel: periodBounds.label,
+    poPpnInputAmount,
+    cumulativeBalanceSheet: {
+      journalsUpToEnd: allJournalsUpToEnd,
+      paidOrdersUpToEndTotal,
+      refundsUpToEndTotal,
+      poPaidUpToEndTotal: directPaidPosUpToEndTotal,
+    },
   });
 
   return {

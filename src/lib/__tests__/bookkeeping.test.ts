@@ -234,4 +234,100 @@ describe("src/lib/bookkeeping.ts", () => {
     );
     assert.equal(out.taxSummary.ppnOutput, 0);
   });
+
+  it("menghitung central_opname, PPN Masukan PO, pelunasan central_po_paid, dan Neraca kumulatif", () => {
+    const out = computeFinancialStatements({
+      journals: [
+        {
+          source_type: "central_opname",
+          debit_account: "Beban Selisih Opname Gudang Umum",
+          credit_account: "Persediaan Gudang Umum",
+          amount: 120000,
+          reference_id: "OPN-CTR-1",
+        },
+        {
+          source_type: "central_opname",
+          debit_account: "Persediaan Gudang Umum",
+          credit_account: "Pendapatan Selisih Opname Gudang Umum",
+          amount: 45000,
+          reference_id: "OPN-CTR-2",
+        },
+        {
+          source_type: "central_po_paid",
+          debit_account: "Hutang Usaha Supplier Pusat",
+          credit_account: "Bank / Transfer",
+          amount: 750000,
+          reference_id: "PO-CTR-1",
+        },
+        {
+          source_type: "order_cogs",
+          debit_account: "HPP Bahan Baku",
+          credit_account: "Persediaan Bahan Baku",
+          amount: 320000,
+          reference_id: "KSR-10",
+        },
+      ],
+      paidOrders: [
+        {
+          source: "cashier_manual",
+          order_type: "dine_in",
+          total: 1100000,
+          tax_amount: 100000,
+          is_entertain: false,
+        },
+      ],
+      refundAmount: 0,
+      ingredients: [{ current_stock: 10, unit_cost: 50000 }],
+      suppliers: [{ payable_balance: 0 }],
+      purchaseOrders: [{ paid_amount: 250000 }],
+      wasteLogs: [],
+      periodLabel: "Hari Ini (WIB)",
+      poPpnInputAmount: 55000,
+      cumulativeBalanceSheet: {
+        journalsUpToEnd: [
+          {
+            source_type: "owner_capital",
+            debit_account: "Bank / Transfer",
+            credit_account: "Modal Pemilik",
+            amount: 20000000,
+            reference_id: null,
+          },
+          {
+            source_type: "asset_purchase",
+            debit_account: "Peralatan Dapur & Mesin",
+            credit_account: "Bank / Transfer",
+            amount: 5000000,
+            reference_id: null,
+          },
+          {
+            source_type: "central_po_paid",
+            debit_account: "Hutang Usaha Supplier Pusat",
+            credit_account: "Bank / Transfer",
+            amount: 750000,
+            reference_id: "PO-CTR-1",
+          },
+        ],
+        paidOrdersUpToEndTotal: 1100000,
+        refundsUpToEndTotal: 0,
+        poPaidUpToEndTotal: 250000,
+      },
+    });
+
+    assert.equal(out.incomeStatement.opnameExpense, 120000);
+    assert.equal(out.incomeStatement.otherIncome, 45000);
+    assert.equal(out.incomeStatement.totalRevenue, 1145000);
+    assert.equal(out.taxSummary.ppnOutput, 100000);
+    assert.equal(out.taxSummary.ppnInput, 55000);
+    assert.equal(out.taxSummary.ppnPayable, 45000);
+    assert.equal(out.cashFlow.cashToSuppliers, 1000000);
+    // Neraca kumulatif tetap menyimpan modal & peralatan historis walaupun periode Hari Ini
+    assert.equal(out.balanceSheet.ownerCapital, 20000000);
+    assert.equal(out.balanceSheet.kitchenEquipment, 5000000);
+    assert.equal(out.balanceSheet.accumulatedDepreciation, 500000);
+    assert.equal(out.balanceSheet.totalFixedAssets, 4500000);
+    assert.equal(
+      out.balanceSheet.totalAssets,
+      out.balanceSheet.totalLiabilitiesAndEquity
+    );
+  });
 });

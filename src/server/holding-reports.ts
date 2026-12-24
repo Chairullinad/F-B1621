@@ -586,7 +586,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
       .filter(
         (j) =>
           expenseSources.has(j.source_type) ||
-          (j.source_type === "opname" &&
+          ((j.source_type === "opname" || j.source_type === "central_opname") &&
             j.debit_account.toLowerCase().includes("beban"))
       )
       .reduce((s, j) => s + Number(j.amount ?? 0), 0);
@@ -605,7 +605,9 @@ export async function buildDailyHoldingZipAndSummary(params: {
       0
     );
     const poJournalPaid = oJournals
-      .filter((j) => j.source_type === "po_payment")
+      .filter(
+        (j) => j.source_type === "po_paid" || j.source_type === "central_po_paid"
+      )
       .reduce((s, j) => s + Number(j.amount ?? 0), 0);
     const assetPurchases = oJournals
       .filter((j) => j.source_type === "asset_purchase")

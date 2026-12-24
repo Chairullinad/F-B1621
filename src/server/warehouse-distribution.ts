@@ -1051,21 +1051,52 @@ export async function respondWarehouseTransferAction(
           .filter((v): v is string => Boolean(v))
       )
     );
+    const shouldSyncCentralPricingToOutlet =
+      trf.source_type === "central" &&
+      trf.target_type === "outlet" &&
+      centralTargetIds.length > 0;
 
-    const [{ data: dbCentralIngs }, { data: dbOutletIngs }] = await Promise.all([
-      trf.target_type === "central" && centralTargetIds.length > 0
-        ? admin
-            .from("central_ingredients")
-            .select("id, current_stock, unit_cost")
-            .in("id", centralTargetIds)
-        : Promise.resolve({ data: [] }),
-      trf.target_type === "outlet" && outletTargetIds.length > 0
-        ? admin
-            .from("ingredients")
-            .select("id, current_stock, unit_cost, storage_stock")
-            .in("id", outletTargetIds)
-        : Promise.resolve({ data: [] }),
-    ]);
+    const [{ data: dbCentralIngs }, { data: dbOutletIngs }, { data: dbCentralPricing }] =
+      await Promise.all([
+        trf.target_type === "central" && centralTargetIds.length > 0
+          ? admin
+              .from("central_ingredients")
+              .select("id, current_stock, unit_cost")
+              .in("id", centralTargetIds)
+          : Promise.resolve({ data: [] }),
+        trf.target_type === "outlet" && outletTargetIds.length > 0
+          ? admin
+              .from("ingredients")
+              .select("id, current_stock, unit_cost, storage_stock")
+              .in("id", outletTargetIds)
+          : Promise.resolve({ data: [] }),
+        shouldSyncCentralPricingToOutlet
+          ? admin
+              .from("central_ingredients")
+              .select(
+                "id, selling_price, purchase_price, purchase_discount, shipping_cost, ppn_amount, max_stock, loss_tolerance_percent"
+              )
+              .in("id", centralTargetIds)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+    const cPricingMap = new Map(
+      (dbCentralPricing ?? []).map((r) => [
+        String(r.id),
+        {
+          selling_price: Number(r.selling_price ?? 0),
+          purchase_price: Number(r.purchase_price ?? 0),
+          purchase_discount: Number(r.purchase_discount ?? 0),
+          shipping_cost: Number(r.shipping_cost ?? 0),
+          ppn_amount: Number(r.ppn_amount ?? 0),
+          max_stock: r.max_stock != null ? Number(r.max_stock) : null,
+          loss_tolerance_percent:
+            r.loss_tolerance_percent != null
+              ? Number(r.loss_tolerance_percent)
+              : null,
+        },
+      ])
+    );
 
     const cIngMap = new Map(
       (dbCentralIngs ?? []).map((r) => [
@@ -1162,15 +1193,63 @@ export async function respondWarehouseTransferAction(
         tIng.storage_stock = applied.storageStock;
         tIng.unit_cost = nextCost;
 
+        const cPricing = item.central_ingredient_id
+          ? cPricingMap.get(item.central_ingredient_id)
+          : undefined;
+
+        const ingUpdatePayload: Record<string, unknown> = {
+          current_stock: applied.stockAfter,
+          storage_stock: applied.storageStock,
+          unit_cost: nextCost,
+        };
+        if (cPricing) {
+          if (cPricing.selling_price > 0) {
+            ingUpdatePayload.selling_price = cPricing.selling_price;
+          }
+          if (cPricing.purchase_price > 0) {
+            ingUpdatePayload.purchase_price = cPricing.purchase_price;
+          }
+          if (cPricing.purchase_discount > 0) {
+            ingUpdatePayload.purchase_discount = cPricing.purchase_discount;
+          }
+          if (cPricing.shipping_cost > 0) {
+            ingUpdatePayload.shipping_cost = cPricing.shipping_cost;
+          }
+          if (cPricing.ppn_amount > 0) {
+            ingUpdatePayload.ppn_amount = cPricing.ppn_amount;
+          }
+          if (cPricing.max_stock !== null) {
+            ingUpdatePayload.max_stock = cPricing.max_stock;
+          }
+          if (cPricing.loss_tolerance_percent !== null) {
+            ingUpdatePayload.loss_tolerance_percent =
+              cPricing.loss_tolerance_percent;
+          }
+        }
+
         updatePromises.push(
           admin
             .from("ingredients")
-            .update({
-              current_stock: applied.stockAfter,
-              storage_stock: applied.storageStock,
-              unit_cost: nextCost,
-            })
+            .update(ingUpdatePayload)
             .eq("id", item.target_outlet_ingredient_id)
+        );
+
+        const roundedProdQty = Math.max(0, Math.round(applied.stockAfter));
+        const prodUpdatePayload: Record<string, unknown> = {
+          stock_qty: roundedProdQty,
+          is_available: roundedProdQty > 0,
+          cogs_estimate: Math.round(nextCost),
+        };
+        if (cPricing && cPricing.selling_price > 0) {
+          prodUpdatePayload.price = cPricing.selling_price;
+        }
+        updatePromises.push(
+          admin
+            .from("products")
+            .update(prodUpdatePayload)
+            .eq("outlet_id", String(trf.target_outlet_id))
+            .eq("linked_ingredient_id", item.target_outlet_ingredient_id)
+            .is("deleted_at", null)
         );
 
         outletMovements.push({

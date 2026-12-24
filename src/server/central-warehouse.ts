@@ -2498,6 +2498,10 @@ export async function receiveCentralPurchaseOrderAction(
 
   const movementInserts: Array<Record<string, unknown>> = [];
   const ingUpdatePromises: Array<PromiseLike<unknown>> = [];
+  const totalSubtotal = items.reduce(
+    (s, it) => s + Math.max(0, Number(it.subtotal ?? 0)),
+    0
+  );
 
   for (const item of items) {
     const ingState = ingStateMap.get(item.ingredient_id);
@@ -2515,18 +2519,58 @@ export async function receiveCentralPurchaseOrderAction(
       incomingUnitCost: effectiveIncomingCost,
     });
 
+    const lineSubtotal = Math.max(0, Number(item.subtotal ?? 0));
+    const ratio =
+      totalSubtotal > 0
+        ? lineSubtotal / totalSubtotal
+        : items.length > 0
+          ? 1 / items.length
+          : 0;
+    const itemPurchasePrice = Math.max(
+      0,
+      roundRupiah(Number(item.unit_cost ?? 0))
+    );
+    const unitDiscount =
+      qty > 0
+        ? Math.max(0, roundRupiah((Number(po.discount_amount ?? 0) * ratio) / qty))
+        : 0;
+    const unitShipping =
+      qty > 0
+        ? Math.max(0, roundRupiah((Number(po.shipping_cost ?? 0) * ratio) / qty))
+        : 0;
+    const unitPpn =
+      qty > 0
+        ? Math.max(0, roundRupiah((Number(po.ppn_amount ?? 0) * ratio) / qty))
+        : 0;
+
     ingState.current_stock = stockAfter;
     ingState.unit_cost = newUnitCost;
 
     ingUpdatePromises.push(
-      admin
-        .from("central_ingredients")
-        .update({
-          current_stock: stockAfter,
-          unit_cost: newUnitCost,
-          updated_by: staff.userId,
-        })
-        .eq("id", item.ingredient_id)
+      (async () => {
+        const { error: updateErr } = await admin
+          .from("central_ingredients")
+          .update({
+            current_stock: stockAfter,
+            unit_cost: newUnitCost,
+            purchase_price: itemPurchasePrice,
+            purchase_discount: unitDiscount,
+            shipping_cost: unitShipping,
+            ppn_amount: unitPpn,
+            updated_by: staff.userId,
+          })
+          .eq("id", item.ingredient_id);
+        if (updateErr && isMissingPricingColumnError(updateErr.message)) {
+          await admin
+            .from("central_ingredients")
+            .update({
+              current_stock: stockAfter,
+              unit_cost: newUnitCost,
+              updated_by: staff.userId,
+            })
+            .eq("id", item.ingredient_id);
+        }
+      })()
     );
 
     movementInserts.push({
