@@ -2512,7 +2512,9 @@ export function CashierWorkspace({
                       {selectedOrder.serviceAmount > 0 && (
                         <div className="flex justify-between text-zinc-600 dark:text-slate-400">
                           <span>
-                            Service Charge ({selectedOrder.serviceRate ?? 0}%)
+                            {selectedOrder.serviceRate !== null
+                              ? `Service Charge (${selectedOrder.serviceRate}%)`
+                              : "Biaya Pelayanan Takeaway"}
                           </span>
                           <span>
                             {formatRupiah(selectedOrder.serviceAmount)}

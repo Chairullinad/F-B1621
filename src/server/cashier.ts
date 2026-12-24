@@ -1007,6 +1007,12 @@ export async function revisePendingOrderItemsAction(rawInput: {
     priceIncludesTax: Boolean(orderRow.price_includes_tax),
   };
 
+  const existingCustomServiceAmount =
+    (orderRow.service_rate === null || orderRow.service_rate === undefined) &&
+    Number(orderRow.service_amount ?? 0) > 0
+      ? Number(orderRow.service_amount)
+      : undefined;
+
   const totals = calculateOrderTotals({
     items: nextItems.map((i) => ({
       unitPrice: i.unit_price,
@@ -1016,6 +1022,7 @@ export async function revisePendingOrderItemsAction(rawInput: {
       cappedDiscount > 0
         ? { type: "amount", value: cappedDiscount }
         : { type: "none" },
+    customServiceAmount: existingCustomServiceAmount,
     config: orderTaxConfig,
   });
 
@@ -1296,6 +1303,12 @@ export async function applyOrderDiscountAction(rawInput: {
     priceIncludesTax: Boolean(orderRow.price_includes_tax),
   };
 
+  const existingCustomServiceAmount =
+    (orderRow.service_rate === null || orderRow.service_rate === undefined) &&
+    Number(orderRow.service_amount ?? 0) > 0
+      ? Number(orderRow.service_amount)
+      : undefined;
+
   const totals = calculateOrderTotals({
     items: ((orderItems ?? []) as Array<{ unit_price: number; qty: number }>).map(
       (i) => ({
@@ -1307,6 +1320,7 @@ export async function applyOrderDiscountAction(rawInput: {
       computedDiscount > 0
         ? { type: "amount", value: computedDiscount }
         : { type: "none" },
+    customServiceAmount: existingCustomServiceAmount,
     config: orderTaxConfig,
   });
 
@@ -2572,6 +2586,11 @@ export async function voidPaidOrderItemsAction(rawInput: {
 
   const oldTotal = Number(orderRow.total ?? 0);
   const oldDiscount = Number(orderRow.discount ?? 0);
+  const existingCustomServiceAmount =
+    (orderRow.service_rate === null || orderRow.service_rate === undefined) &&
+    Number(orderRow.service_amount ?? 0) > 0
+      ? Number(orderRow.service_amount)
+      : undefined;
   const { nextTotals, refundIncrement } = computePartialVoidTotals({
     remainingItems: remainingItems.map((i) => ({
       unitPrice: i.unitPrice,
@@ -2579,6 +2598,7 @@ export async function voidPaidOrderItemsAction(rawInput: {
     })),
     oldDiscount,
     oldTotal,
+    customServiceAmount: existingCustomServiceAmount,
     config: {
       taxEnabled:
         orderRow.tax_rate !== null && Number(orderRow.tax_rate) > 0,
@@ -2921,6 +2941,12 @@ export async function rebillOrderAction(rawInput: {
   }, 0);
   const cappedDiscount = Math.min(Number(orderRow.discount ?? 0), newSubtotal);
 
+  const existingCustomServiceAmount =
+    (orderRow.service_rate === null || orderRow.service_rate === undefined) &&
+    Number(orderRow.service_amount ?? 0) > 0
+      ? Number(orderRow.service_amount)
+      : undefined;
+
   const newTotals = calculateOrderTotals({
     items: items.map((item) => ({
       unitPrice: prodMap.get(item.productId)!.price,
@@ -2930,6 +2956,7 @@ export async function rebillOrderAction(rawInput: {
       cappedDiscount > 0
         ? { type: "amount", value: cappedDiscount }
         : { type: "none" },
+    customServiceAmount: existingCustomServiceAmount,
     config: orderTaxConfig,
   });
 

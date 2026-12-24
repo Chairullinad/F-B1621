@@ -1068,9 +1068,13 @@ export function ReceiptPrintView({
                 </div>
               )}
 
-              {receipt.serviceAmount > 0 && receipt.serviceRate !== null && (
+              {receipt.serviceAmount > 0 && (
                 <div className="flex justify-between">
-                  <span>Service ({receipt.serviceRate}%)</span>
+                  <span>
+                    {receipt.serviceRate !== null
+                      ? `Service (${receipt.serviceRate}%)`
+                      : "Biaya Pelayanan"}
+                  </span>
                   <span>{formatRupiah(receipt.serviceAmount)}</span>
                 </div>
               )}

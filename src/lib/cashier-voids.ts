@@ -154,6 +154,7 @@ export function computePartialVoidTotals(params: {
   remainingItems: ReadonlyArray<OrderLineInput>;
   oldDiscount: number;
   oldTotal: number;
+  customServiceAmount?: number;
   config: TaxAndServiceConfig;
 }): {
   nextTotals: OrderTotalsResult;
@@ -172,6 +173,7 @@ export function computePartialVoidTotals(params: {
       cappedDiscount > 0
         ? { type: "amount", value: cappedDiscount }
         : { type: "none" },
+    customServiceAmount: params.customServiceAmount,
     config: params.config,
   });
 

@@ -105,6 +105,41 @@ describe("src/lib/money.ts", () => {
     assert.equal(result.taxAmount, 10000);
   });
 
+  it("menghitung customServiceAmount (Takeaway) sebelum pajak saat diisi nominal Rp", () => {
+    const withoutTax = calculateOrderTotals({
+      items: [{ unitPrice: 50000, qty: 1 }],
+      customServiceAmount: 3000,
+      config: {
+        taxEnabled: false,
+        taxPercent: null,
+        serviceEnabled: false,
+        servicePercent: null,
+        priceIncludesTax: false,
+      },
+    });
+    assert.equal(withoutTax.serviceRate, null);
+    assert.equal(withoutTax.serviceAmount, 3000);
+    assert.equal(withoutTax.taxAmount, 0);
+    assert.equal(withoutTax.total, 53000);
+
+    const withExclusiveTax = calculateOrderTotals({
+      items: [{ unitPrice: 100000, qty: 1 }],
+      customServiceAmount: 5000,
+      config: {
+        taxEnabled: true,
+        taxPercent: 10,
+        serviceEnabled: false,
+        servicePercent: null,
+        priceIncludesTax: false,
+      },
+    });
+    // Dasar pajak = 100.000 + 5.000 = 105.000 -> pajak 10% = 10.500 -> total 115.500
+    assert.equal(withExclusiveTax.serviceRate, null);
+    assert.equal(withExclusiveTax.serviceAmount, 5000);
+    assert.equal(withExclusiveTax.taxAmount, 10500);
+    assert.equal(withExclusiveTax.total, 115500);
+  });
+
   it("menghitung kembalian tunai dan menolak bila uang diterima kurang dari total", () => {
     assert.equal(calculateCashChange(75000, 100000), 25000);
     assert.equal(calculateCashChange(75000, 75000), 0);

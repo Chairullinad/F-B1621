@@ -390,10 +390,14 @@ export function buildOrderReceiptPreviewLines(
       );
     }
 
-    if (receipt.serviceAmount > 0 && receipt.serviceRate !== null) {
+    if (receipt.serviceAmount > 0) {
+      const serviceLabel =
+        receipt.serviceRate !== null
+          ? `Service (${receipt.serviceRate}%)`
+          : "Biaya Pelayanan";
       pushLines(
         formatEscPosColumns(
-          `Service (${receipt.serviceRate}%)`,
+          serviceLabel,
           formatRupiah(receipt.serviceAmount),
           width
         ),
@@ -670,9 +674,13 @@ export function buildOrderReceiptEscPosBytes(
       );
     }
 
-    if (receipt.serviceAmount > 0 && receipt.serviceRate !== null) {
+    if (receipt.serviceAmount > 0) {
+      const serviceLabel =
+        receipt.serviceRate !== null
+          ? `Service (${receipt.serviceRate}%)`
+          : "Biaya Pelayanan";
       builder.appendColumns(
-        `Service (${receipt.serviceRate}%)`,
+        serviceLabel,
         formatRupiah(receipt.serviceAmount),
         width
       );

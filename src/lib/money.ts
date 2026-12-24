@@ -37,6 +37,7 @@ export type DiscountInput =
 export interface CalculateOrderTotalsInput {
   items: ReadonlyArray<OrderLineInput>;
   discount?: DiscountInput;
+  customServiceAmount?: number;
   config: TaxAndServiceConfig;
 }
 
@@ -180,18 +181,29 @@ export function calculateOrderTotals(
   const discount = calculateDiscountAmount(subtotal, input.discount);
   const afterDiscount = Math.max(0, subtotal - discount);
 
+  const hasCustomServiceAmount =
+    typeof input.customServiceAmount === "number" &&
+    input.customServiceAmount > 0;
+
+  if (typeof input.customServiceAmount === "number") {
+    assertIntegerRupiah(input.customServiceAmount, "Biaya pelayanan");
+  }
+
   const activeServiceRate =
-    input.config.serviceEnabled && input.config.servicePercent !== null
-      ? input.config.servicePercent
-      : null;
+    hasCustomServiceAmount
+      ? null
+      : input.config.serviceEnabled && input.config.servicePercent !== null
+        ? input.config.servicePercent
+        : null;
 
   const activeTaxRate =
     input.config.taxEnabled && input.config.taxPercent !== null
       ? input.config.taxPercent
       : null;
 
-  const serviceAmount =
-    activeServiceRate !== null
+  const serviceAmount = hasCustomServiceAmount
+    ? (input.customServiceAmount ?? 0)
+    : activeServiceRate !== null
       ? roundRupiah((afterDiscount * activeServiceRate) / 100)
       : 0;
 

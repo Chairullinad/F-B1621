@@ -138,6 +138,7 @@ export function ManualOrderPos({
   >("none");
   const [discountValueInput, setDiscountValueInput] = useState<string>("");
   const [discountReason, setDiscountReason] = useState<string>("");
+  const [takeawayServiceInput, setTakeawayServiceInput] = useState<string>("");
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [splitCashInput, setSplitCashInput] = useState<string>("");
@@ -228,20 +229,35 @@ export function ManualOrderPos({
       discountAmt = 0;
     }
 
+    const parsedTakeawayService =
+      !isAppendMode && orderType === "takeaway"
+        ? Number.parseInt(takeawayServiceInput.replace(/[^\d]/g, ""), 10) || 0
+        : 0;
+
     return calculateOrderTotals({
       items: cart.map((i) => ({ unitPrice: i.unitPrice, qty: i.qty })),
       discount:
         discountAmt > 0
           ? { type: "amount", value: discountAmt }
           : { type: "none" },
+      customServiceAmount:
+        parsedTakeawayService > 0 ? parsedTakeawayService : undefined,
       config: initialData.outlet.taxConfig,
     });
   }, [
     cart,
     discountType,
     discountValueInput,
+    isAppendMode,
+    orderType,
+    takeawayServiceInput,
     initialData.outlet.taxConfig,
   ]);
+
+  const parsedTakeawayServiceAmount = useMemo(() => {
+    if (isAppendMode || orderType !== "takeaway") return 0;
+    return Number.parseInt(takeawayServiceInput.replace(/[^\d]/g, ""), 10) || 0;
+  }, [isAppendMode, orderType, takeawayServiceInput]);
 
   const parsedCashReceived = useMemo(() => {
     const clean = cashReceivedInput.replace(/[^\d]/g, "");
@@ -457,6 +473,7 @@ export function ManualOrderPos({
     setDiscountType("none");
     setDiscountValueInput("");
     setDiscountReason("");
+    setTakeawayServiceInput("");
     setIsEntertainMode(false);
     setEntertainReason("");
     setCashReceivedInput("");
@@ -559,6 +576,7 @@ export function ManualOrderPos({
         discountType,
         discountValue: rawDiscountVal,
         discountReason,
+        takeawayServiceAmount: parsedTakeawayServiceAmount,
         paymentMethod,
         amountReceived: isEntertainMode
           ? 0
@@ -662,6 +680,7 @@ export function ManualOrderPos({
         discountType,
         discountValue: rawDiscountVal,
         discountReason,
+        takeawayServiceAmount: parsedTakeawayServiceAmount,
         idempotencyKey,
       });
 
@@ -1439,6 +1458,42 @@ export function ManualOrderPos({
                 )}
               </div>
 
+              {/* Biaya Pelayanan Khusus Takeaway (Nominal Rp, sebelum pajak) */}
+              {!isAppendMode && orderType === "takeaway" && (
+                <div className="rounded-xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/50 dark:bg-sky-950/25 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#1B5E86] dark:text-sky-300">
+                      Biaya Pelayanan Takeaway (Rp)
+                    </span>
+                    {parsedTakeawayServiceAmount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setTakeawayServiceInput("")}
+                        className="min-h-8 rounded-lg border border-sky-200 dark:border-sky-700 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Reset Rp 0
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <Input
+                      type="number"
+                      min={0}
+                      step={500}
+                      inputMode="numeric"
+                      placeholder="Nominal Rp (opsional, contoh: 3000)"
+                      value={takeawayServiceInput}
+                      onChange={(e) => setTakeawayServiceInput(e.target.value)}
+                      className="min-h-11 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Opsional — nominal tiap order Takeaway bisa berbeda dan
+                    dihitung sebelum pajak.
+                  </p>
+                </div>
+              )}
+
               {/* Ringkasan Angka */}
               <div className="space-y-1.5 rounded-xl border border-zinc-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 text-sm">
                 <div className="flex justify-between text-zinc-600 dark:text-slate-400">
@@ -1454,7 +1509,9 @@ export function ManualOrderPos({
                 {totalsPreview.serviceAmount > 0 && (
                   <div className="flex justify-between text-zinc-600 dark:text-slate-400">
                     <span>
-                      Service Charge ({totalsPreview.serviceRate ?? 0}%)
+                      {totalsPreview.serviceRate !== null
+                        ? `Service Charge (${totalsPreview.serviceRate}%)`
+                        : "Biaya Pelayanan Takeaway"}
                     </span>
                     <span>{formatRupiah(totalsPreview.serviceAmount)}</span>
                   </div>

@@ -728,7 +728,11 @@ export function TransactionsHistoryView({
                   )}
                   {selectedTx.serviceAmount > 0 && (
                     <div className="flex justify-between text-zinc-600 dark:text-slate-400">
-                      <span>Service ({selectedTx.serviceRate ?? 0}%)</span>
+                      <span>
+                        {selectedTx.serviceRate !== null
+                          ? `Service (${selectedTx.serviceRate}%)`
+                          : "Biaya Pelayanan"}
+                      </span>
                       <span>{formatRupiah(selectedTx.serviceAmount)}</span>
                     </div>
                   )}

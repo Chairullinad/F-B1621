@@ -93,6 +93,13 @@ const baseManualOrderSchema = z.object({
   discountType: z.enum(["none", "amount", "percent"]).default("none"),
   discountValue: z.number().min(0).default(0),
   discountReason: z.string().trim().max(200).optional().default(""),
+  takeawayServiceAmount: z
+    .number()
+    .int("Biaya pelayanan Takeaway harus bilangan bulat Rupiah.")
+    .min(0, "Biaya pelayanan Takeaway tidak boleh negatif.")
+    .max(10_000_000, "Biaya pelayanan Takeaway terlalu besar.")
+    .optional()
+    .default(0),
   idempotencyKey: z.string().trim().min(8).max(100),
 });
 
@@ -535,11 +542,13 @@ async function prepareManualOrderDraft(params: {
   admin: ReturnType<typeof createSupabaseAdminClient>;
   outletId: string;
   staffRole: UserRole;
+  orderType: OrderType;
   tableId?: string | null;
   items: z.infer<typeof manualOrderItemInputSchema>[];
   discountType: "none" | "amount" | "percent";
   discountValue: number;
   discountReason: string;
+  takeawayServiceAmount?: number;
 }): Promise<
   { ok: true; draft: PreparedManualOrderDraft } | { ok: false; message: string }
 > {
@@ -547,11 +556,13 @@ async function prepareManualOrderDraft(params: {
     admin,
     outletId,
     staffRole,
+    orderType,
     tableId,
     items,
     discountType,
     discountValue,
     discountReason,
+    takeawayServiceAmount = 0,
   } = params;
 
   let resolvedTableId: string | null = null;
@@ -689,6 +700,11 @@ async function prepareManualOrderDraft(params: {
     priceIncludesTax: Boolean(rawOutlet.price_includes_tax),
   };
 
+  const customTakeawayServiceAmount =
+    orderType === "takeaway" && takeawayServiceAmount > 0
+      ? Math.round(takeawayServiceAmount)
+      : undefined;
+
   const totals = calculateOrderTotals({
     items: verifiedItems.map((i) => ({
       unitPrice: i.unitPrice,
@@ -698,6 +714,7 @@ async function prepareManualOrderDraft(params: {
       computedDiscount > 0
         ? { type: "amount", value: computedDiscount }
         : { type: "none" },
+    customServiceAmount: customTakeawayServiceAmount,
     config: taxConfig,
   });
 
@@ -851,6 +868,7 @@ export async function createManualCashierOrderAction(rawInput: {
   discountType?: "none" | "amount" | "percent";
   discountValue?: number;
   discountReason?: string;
+  takeawayServiceAmount?: number;
   paymentMethod: PaymentMethod;
   amountReceived: number;
   splitCashAmount?: number;
@@ -883,6 +901,7 @@ export async function createManualCashierOrderAction(rawInput: {
     discountType,
     discountValue,
     discountReason,
+    takeawayServiceAmount,
     paymentMethod,
     amountReceived,
     splitCashAmount,
@@ -953,11 +972,13 @@ export async function createManualCashierOrderAction(rawInput: {
     admin,
     outletId: staff.outletId,
     staffRole: staff.role,
+    orderType,
     tableId,
     items,
     discountType,
     discountValue,
     discountReason,
+    takeawayServiceAmount,
   });
 
   if (!draftRes.ok) {
@@ -1288,6 +1309,7 @@ export async function createOpenBillOrderAction(rawInput: {
   discountType?: "none" | "amount" | "percent";
   discountValue?: number;
   discountReason?: string;
+  takeawayServiceAmount?: number;
   idempotencyKey: string;
 }): Promise<
   ActionResult & {
@@ -1313,6 +1335,7 @@ export async function createOpenBillOrderAction(rawInput: {
     discountType,
     discountValue,
     discountReason,
+    takeawayServiceAmount,
     idempotencyKey,
   } = parsed.data;
 
@@ -1365,11 +1388,13 @@ export async function createOpenBillOrderAction(rawInput: {
     admin,
     outletId: staff.outletId,
     staffRole: staff.role,
+    orderType,
     tableId,
     items,
     discountType,
     discountValue,
     discountReason,
+    takeawayServiceAmount,
   });
 
   if (!draftRes.ok) {
@@ -1651,12 +1676,19 @@ export async function appendItemsToOpenBillAction(rawInput: {
     priceIncludesTax: Boolean(orderRow.price_includes_tax),
   };
 
+  const existingCustomServiceAmount =
+    (orderRow.service_rate === null || orderRow.service_rate === undefined) &&
+    Number(orderRow.service_amount ?? 0) > 0
+      ? Number(orderRow.service_amount)
+      : undefined;
+
   const totals = calculateOrderTotals({
     items: combinedItemsForTotals,
     discount:
       existingDiscount > 0
         ? { type: "amount", value: existingDiscount }
         : { type: "none" },
+    customServiceAmount: existingCustomServiceAmount,
     config: orderTaxConfig,
   });
 
