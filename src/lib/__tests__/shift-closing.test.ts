@@ -702,5 +702,46 @@ describe("src/lib/shift-closing.ts", () => {
       fallbackUserId: "owner-1",
     });
     assert.equal(rerun.length, 0);
+
+    // Pastikan tidak bentrok journal_no global jika outlet berbeda punya suffix reportNo yang sama
+    const crossOutlet = computeMissingHistoricalShiftJournals({
+      reports: [
+        {
+          outletId: "aaaa1111-0000-0000-0000-000000000001",
+          reportNo: "SHIFT-20261224-9999",
+          closedAtIso: "2026-12-24T15:00:00.000Z",
+          closedByUserId: "user-1",
+          expenses: [
+            {
+              id: "ex-o1",
+              category: "Transportasi",
+              itemName: "Ongkir Cabang A",
+              qtyLabel: "1x",
+              amount: 15000,
+            },
+          ],
+        },
+        {
+          outletId: "bbbb2222-0000-0000-0000-000000000002",
+          reportNo: "SHIFT-20261224-9999",
+          closedAtIso: "2026-12-24T16:00:00.000Z",
+          closedByUserId: "user-2",
+          expenses: [
+            {
+              id: "ex-o2",
+              category: "Transportasi",
+              itemName: "Ongkir Cabang B",
+              qtyLabel: "1x",
+              amount: 20000,
+            },
+          ],
+        },
+      ],
+      existingJournals: [],
+      fallbackUserId: "owner-1",
+    });
+    assert.equal(crossOutlet.length, 2);
+    assert.notEqual(crossOutlet[0]?.journal_no, crossOutlet[1]?.journal_no);
+    assert.equal(crossOutlet[1]?.journal_no, "JV-SHF-224-9999-1-BBBB");
   });
 });

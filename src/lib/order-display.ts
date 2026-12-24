@@ -1,3 +1,5 @@
+import type { PaymentMethod } from "./types/database.ts";
+
 /**
  * Helper murni untuk label tujuan order (Meja QR vs Atas Nama order manual/Open Bill),
  * status dapur Open Bill, pemisahan batch dapur, dan transisi status pembayaran Open Bill.
@@ -141,6 +143,57 @@ export function canReopenOrderToOpenBill(params: {
     params.status === "ready" ||
     params.status === "served"
   );
+}
+
+/**
+ * Menyusun himpunan order ID yang layak di-override menjadi `qris` dari riwayat audit
+ * (`orderRows` wajib terurut terbaru ke terlama / id DESC). Bila order pernah di-reopen
+ * setelah verifikasi QRIS lama, override QRIS lama tidak diterapkan lagi.
+ */
+export function buildQrisOverrideOrderIdSet(
+  auditRowsNewestFirst: ReadonlyArray<{ entity_id: string; action: string }>
+): Set<string> {
+  const decided = new Set<string>();
+  const qrisIds = new Set<string>();
+
+  for (const row of auditRowsNewestFirst) {
+    const id = String(row.entity_id ?? "");
+    if (!id || decided.has(id)) continue;
+
+    if (row.action === "order.reopened_to_open_bill") {
+      decided.add(id);
+    } else if (row.action === "payment.qris_verified") {
+      decided.add(id);
+      qrisIds.add(id);
+    }
+  }
+
+  return qrisIds;
+}
+
+/**
+ * Menentukan metode pembayaran efektif order dengan menjaga metode `split` / `qris`
+ * yang sudah tersimpan di tabel `payments` agar tidak tertimpa riwayat QRIS lama.
+ */
+export function resolveEffectivePaymentMethod(params: {
+  dbMethod?: PaymentMethod | null;
+  hasQrisVerifiedOverride: boolean;
+  fallbackChoice?: PaymentMethod | null;
+}): PaymentMethod {
+  if (params.dbMethod === "split" || params.dbMethod === "qris") {
+    return params.dbMethod;
+  }
+  if (params.dbMethod === "cash") {
+    return params.hasQrisVerifiedOverride ? "qris" : "cash";
+  }
+  if (params.hasQrisVerifiedOverride) {
+    return "qris";
+  }
+  return params.fallbackChoice === "qris"
+    ? "qris"
+    : params.fallbackChoice === "split"
+      ? "split"
+      : "cash";
 }
 
 /**

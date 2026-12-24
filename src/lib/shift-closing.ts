@@ -1192,6 +1192,7 @@ export function computeMissingHistoricalShiftJournals(params: {
   existingJournals: ReadonlyArray<ExistingShiftJournalRef>;
   fallbackUserId: string;
 }): ShiftClosingJournalRowInsert[] {
+  const globalUsedJournalNos = new Set<string>();
   const existingJournalNosByOutlet = new Set<string>();
   const existingSidesByOutletRef = new Set<string>();
 
@@ -1199,7 +1200,9 @@ export function computeMissingHistoricalShiftJournals(params: {
     const outletId = String(j.outlet_id ?? "");
     const journalNo = String(j.journal_no ?? "");
     const refId = String(j.reference_id ?? "");
-    if (!outletId || !journalNo) continue;
+    if (!journalNo) continue;
+    globalUsedJournalNos.add(journalNo);
+    if (!outletId) continue;
     existingJournalNosByOutlet.add(`${outletId}::${journalNo}`);
     if (refId && journalNo.startsWith("JV-SHF-")) {
       const side = journalNo.startsWith("JV-SHF-IN-") ? "income" : "expense";
@@ -1228,6 +1231,8 @@ export function computeMissingHistoricalShiftJournals(params: {
       expenses: report.expenses,
     });
 
+    const outletTag = report.outletId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 4).toUpperCase() || "CAB";
+
     for (const row of candidates) {
       const side = row.journal_no.startsWith("JV-SHF-IN-")
         ? "income"
@@ -1240,8 +1245,23 @@ export function computeMissingHistoricalShiftJournals(params: {
       ) {
         continue;
       }
-      existingJournalNosByOutlet.add(`${row.outlet_id}::${row.journal_no}`);
-      missingRows.push(row);
+
+      let uniqueJournalNo = row.journal_no;
+      if (globalUsedJournalNos.has(uniqueJournalNo)) {
+        uniqueJournalNo = `${row.journal_no}-${outletTag}`;
+        let suffixCounter = 2;
+        while (globalUsedJournalNos.has(uniqueJournalNo)) {
+          uniqueJournalNo = `${row.journal_no}-${outletTag}${suffixCounter}`;
+          suffixCounter += 1;
+        }
+      }
+
+      globalUsedJournalNos.add(uniqueJournalNo);
+      existingJournalNosByOutlet.add(`${row.outlet_id}::${uniqueJournalNo}`);
+      missingRows.push({
+        ...row,
+        journal_no: uniqueJournalNo,
+      });
     }
   }
 

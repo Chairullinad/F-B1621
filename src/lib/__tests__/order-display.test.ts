@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEFAULT_CUSTOMER_NAME_PREFIX,
+  buildQrisOverrideOrderIdSet,
   canReopenOrderToOpenBill,
   formatOrderDestinationLabel,
   getOpenBillKitchenStatusLabel,
   isCustomerNameUnfilled,
   mapSettledStatusToOpenBillKitchenStatus,
   resolveDefaultCustomerNameInput,
+  resolveEffectivePaymentMethod,
   resolveOrderPaymentNextStatus,
   splitKitchenBatchItems,
   validateManualCustomerName,
@@ -186,6 +188,40 @@ describe("src/lib/order-display.ts", () => {
     assert.equal(
       resolveOrderPaymentNextStatus({ isOpenBill: true, openBillKitchenStatus: kServed }),
       "served"
+    );
+  });
+
+  it("menjaga metode Split/Tunai baru agar tidak tertimpa audit QRIS lama setelah order di-reopen", () => {
+    // Urutan audit terbaru ke terlama: order-a pernah QRIS lalu di-reopen; order-b QRIS normal
+    const overrides = buildQrisOverrideOrderIdSet([
+      { entity_id: "order-a", action: "order.reopened_to_open_bill" },
+      { entity_id: "order-a", action: "payment.qris_verified" },
+      { entity_id: "order-b", action: "payment.qris_verified" },
+    ]);
+
+    assert.equal(overrides.has("order-a"), false);
+    assert.equal(overrides.has("order-b"), true);
+
+    assert.equal(
+      resolveEffectivePaymentMethod({
+        dbMethod: "split",
+        hasQrisVerifiedOverride: true,
+      }),
+      "split"
+    );
+    assert.equal(
+      resolveEffectivePaymentMethod({
+        dbMethod: "cash",
+        hasQrisVerifiedOverride: overrides.has("order-a"),
+      }),
+      "cash"
+    );
+    assert.equal(
+      resolveEffectivePaymentMethod({
+        dbMethod: "cash",
+        hasQrisVerifiedOverride: overrides.has("order-b"),
+      }),
+      "qris"
     );
   });
 });

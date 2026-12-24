@@ -18,7 +18,11 @@ import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import { roundStockQty } from "@/lib/central-warehouse";
 import { reconcileStorageStockWithPhysicalTotal } from "@/lib/inventory-sync";
 import { formatRupiah, roundRupiah } from "@/lib/money";
-import { formatOrderDestinationLabel } from "@/lib/order-display";
+import {
+  buildQrisOverrideOrderIdSet,
+  formatOrderDestinationLabel,
+  resolveEffectivePaymentMethod,
+} from "@/lib/order-display";
 import type { PrinterStationView } from "@/lib/printers";
 import {
   DEFAULT_SHIFT_CLOSING_NOTES,
@@ -439,9 +443,9 @@ async function fetchManualBookkeepingEntriesInWindow(params: {
     params.profileNameMap
       ? Promise.resolve({ data: null, error: null })
       : params.admin
-          .from("profiles")
-          .select("id, full_name")
-          .eq("outlet_id", params.outletId),
+        .from("profiles")
+        .select("id, full_name")
+        .eq("outlet_id", params.outletId),
   ]);
 
   let nameMap = params.profileNameMap;
@@ -607,7 +611,7 @@ export async function computeShiftTransactionMetrics(params: {
           .in("order_id", chunk)
           .range(from, to),
     }),
-    fetchInChunksPaginated<{ entity_id: string }>({
+    fetchInChunksPaginated<{ entity_id: string; action: string }>({
       ids: orderIds,
       onError: (err) => {
         console.warn(
@@ -619,17 +623,16 @@ export async function computeShiftTransactionMetrics(params: {
       fetchChunk: (chunk, from, to) =>
         admin
           .from("audit_logs")
-          .select("entity_id")
+          .select("entity_id, action")
           .eq("entity", "orders")
           .in("entity_id", chunk)
-          .eq("action", "payment.qris_verified")
+          .in("action", ["payment.qris_verified", "order.reopened_to_open_bill"])
+          .order("id", { ascending: false })
           .range(from, to),
     }),
   ]);
 
-  const qrisVerifiedOrderIds = new Set<string>(
-    qrisAuditRows.map((a) => String(a.entity_id))
-  );
+  const qrisVerifiedOrderIds = buildQrisOverrideOrderIdSet(qrisAuditRows);
 
   const itemsByOrder = new Map<
     string,
@@ -661,9 +664,10 @@ export async function computeShiftTransactionMetrics(params: {
     const oid = String(row.order_id);
     paymentMethodByOrder.set(
       oid,
-      qrisVerifiedOrderIds.has(oid)
-        ? "qris"
-        : ((row.method as PaymentMethod) ?? "cash")
+      resolveEffectivePaymentMethod({
+        dbMethod: (row.method as PaymentMethod) ?? "cash",
+        hasQrisVerifiedOverride: qrisVerifiedOrderIds.has(oid),
+      })
     );
   }
 
@@ -1182,9 +1186,9 @@ async function fetchSavedShiftClosingReportsInRange(
         typeof afterObj.totalTransferExpenses === "number"
           ? afterObj.totalTransferExpenses
           : normalizedTransferEntries.reduce(
-              (sum, item) => sum + item.amount,
-              0
-            ),
+            (sum, item) => sum + item.amount,
+            0
+          ),
     });
   }
 
@@ -1209,24 +1213,24 @@ export async function getShiftClosingWorkspaceData(options?: {
   const defaultRange = getDefaultTodayRangeWIB();
   const rawStart =
     options?.bookkeepingStartDate &&
-    /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingStartDate)
+      /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingStartDate)
       ? options.bookkeepingStartDate
       : defaultRange.startDate;
   const rawEnd =
     options?.bookkeepingEndDate &&
-    /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingEndDate)
+      /^\d{4}-\d{2}-\d{2}$/.test(options.bookkeepingEndDate)
       ? options.bookkeepingEndDate
       : defaultRange.endDate;
   const bookkeepingRange = normalizeDateRangeOrder(rawStart, rawEnd);
 
   const rawHistoryStart =
     options?.historyStartDate &&
-    /^\d{4}-\d{2}-\d{2}$/.test(options.historyStartDate)
+      /^\d{4}-\d{2}-\d{2}$/.test(options.historyStartDate)
       ? options.historyStartDate
       : defaultRange.startDate;
   const rawHistoryEnd =
     options?.historyEndDate &&
-    /^\d{4}-\d{2}-\d{2}$/.test(options.historyEndDate)
+      /^\d{4}-\d{2}-\d{2}$/.test(options.historyEndDate)
       ? options.historyEndDate
       : defaultRange.endDate;
   const recentReportsRange = normalizeDateRangeOrder(
@@ -1326,21 +1330,21 @@ export async function getShiftClosingWorkspaceData(options?: {
 
   const draftMissing = Boolean(
     draftRes.error &&
-      (draftRes.error.message.toLowerCase().includes("cashier_shift_drafts") ||
-        draftRes.error.message.toLowerCase().includes("schema cache") ||
-        draftRes.error.message.toLowerCase().includes("relation"))
+    (draftRes.error.message.toLowerCase().includes("cashier_shift_drafts") ||
+      draftRes.error.message.toLowerCase().includes("schema cache") ||
+      draftRes.error.message.toLowerCase().includes("relation"))
   );
   const draftTableReady = !draftMissing;
 
   const activeDraft: ShiftClosingDraftData =
     draftTableReady && draftRes.data
       ? normalizeShiftDraftRow(
-          draftRes.data as Record<string, unknown>,
-          fallbackDraft,
-          draftRes.data.updated_by
-            ? (profileNameMap.get(String(draftRes.data.updated_by)) ?? staff.fullName)
-            : null
-        )
+        draftRes.data as Record<string, unknown>,
+        fallbackDraft,
+        draftRes.data.updated_by
+          ? (profileNameMap.get(String(draftRes.data.updated_by)) ?? staff.fullName)
+          : null
+      )
       : fallbackDraft;
 
   const [currentMetrics, shiftBookkeepingEntries] = await Promise.all([
@@ -1362,12 +1366,12 @@ export async function getShiftClosingWorkspaceData(options?: {
   const monthRange = getDefaultMonthToDateRangeWIB();
   const salesMetrics = options?.defaultSalesToMonth
     ? await computeShiftTransactionMetrics({
-        outletId: staff.outletId,
-        shiftStartIso: new Date(
-          `${monthRange.startDate}T00:00:00+07:00`
-        ).toISOString(),
-        shiftEndIso: nowIso,
-      })
+      outletId: staff.outletId,
+      shiftStartIso: new Date(
+        `${monthRange.startDate}T00:00:00+07:00`
+      ).toISOString(),
+      shiftEndIso: nowIso,
+    })
     : currentMetrics;
 
   const rawJournalRows = (transferJournalsRes.data ?? []) as Array<
@@ -2942,19 +2946,15 @@ export async function syncHistoricalShiftCashJournalsInternal(params: {
     .order("id", { ascending: false })
     .limit(1000);
 
-  let existingJournalsQuery = admin
+  const existingJournalsQuery = admin
     .from("accounting_journals")
     .select("outlet_id, journal_no, reference_id")
     .like("journal_no", "JV-SHF-%")
-    .limit(5000);
+    .limit(10000);
 
   if (params.outletId) {
     logsQuery = logsQuery.or(
       `outlet_id.eq.${params.outletId},outlet_id.is.null`
-    );
-    existingJournalsQuery = existingJournalsQuery.eq(
-      "outlet_id",
-      params.outletId
     );
   }
 

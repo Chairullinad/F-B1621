@@ -8,6 +8,10 @@ import {
 } from "@/lib/business-tips";
 import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import {
+  buildQrisOverrideOrderIdSet,
+  resolveEffectivePaymentMethod,
+} from "@/lib/order-display";
+import {
   filterVisibleOutletsForStaff,
   resolveScopedSingleOutletId,
 } from "@/lib/outlets";
@@ -379,73 +383,114 @@ export async function getEsbDashboardAnalytics(params?: {
     })
     .map((o) => String(o.id));
 
-  // Ambil payments & order items hanya untuk order relevan (dipecah chunk aman <= 80 UUID)
-  const [paymentRows, itemRows, refundRows, qrisAuditRows] = await Promise.all([
-    fetchInChunksPaginated<{ order_id: string; method: PaymentMethod }>({
-      ids: paidNonEntertainOrderIds,
-      chunkSize: 80,
-      maxConcurrency: 6,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("payments")
-          .select("order_id, method")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<Record<string, unknown>>({
-      ids: paidNonEntertainOrderIds,
-      chunkSize: 80,
-      maxConcurrency: 6,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("order_items")
-          .select("order_id, product_id, product_name, qty, note, line_total")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<{ order_id: string; amount: number }>({
-      ids: settledOrderIds,
-      chunkSize: 80,
-      maxConcurrency: 6,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("refunds")
-          .select("order_id, amount")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<{ entity_id: string }>({
-      ids: needsQrisAuditOrderIds,
-      chunkSize: 80,
-      maxConcurrency: 6,
-      onError: (err) => {
-        console.warn(
-          "[dashboard-analytics] Gagal membaca audit_logs QRIS:",
-          err.message
-        );
-        return "ignore";
-      },
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("audit_logs")
-          .select("entity_id")
-          .eq("entity", "orders")
-          .in("entity_id", chunk)
-          .eq("action", "payment.qris_verified")
-          .range(from, to),
-    }),
-  ]);
+  // Ambil payments, split bayar, & order items hanya untuk order relevan (dipecah chunk aman <= 80 UUID)
+  const [paymentRows, splitRows, itemRows, refundRows, qrisAuditRows] =
+    await Promise.all([
+      fetchInChunksPaginated<{ order_id: string; method: PaymentMethod }>({
+        ids: paidNonEntertainOrderIds,
+        chunkSize: 80,
+        maxConcurrency: 6,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("payments")
+            .select("order_id, method")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<{
+        order_id: string;
+        method: string;
+        amount: number;
+      }>({
+        ids: paidNonEntertainOrderIds,
+        chunkSize: 80,
+        maxConcurrency: 4,
+        onError: () => "ignore",
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("payment_splits")
+            .select("order_id, method, amount")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<Record<string, unknown>>({
+        ids: paidNonEntertainOrderIds,
+        chunkSize: 80,
+        maxConcurrency: 6,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("order_items")
+            .select("order_id, product_id, product_name, qty, note, line_total")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<{ order_id: string; amount: number }>({
+        ids: settledOrderIds,
+        chunkSize: 80,
+        maxConcurrency: 6,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("refunds")
+            .select("order_id, amount")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<{ entity_id: string; action: string }>({
+        ids: needsQrisAuditOrderIds,
+        chunkSize: 80,
+        maxConcurrency: 6,
+        onError: (err) => {
+          console.warn(
+            "[dashboard-analytics] Gagal membaca audit_logs QRIS:",
+            err.message
+          );
+          return "ignore";
+        },
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("audit_logs")
+            .select("entity_id, action")
+            .eq("entity", "orders")
+            .in("entity_id", chunk)
+            .in("action", [
+              "payment.qris_verified",
+              "order.reopened_to_open_bill",
+            ])
+            .order("id", { ascending: false })
+            .range(from, to),
+      }),
+    ]);
 
-  const qrisOrderIds = new Set<string>(
-    qrisAuditRows.map((a) => String(a.entity_id))
-  );
+  const qrisOrderIds = buildQrisOverrideOrderIdSet(qrisAuditRows);
 
   const paymentByOrder = new Map<string, PaymentMethod>();
   for (const p of paymentRows) {
     paymentByOrder.set(
       p.order_id,
-      qrisOrderIds.has(p.order_id) ? "qris" : (p.method ?? "cash")
+      resolveEffectivePaymentMethod({
+        dbMethod: p.method ?? "cash",
+        hasQrisVerifiedOverride: qrisOrderIds.has(p.order_id),
+      })
     );
+  }
+
+  const splitAmountsByOrder = new Map<
+    string,
+    { cashAmount: number; qrisAmount: number }
+  >();
+  for (const sr of splitRows) {
+    const oid = String(sr.order_id ?? "");
+    if (!oid) continue;
+    const prev = splitAmountsByOrder.get(oid) ?? {
+      cashAmount: 0,
+      qrisAmount: 0,
+    };
+    if (sr.method === "cash") {
+      prev.cashAmount += Number(sr.amount ?? 0);
+    } else if (sr.method === "qris") {
+      prev.qrisAmount += Number(sr.amount ?? 0);
+    }
+    splitAmountsByOrder.set(oid, prev);
   }
 
   const refundByOrder = new Map<string, number>();
@@ -529,8 +574,22 @@ export async function getEsbDashboardAnalytics(params?: {
         dineInCount += 1;
       }
 
-      // Metode Pembayaran
-      if (payMethod === "qris") {
+      // Metode Pembayaran (termasuk pecah porsi Split Tunai + QRIS secara akurat)
+      const splitBreakdown =
+        payMethod === "split" ? splitAmountsByOrder.get(id) : undefined;
+      if (
+        splitBreakdown &&
+        (splitBreakdown.cashAmount > 0 || splitBreakdown.qrisAmount > 0)
+      ) {
+        if (splitBreakdown.cashAmount > 0) {
+          cashSales += splitBreakdown.cashAmount;
+          cashCount += 1;
+        }
+        if (splitBreakdown.qrisAmount > 0) {
+          qrisSales += splitBreakdown.qrisAmount;
+          qrisCount += 1;
+        }
+      } else if (payMethod === "qris") {
         qrisSales += total;
         qrisCount += 1;
       } else {

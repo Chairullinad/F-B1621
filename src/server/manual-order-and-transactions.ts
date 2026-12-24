@@ -18,7 +18,9 @@ import {
   type TaxAndServiceConfig,
 } from "@/lib/money";
 import {
+  buildQrisOverrideOrderIdSet,
   formatOrderDestinationLabel,
+  resolveEffectivePaymentMethod,
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
 import { resolveOutletReceiptFooter } from "@/lib/outlets";
@@ -2195,15 +2197,16 @@ export async function getTransactionsDashboardData(rawFilters?: {
             .in("order_id", chunk)
             .range(from, to)
       ),
-      fetchOrderRelatedChunks<{ entity_id: string }>(
+      fetchOrderRelatedChunks<{ entity_id: string; action: string }>(
         paidOrderIds,
         (chunk, from, to) =>
           admin
             .from("audit_logs")
-            .select("entity_id")
+            .select("entity_id, action")
             .eq("entity", "orders")
             .in("entity_id", chunk)
-            .eq("action", "payment.qris_verified")
+            .in("action", ["payment.qris_verified", "order.reopened_to_open_bill"])
+            .order("id", { ascending: false })
             .range(from, to),
         (err) => {
           console.warn(
@@ -2215,9 +2218,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
       ),
     ]);
 
-  const qrisOrderIds = new Set<string>(
-    qrisAuditRows.map((a) => String(a.entity_id))
-  );
+  const qrisOrderIds = buildQrisOverrideOrderIdSet(qrisAuditRows);
 
   const itemsByOrder = new Map<string, CashierOrderItemView[]>();
   for (const row of itemRows) {
@@ -2251,7 +2252,10 @@ export async function getTransactionsDashboardData(rawFilters?: {
     const ordId = String(p.order_id);
     const rawMethod = (p.method as PaymentMethod) ?? "cash";
     paymentByOrder.set(ordId, {
-      method: qrisOrderIds.has(ordId) ? "qris" : rawMethod,
+      method: resolveEffectivePaymentMethod({
+        dbMethod: rawMethod,
+        hasQrisVerifiedOverride: qrisOrderIds.has(ordId),
+      }),
       amountReceived: Number(p.amount_received),
       changeAmount: Number(p.change_amount),
     });
