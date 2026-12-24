@@ -67,7 +67,11 @@ import {
   type IncomingOrderAlertItem,
 } from "@/lib/cashier-alerts";
 import { formatRupiah } from "@/lib/money";
-import { getOpenBillKitchenStatusLabel } from "@/lib/order-display";
+import {
+  canReopenOrderToOpenBill,
+  getOpenBillKitchenStatusLabel,
+  mapSettledStatusToOpenBillKitchenStatus,
+} from "@/lib/order-display";
 import { generateQrSvgString } from "@/lib/qrcode";
 import { DEFAULT_FALLBACK_STATIC_QRIS } from "@/lib/qris";
 import {
@@ -83,6 +87,7 @@ import {
   markOrderAsEntertainAction,
   processOrderPaymentAction,
   rebillOrderAction,
+  reopenPaidOrderToOpenBillAction,
   revisePendingOrderItemsAction,
   syncCashierWorkspaceAction,
   voidPaidOrderItemsAction,
@@ -559,6 +564,12 @@ export function CashierWorkspace({
     useState<RefundReasonCategory>("outlet_fault");
   const [cancelReason, setCancelReason] = useState<string>("");
   const [showQrisPopup, setShowQrisPopup] = useState<boolean>(false);
+  const [showReopenOpenBillModal, setShowReopenOpenBillModal] =
+    useState<boolean>(false);
+  const [reopenOpenBillReason, setReopenOpenBillReason] = useState<string>(
+    "Penyesuaian / Split Pembayaran (Tunai + QRIS)"
+  );
+  const pendingSplitFocusOrderIdRef = useRef<string | null>(null);
 
   // State dialog pilihan cetak struk & station (Kasir, Bar, Checker, Dapur)
   const printController = useCashierPrintController(
@@ -814,6 +825,22 @@ export function CashierWorkspace({
     }
     const orderChanged = prevSelectedIdRef.current !== selectedOrder.id;
     const totalChanged = prevSelectedTotalRef.current !== selectedOrder.total;
+    if (
+      pendingSplitFocusOrderIdRef.current === selectedOrder.id &&
+      selectedOrder.status === "pending"
+    ) {
+      pendingSplitFocusOrderIdRef.current = null;
+      prevSelectedIdRef.current = selectedOrder.id;
+      prevSelectedTotalRef.current = selectedOrder.total;
+      const halfCash = Math.floor(selectedOrder.total / 2);
+      const remQris = selectedOrder.total - halfCash;
+      setActionMode("payment");
+      setSelectedPayMethod("split");
+      setSplitCashInput(String(halfCash));
+      setSplitQrisInput(String(remQris));
+      setCashReceivedInput(String(halfCash));
+      return;
+    }
     if (orderChanged) {
       prevSelectedIdRef.current = selectedOrder.id;
       setSelectedPayMethod(
@@ -1442,6 +1469,72 @@ export function CashierWorkspace({
       } else {
         toast.error(res.message);
       }
+      router.refresh();
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleConfirmReopenToOpenBill() {
+    if (!selectedOrder) return;
+    const cleanReason = reopenOpenBillReason.trim();
+    if (cleanReason.length < 3) {
+      toast.error("Alasan membuka Open Bill wajib diisi minimal 3 karakter.");
+      return;
+    }
+
+    const targetOrder = selectedOrder;
+    setIsSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await reopenPaidOrderToOpenBillAction({
+        orderId: targetOrder.id,
+        expectedVersion: targetOrder.version,
+        reason: cleanReason,
+      });
+
+      if (!res.ok) {
+        setFeedback({ type: "error", text: res.message });
+        toast.error(res.message);
+        return;
+      }
+
+      const preservedKitchenStatus = mapSettledStatusToOpenBillKitchenStatus(
+        targetOrder.status
+      );
+      const reopenedCard: CashierOrderCardView = {
+        ...targetOrder,
+        status: "pending",
+        isOpenBill: true,
+        openBillKitchenStatus: preservedKitchenStatus,
+        paidAt: null,
+        expiresAt: null,
+        payment: null,
+        version: targetOrder.version + 1,
+      };
+
+      pendingSplitFocusOrderIdRef.current = targetOrder.id;
+      setShowReopenOpenBillModal(false);
+      setLiveData((prev) => ({
+        ...prev,
+        pendingOrders: [
+          reopenedCard,
+          ...prev.pendingOrders.filter((o) => o.id !== targetOrder.id),
+        ],
+        recentOrders: prev.recentOrders.filter((o) => o.id !== targetOrder.id),
+      }));
+      setActiveTab("pending");
+      setSelectedOrderId(targetOrder.id);
+      setActionMode("payment");
+      const halfCash = Math.floor(targetOrder.total / 2);
+      const remQris = targetOrder.total - halfCash;
+      setSplitCashInput(String(halfCash));
+      setSplitQrisInput(String(remQris));
+      setCashReceivedInput(String(halfCash));
+      setSelectedPayMethod("split");
+
+      setFeedback({ type: "success", text: res.message });
+      toast.success(res.message);
       router.refresh();
     } finally {
       setIsSubmitting(false);
@@ -2144,9 +2237,11 @@ export function CashierWorkspace({
                               : ord.paymentChoice === "qris"
                                 ? "Metode: QRIS Meja"
                                 : "Metode: Tunai"
-                            : ord.payment?.method === "qris"
-                              ? "Dibayar: QRIS"
-                              : "Dibayar: Tunai"}
+                            : ord.payment?.method === "split"
+                              ? "Dibayar: Split (Tunai+QRIS)"
+                              : ord.payment?.method === "qris"
+                                ? "Dibayar: QRIS"
+                                : "Dibayar: Tunai"}
                       </span>
                     </div>
                   </div>
@@ -2433,6 +2528,27 @@ export function CashierWorkspace({
                       selectedOrder.status !== "pending" &&
                       selectedOrder.status !== "expired" && (
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {canReopenOrderToOpenBill({
+                            status: selectedOrder.status,
+                            isEntertain: selectedOrder.isEntertain,
+                          }) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isSubmitting}
+                              onClick={() => {
+                                setReopenOpenBillReason(
+                                  "Penyesuaian / Split Pembayaran (Tunai + QRIS)"
+                                );
+                                setShowReopenOpenBillModal(true);
+                              }}
+                              className="border-emerald-600 font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-500 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                            >
+                              <ReceiptText className="mr-1.5 h-4 w-4" />
+                              Open Bill
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="sm"
@@ -3714,9 +3830,11 @@ export function CashierWorkspace({
                   <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-3.5 text-xs text-emerald-950 dark:text-emerald-200">
                     <p className="font-bold">
                       Informasi Pembayaran Sah (
-                      {selectedOrder.payment.method === "qris"
-                        ? "QRIS di Meja"
-                        : "Tunai di Kasir"}
+                      {selectedOrder.payment.method === "split"
+                        ? "Split (Tunai + QRIS)"
+                        : selectedOrder.payment.method === "qris"
+                          ? "QRIS di Meja"
+                          : "Tunai di Kasir"}
                       )
                     </p>
                     <p className="mt-1">
@@ -3730,6 +3848,20 @@ export function CashierWorkspace({
                       </strong>{" "}
                       • Waktu: {formatDateTimeWIB(selectedOrder.payment.createdAt)}
                     </p>
+                    {selectedOrder.payment.splits &&
+                      selectedOrder.payment.splits.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {selectedOrder.payment.splits.map((sp, idx) => (
+                            <span
+                              key={`${sp.method}-${idx}`}
+                              className="inline-flex items-center rounded-md border border-emerald-300 dark:border-emerald-700 bg-white/80 dark:bg-slate-900/80 px-2 py-0.5 text-[11px] font-semibold"
+                            >
+                              {sp.method === "cash" ? "Tunai" : "QRIS"}:{" "}
+                              {formatRupiah(sp.amount)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                   </div>
                 )}
 
@@ -3986,6 +4118,82 @@ export function CashierWorkspace({
         stationBtStates={printController.stationBtStates}
         onClose={() => setPrintDialogTarget(null)}
       />
+
+      {showReopenOpenBillModal && selectedOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                  <ReceiptText className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Buka Open Bill (#{selectedOrder.orderNo})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {selectedOrder.tableName} • {formatRupiah(selectedOrder.total)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup dialog Open Bill"
+                onClick={() => setShowReopenOpenBillModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              Order yang sudah dibayar akan dibuka kembali ke{" "}
+              <strong>Menunggu Pembayaran (Open Bill)</strong> agar dapat
+              dibayar ulang dengan <strong>Split (Tunai + QRIS)</strong> atau
+              metode lainnya. Stok bahan baku &amp; progres Dapur/Antar tidak
+              dipotong atau dimasak ulang.
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="reopen-open-bill-reason"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Alasan Buka Kembali Open Bill (Wajib Audit)
+              </label>
+              <Input
+                id="reopen-open-bill-reason"
+                type="text"
+                value={reopenOpenBillReason}
+                onChange={(e) => setReopenOpenBillReason(e.target.value)}
+                placeholder="Contoh: Split Pembayaran Tunai + QRIS"
+                maxLength={200}
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmitting}
+                onClick={() => setShowReopenOpenBillModal(false)}
+              >
+                Batal
+              </Button>
+              <Button
+                type="button"
+                disabled={
+                  isSubmitting || reopenOpenBillReason.trim().length < 3
+                }
+                onClick={handleConfirmReopenToOpenBill}
+                className="bg-emerald-700 font-bold text-white hover:bg-emerald-800"
+              >
+                {isSubmitting ? "Memproses..." : "Buka Open Bill & Split Bayar"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

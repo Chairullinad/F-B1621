@@ -110,6 +110,40 @@ export function getOpenBillKitchenStatusLabel(
 }
 
 /**
+ * Memetakan status order lunas (`paid`, `ready`, `served`) menjadi `open_bill_kitchen_status`
+ * ketika order dibuka kembali menjadi Open Bill agar progres dapur/antar tetap terjaga.
+ */
+export function mapSettledStatusToOpenBillKitchenStatus(
+  status: string | null | undefined
+): OpenBillKitchenStatus {
+  if (status === "served") {
+    return "served";
+  }
+  if (status === "ready") {
+    return "ready";
+  }
+  return "new";
+}
+
+/**
+ * Mengecek apakah order yang sudah dibayar boleh dibuka kembali via tombol Open Bill
+ * untuk penyesuaian/split pembayaran (`paid` / `ready` / `served`, bukan Entertain).
+ */
+export function canReopenOrderToOpenBill(params: {
+  status: string | null | undefined;
+  isEntertain?: boolean | null;
+}): boolean {
+  if (Boolean(params.isEntertain)) {
+    return false;
+  }
+  return (
+    params.status === "paid" ||
+    params.status === "ready" ||
+    params.status === "served"
+  );
+}
+
+/**
  * Menentukan status final pada kolom `orders.status` ketika pembayaran dikonfirmasi:
  * - Order meja biasa (`isOpenBill = false`) -> `paid` (baru masuk Layar Dapur).
  * - Open Bill (`isOpenBill = true`):

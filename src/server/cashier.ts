@@ -20,7 +20,9 @@ import {
   type TaxAndServiceConfig,
 } from "@/lib/money";
 import {
+  canReopenOrderToOpenBill,
   formatOrderDestinationLabel,
+  mapSettledStatusToOpenBillKitchenStatus,
   resolveOrderPaymentNextStatus,
   type OpenBillKitchenStatus,
 } from "@/lib/order-display";
@@ -103,6 +105,16 @@ const processPaymentSchema = z.object({
 const convertToOpenBillSchema = z.object({
   orderId: z.string().uuid("ID order tidak valid."),
   expectedVersion: z.number().int().min(1),
+});
+
+const reopenPaidOrderToOpenBillSchema = z.object({
+  orderId: z.string().uuid("ID order tidak valid."),
+  expectedVersion: z.number().int().min(1),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Alasan membuka Open Bill wajib diisi (minimal 3 karakter).")
+    .max(200),
 });
 
 const cancelOrderSchema = z.object({
@@ -245,6 +257,12 @@ export interface CashierOrderCardView {
     amountReceived: number;
     changeAmount: number;
     createdAt: string;
+    splits?: Array<{
+      method: "cash" | "qris";
+      amount: number;
+      amountReceived: number;
+      changeAmount: number;
+    }>;
   } | null;
   refund: {
     id: string;
@@ -586,11 +604,55 @@ export async function getCashierWorkspaceData(rawOptions?: {
             "order.customer_claimed_qris_paid",
             "order.payment_choice_selected",
             "payment.qris_verified",
+            "order.reopened_to_open_bill",
           ])
           .order("id", { ascending: false })
           .range(from, to),
     }),
   ]);
+
+  const splitOrderIds = paymentRows
+    .filter((p) => String(p.method ?? "") === "split")
+    .map((p) => String(p.order_id));
+
+  const splitRows =
+    splitOrderIds.length > 0
+      ? await fetchInChunksPaginated<Record<string, unknown>>({
+          ids: splitOrderIds,
+          chunkSize: 80,
+          maxConcurrency: 4,
+          onError: () => "ignore",
+          fetchChunk: (chunk, from, to) =>
+            admin
+              .from("payment_splits")
+              .select("order_id, method, amount, amount_received, change_amount")
+              .in("order_id", chunk)
+              .range(from, to),
+        })
+      : [];
+
+  const splitsByOrder = new Map<
+    string,
+    Array<{
+      method: "cash" | "qris";
+      amount: number;
+      amountReceived: number;
+      changeAmount: number;
+    }>
+  >();
+  for (const sr of splitRows) {
+    const ordId = String(sr.order_id ?? "");
+    const splitMethod = String(sr.method ?? "") === "qris" ? "qris" : "cash";
+    if (!ordId) continue;
+    const list = splitsByOrder.get(ordId) ?? [];
+    list.push({
+      method: splitMethod,
+      amount: Number(sr.amount ?? 0),
+      amountReceived: Number(sr.amount_received ?? 0),
+      changeAmount: Number(sr.change_amount ?? 0),
+    });
+    splitsByOrder.set(ordId, list);
+  }
 
   const itemsByOrder = new Map<string, CashierOrderItemView[]>();
   for (const row of itemRows) {
@@ -611,10 +673,17 @@ export async function getCashierWorkspaceData(rawOptions?: {
   }
 
   const paymentMethodOverrideByOrder = new Map<string, PaymentMethod>();
+  const reopenedOrderAuditSeen = new Set<string>();
   const claimedAtByOrder = new Map<string, string>();
   const choiceByOrder = new Map<string, PaymentMethod>();
 
   for (const a of auditRows) {
+    if (
+      a.action === "order.reopened_to_open_bill" &&
+      !paymentMethodOverrideByOrder.has(a.entity_id)
+    ) {
+      reopenedOrderAuditSeen.add(a.entity_id);
+    }
     if (
       a.action === "order.customer_claimed_qris_paid" &&
       !claimedAtByOrder.has(a.entity_id)
@@ -632,6 +701,7 @@ export async function getCashierWorkspaceData(rawOptions?: {
     }
     if (
       a.action === "payment.qris_verified" &&
+      !reopenedOrderAuditSeen.has(a.entity_id) &&
       !paymentMethodOverrideByOrder.has(a.entity_id)
     ) {
       paymentMethodOverrideByOrder.set(a.entity_id, "qris");
@@ -645,13 +715,17 @@ export async function getCashierWorkspaceData(rawOptions?: {
   for (const p of paymentRows) {
     const ordId = String(p.order_id);
     const rawMethod = (p.method as PaymentMethod) ?? "cash";
-    const resolvedMethod = paymentMethodOverrideByOrder.get(ordId) ?? rawMethod;
+    const resolvedMethod =
+      rawMethod === "cash"
+        ? (paymentMethodOverrideByOrder.get(ordId) ?? rawMethod)
+        : rawMethod;
     paymentByOrder.set(ordId, {
       id: String(p.id),
       method: resolvedMethod,
       amountReceived: Number(p.amount_received),
       changeAmount: Number(p.change_amount),
       createdAt: String(p.created_at),
+      splits: splitsByOrder.get(ordId),
     });
   }
 
@@ -1555,31 +1629,79 @@ export async function processOrderPaymentAction(rawInput: {
     };
   }
 
-  // 3. Buat catatan di tabel payments (dilindungi UNIQUE(order_id)) & payment_splits
-  const { data: insertedPay, error: payErr } = await admin
+  // 3. Catat atau perbarui tabel payments (UNIQUE(order_id), larangan DELETE) & payment_splits
+  const { data: existingPayRow } = await admin
     .from("payments")
-    .insert({
-      order_id: orderId,
-      method,
-      amount_received: effectiveReceived,
-      change_amount: changeAmount,
-      created_by: staff.userId,
-    })
     .select("id")
+    .eq("order_id", orderId)
     .maybeSingle();
+
+  let resolvedPaymentId: string | null = existingPayRow?.id
+    ? String(existingPayRow.id)
+    : null;
+  let payErr: { message: string } | null = null;
+
+  if (existingPayRow?.id) {
+    const { error: updErr } = await admin
+      .from("payments")
+      .update({
+        method,
+        amount_received: effectiveReceived,
+        change_amount: changeAmount,
+        created_by: staff.userId,
+      })
+      .eq("id", existingPayRow.id);
+    payErr = updErr;
+  } else {
+    const { data: insertedPay, error: insErr } = await admin
+      .from("payments")
+      .insert({
+        order_id: orderId,
+        method,
+        amount_received: effectiveReceived,
+        change_amount: changeAmount,
+        created_by: staff.userId,
+      })
+      .select("id")
+      .maybeSingle();
+    resolvedPaymentId = insertedPay?.id ? String(insertedPay.id) : null;
+    payErr = insErr;
+  }
 
   if (payErr) {
     if (
       (method === "qris" || method === "split") &&
       payErr.message.includes("payment_method")
     ) {
-      const { error: fallbackPayErr } = await admin.from("payments").insert({
-        order_id: orderId,
-        method: "cash",
-        amount_received: effectiveReceived,
-        change_amount: changeAmount,
-        created_by: staff.userId,
-      });
+      let fallbackPayErr: { message: string } | null = null;
+      if (existingPayRow?.id) {
+        const { error: fbUpdErr } = await admin
+          .from("payments")
+          .update({
+            method: "cash",
+            amount_received: effectiveReceived,
+            change_amount: changeAmount,
+            created_by: staff.userId,
+          })
+          .eq("id", existingPayRow.id);
+        fallbackPayErr = fbUpdErr;
+      } else {
+        const { data: fbIns, error: fbInsErr } = await admin
+          .from("payments")
+          .insert({
+            order_id: orderId,
+            method: "cash",
+            amount_received: effectiveReceived,
+            change_amount: changeAmount,
+            created_by: staff.userId,
+          })
+          .select("id")
+          .maybeSingle();
+        if (fbIns?.id) {
+          resolvedPaymentId = String(fbIns.id);
+        }
+        fallbackPayErr = fbInsErr;
+      }
 
       if (fallbackPayErr) {
         return {
@@ -1595,11 +1717,18 @@ export async function processOrderPaymentAction(rawInput: {
     }
   }
 
+  // Bersihkan split lama (jika hasil reopen Open Bill) sebelum menyimpan split baru
+  try {
+    await admin.from("payment_splits").delete().eq("order_id", orderId);
+  } catch {
+    // Abaikan jika tabel payment_splits belum dimigrasi
+  }
+
   if (method === "split" && resolvedSplit) {
     try {
       await admin.from("payment_splits").insert([
         {
-          payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+          payment_id: resolvedPaymentId,
           order_id: orderId,
           outlet_id: staff.outletId,
           method: "cash",
@@ -1609,7 +1738,7 @@ export async function processOrderPaymentAction(rawInput: {
           created_by: staff.userId,
         },
         {
-          payment_id: insertedPay?.id ? String(insertedPay.id) : null,
+          payment_id: resolvedPaymentId,
           order_id: orderId,
           outlet_id: staff.outletId,
           method: "qris",
@@ -1974,6 +2103,172 @@ export async function convertPendingOrderToOpenBillAction(rawInput: {
     orderNo,
     receiptDetail,
     message: `Order #${orderNo} (${destinationLabel}) dijadikan Open Bill! Timer batas bayar dihapus & tiket dikirim ke Layar Dapur.`,
+  };
+}
+
+/**
+ * Server Action: Membuka kembali order yang sudah lunas (`paid` / `ready` / `served`, non-entertain)
+ * menjadi Open Bill (`status = 'pending'`, `is_open_bill = true`) menggunakan satu tombol `Open Bill`
+ * yang sama di UI Kasir agar kasir bisa melakukan Split Pembayaran (Tunai + QRIS) atau penyesuaian
+ * metode bayar tanpa memotong stok bahan baku maupun HPP untuk kedua kalinya.
+ */
+export async function reopenPaidOrderToOpenBillAction(rawInput: {
+  orderId: string;
+  expectedVersion: number;
+  reason: string;
+}): Promise<ActionResult & { orderId?: string; orderNo?: string }> {
+  const parsed = reopenPaidOrderToOpenBillSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        parsed.error.issues[0]?.message ??
+        "Parameter buka kembali Open Bill tidak valid.",
+    };
+  }
+
+  const { orderId, expectedVersion, reason } = parsed.data;
+  const { staff, admin, ip, device } = await applyCashierAuditContext(
+    ["owner", "cashier"],
+    `Buka kembali order lunas menjadi Open Bill: ${reason}`
+  );
+
+  const { data: orderRow } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!orderRow) {
+    return { ok: false, message: "Order tidak ditemukan." };
+  }
+
+  const isEntertain = Boolean((orderRow as Record<string, unknown>).is_entertain);
+  if (
+    !canReopenOrderToOpenBill({
+      status: String(orderRow.status ?? ""),
+      isEntertain,
+    })
+  ) {
+    if (isEntertain) {
+      return {
+        ok: false,
+        message: `Order Entertain #${orderRow.order_no} tidak dapat dibuka kembali menjadi Open Bill.`,
+      };
+    }
+    return {
+      ok: false,
+      message: `Order #${orderRow.order_no} berstatus ${String(orderRow.status).toUpperCase()} sehingga tidak bisa dibuka kembali sebagai Open Bill.`,
+    };
+  }
+
+  const preservedKitchenStatus = mapSettledStatusToOpenBillKitchenStatus(
+    String(orderRow.status ?? "")
+  );
+  const orderNo = String(orderRow.order_no);
+
+  const { data: previousPayment } = await admin
+    .from("payments")
+    .select("id, method, amount_received, change_amount")
+    .eq("order_id", orderId)
+    .maybeSingle();
+
+  const { data: updatedOrder, error: updateErr } = await admin
+    .from("orders")
+    .update({
+      status: "pending",
+      is_open_bill: true,
+      open_bill_kitchen_status: preservedKitchenStatus,
+      paid_at: null,
+      paid_by: null,
+      expires_at: null,
+    })
+    .eq("id", orderId)
+    .eq("outlet_id", staff.outletId)
+    .eq("version", expectedVersion)
+    .in("status", ["paid", "ready", "served"])
+    .select("id")
+    .maybeSingle();
+
+  if (updateErr) {
+    return {
+      ok: false,
+      message: `Gagal membuka kembali Open Bill #${orderNo}: ${updateErr.message}`,
+    };
+  }
+
+  if (!updatedOrder) {
+    return {
+      ok: false,
+      message:
+        "Order telah berubah oleh staf lain. Tekan Refresh Pesanan lalu coba lagi.",
+    };
+  }
+
+  // Bersihkan split bayar & jurnal pendapatan pembayaran lama (stok & HPP tetap dipertahankan)
+  try {
+    await admin.from("payment_splits").delete().eq("order_id", orderId);
+  } catch {
+    // Abaikan bila tabel payment_splits belum tersedia
+  }
+
+  try {
+    await admin
+      .from("accounting_journals")
+      .delete()
+      .eq("outlet_id", staff.outletId)
+      .eq("source_type", "order_paid")
+      .eq("reference_id", orderNo);
+  } catch {
+    // Abaikan kendala sekunder pembersihan jurnal sementara
+  }
+
+  await admin.from("audit_logs").insert({
+    outlet_id: staff.outletId,
+    user_id: staff.userId,
+    role: staff.role,
+    device,
+    ip,
+    action: "order.reopened_to_open_bill",
+    entity: "orders",
+    entity_id: orderId,
+    before: {
+      status: orderRow.status,
+      is_open_bill: Boolean((orderRow as Record<string, unknown>).is_open_bill),
+      paid_at: orderRow.paid_at,
+      payment_method: previousPayment?.method ?? null,
+      amount_received: previousPayment?.amount_received ?? null,
+    },
+    after: {
+      status: "pending",
+      is_open_bill: true,
+      open_bill_kitchen_status: preservedKitchenStatus,
+      reason,
+    },
+    reason,
+    prev_hash: "",
+    hash: "",
+  });
+
+  await broadcastOutletOrderChange({
+    outletId: staff.outletId,
+    orderId,
+    eventType: "order.updated",
+    status: "pending",
+  });
+
+  revalidatePath("/kasir");
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/keuangan");
+  revalidatePath("/closing-shift", "layout");
+
+  return {
+    ok: true,
+    orderId,
+    orderNo,
+    message: `Order #${orderNo} dibuka kembali sebagai Open Bill! Silakan pilih Split Pembayaran atau metode bayar baru.`,
   };
 }
 
@@ -3276,7 +3571,8 @@ export async function getOrderReceiptDetail(
       .select("action")
       .eq("entity", "orders")
       .eq("entity_id", orderId)
-      .eq("action", "payment.qris_verified")
+      .in("action", ["payment.qris_verified", "order.reopened_to_open_bill"])
+      .order("id", { ascending: false })
       .limit(1),
   ]);
 
@@ -3287,7 +3583,10 @@ export async function getOrderReceiptDetail(
       | undefined) ??
     "cash";
   const resolvedPaymentMethod: PaymentMethod =
-    (qrisAudit?.length ?? 0) > 0 ? "qris" : rawPaymentMethod;
+    rawPaymentMethod === "cash" &&
+    qrisAudit?.[0]?.action === "payment.qris_verified"
+      ? "qris"
+      : rawPaymentMethod;
 
   const total = Number(orderRow.total ?? 0);
   const resolvedOutletName = String(outletRow?.name ?? "LATTESPACE");

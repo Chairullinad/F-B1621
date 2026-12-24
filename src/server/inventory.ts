@@ -2426,88 +2426,36 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
 }): Promise<void> {
   const admin = createSupabaseAdminClient();
 
-  const { data: orderItems } = await admin
-    .from("order_items")
-    .select("id, product_id, product_name, qty, line_total")
-    .eq("order_id", params.orderId);
+  const [
+    { data: orderItems },
+    { data: existingSaleMovements },
+    { data: existingCogsJournals },
+  ] = await Promise.all([
+    admin
+      .from("order_items")
+      .select("id, product_id, product_name, qty, line_total")
+      .eq("order_id", params.orderId),
+    admin
+      .from("stock_movements")
+      .select("id")
+      .eq("outlet_id", params.outletId)
+      .eq("reference_type", "order")
+      .eq("reference_id", params.orderNo)
+      .limit(1),
+    admin
+      .from("accounting_journals")
+      .select("id")
+      .eq("outlet_id", params.outletId)
+      .eq("source_type", "order_cogs")
+      .eq("reference_id", params.orderNo)
+      .limit(1),
+  ]);
 
   if (!orderItems || orderItems.length === 0) return;
 
-  const productIds = [...new Set(orderItems.map((i) => i.product_id as string))];
-
-  const [{ data: recipes }, { data: productsMeta }] = await Promise.all([
-    admin
-      .from("product_recipes")
-      .select("product_id, ingredient_id, qty_per_portion")
-      .eq("outlet_id", params.outletId)
-      .in("product_id", productIds),
-    admin
-      .from("products")
-      .select("id, cogs_estimate, linked_ingredient_id")
-      .eq("outlet_id", params.outletId)
-      .in("id", productIds),
-  ]);
-
-  const typedRecipes = (recipes ?? []) as Array<{
-    product_id: string;
-    ingredient_id: string;
-    qty_per_portion: number;
-  }>;
-
-  const productMetaMap = new Map(
-    (productsMeta ?? []).map((p) => [
-      String(p.id),
-      {
-        cogs_estimate: Math.max(0, roundRupiah(Number(p.cogs_estimate ?? 0))),
-        linked_ingredient_id: p.linked_ingredient_id
-          ? String(p.linked_ingredient_id)
-          : null,
-      },
-    ])
-  );
-
-  const ingredientIds = [
-    ...new Set([
-      ...typedRecipes.map((r) => String(r.ingredient_id)),
-      ...Array.from(productMetaMap.values())
-        .map((p) => p.linked_ingredient_id)
-        .filter((v): v is string => Boolean(v)),
-    ]),
-  ];
-
-  const { data: ingredients } =
-    ingredientIds.length > 0
-      ? await admin
-        .from("ingredients")
-        .select("id, current_stock, unit_cost, storage_stock")
-        .eq("outlet_id", params.outletId)
-        .in("id", ingredientIds)
-        .is("deleted_at", null)
-      : { data: [] };
-
-  const ingMap = new Map(
-    (ingredients ?? []).map((ing) => [
-      ing.id as string,
-      {
-        id: String(ing.id),
-        current_stock: Number(ing.current_stock ?? 0),
-        unit_cost: Number(ing.unit_cost ?? 0),
-        storage_stock: ing.storage_stock as IngredientStorageStock | null,
-      },
-    ])
-  );
-  const recipesByProduct = new Map<
-    string,
-    Array<{ ingredient_id: string; qty_per_portion: number }>
-  >();
-  for (const r of typedRecipes) {
-    const list = recipesByProduct.get(r.product_id) ?? [];
-    list.push({
-      ingredient_id: String(r.ingredient_id),
-      qty_per_portion: Number(r.qty_per_portion),
-    });
-    recipesByProduct.set(r.product_id, list);
-  }
+  const alreadyProcessedInventoryAndCogs =
+    (existingSaleMovements?.length ?? 0) > 0 ||
+    (existingCogsJournals?.length ?? 0) > 0;
 
   let totalOrderCogs = 0;
   const dirtyIngredientIds = new Set<string>();
@@ -2518,153 +2466,242 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
     cogsUnitSnapshot: number;
     cogsLineTotal: number;
   }> = [];
+  let ingMap = new Map<
+    string,
+    {
+      id: string;
+      current_stock: number;
+      unit_cost: number;
+      storage_stock: IngredientStorageStock | null;
+    }
+  >();
 
-  for (const item of orderItems) {
-    const productId = String(item.product_id);
-    const prodRecipes = recipesByProduct.get(productId) ?? [];
-    const prodMeta = productMetaMap.get(productId);
-    let unitCogs = 0;
+  if (!alreadyProcessedInventoryAndCogs) {
+    const productIds = [
+      ...new Set(orderItems.map((i) => i.product_id as string)),
+    ];
 
-    if (prodRecipes.length > 0) {
-      for (const r of prodRecipes) {
-        const ing = ingMap.get(r.ingredient_id);
-        if (!ing) continue;
+    const [{ data: recipes }, { data: productsMeta }] = await Promise.all([
+      admin
+        .from("product_recipes")
+        .select("product_id, ingredient_id, qty_per_portion")
+        .eq("outlet_id", params.outletId)
+        .in("product_id", productIds),
+      admin
+        .from("products")
+        .select("id, cogs_estimate, linked_ingredient_id")
+        .eq("outlet_id", params.outletId)
+        .in("id", productIds),
+    ]);
 
-        const qtyUsed = Number(
-          (Number(r.qty_per_portion) * Number(item.qty)).toFixed(3)
-        );
-        const stockBefore = Number(ing.current_stock);
-        const stockAfter = Math.max(0, Number((stockBefore - qtyUsed).toFixed(3)));
-        const unitCost = Number(ing.unit_cost);
-        const lineCost = roundRupiah(qtyUsed * unitCost);
+    const typedRecipes = (recipes ?? []) as Array<{
+      product_id: string;
+      ingredient_id: string;
+      qty_per_portion: number;
+    }>;
 
-        unitCogs += roundRupiah(Number(r.qty_per_portion) * unitCost);
+    const productMetaMap = new Map(
+      (productsMeta ?? []).map((p) => [
+        String(p.id),
+        {
+          cogs_estimate: Math.max(0, roundRupiah(Number(p.cogs_estimate ?? 0))),
+          linked_ingredient_id: p.linked_ingredient_id
+            ? String(p.linked_ingredient_id)
+            : null,
+        },
+      ])
+    );
 
-        const currentStorage = ing.storage_stock ?? {
+    const ingredientIds = [
+      ...new Set([
+        ...typedRecipes.map((r) => String(r.ingredient_id)),
+        ...Array.from(productMetaMap.values())
+          .map((p) => p.linked_ingredient_id)
+          .filter((v): v is string => Boolean(v)),
+      ]),
+    ];
+
+    const { data: ingredients } =
+      ingredientIds.length > 0
+        ? await admin
+          .from("ingredients")
+          .select("id, current_stock, unit_cost, storage_stock")
+          .eq("outlet_id", params.outletId)
+          .in("id", ingredientIds)
+          .is("deleted_at", null)
+        : { data: [] };
+
+    ingMap = new Map(
+      (ingredients ?? []).map((ing) => [
+        ing.id as string,
+        {
+          id: String(ing.id),
+          current_stock: Number(ing.current_stock ?? 0),
+          unit_cost: Number(ing.unit_cost ?? 0),
+          storage_stock: ing.storage_stock as IngredientStorageStock | null,
+        },
+      ])
+    );
+    const recipesByProduct = new Map<
+      string,
+      Array<{ ingredient_id: string; qty_per_portion: number }>
+    >();
+    for (const r of typedRecipes) {
+      const list = recipesByProduct.get(r.product_id) ?? [];
+      list.push({
+        ingredient_id: String(r.ingredient_id),
+        qty_per_portion: Number(r.qty_per_portion),
+      });
+      recipesByProduct.set(r.product_id, list);
+    }
+
+    for (const item of orderItems) {
+      const productId = String(item.product_id);
+      const prodRecipes = recipesByProduct.get(productId) ?? [];
+      const prodMeta = productMetaMap.get(productId);
+      let unitCogs = 0;
+
+      if (prodRecipes.length > 0) {
+        for (const r of prodRecipes) {
+          const ing = ingMap.get(r.ingredient_id);
+          if (!ing) continue;
+
+          const qtyUsed = Number(
+            (Number(r.qty_per_portion) * Number(item.qty)).toFixed(3)
+          );
+          const stockBefore = Number(ing.current_stock);
+          const stockAfter = Math.max(0, Number((stockBefore - qtyUsed).toFixed(3)));
+          const unitCost = Number(ing.unit_cost);
+          const lineCost = roundRupiah(qtyUsed * unitCost);
+
+          unitCogs += roundRupiah(Number(r.qty_per_portion) * unitCost);
+
+          const currentStorage = ing.storage_stock ?? {
+            gudang: stockBefore,
+            dapur: 0,
+            bar: 0,
+          };
+          const nextDapur = Math.max(
+            0,
+            Number(((currentStorage.dapur ?? 0) - qtyUsed).toFixed(3))
+          );
+          const nextGudang =
+            (currentStorage.dapur ?? 0) >= qtyUsed
+              ? currentStorage.gudang
+              : Math.max(
+                0,
+                Number(
+                  (
+                    currentStorage.gudang -
+                    (qtyUsed - (currentStorage.dapur ?? 0))
+                  ).toFixed(3)
+                )
+              );
+
+          ing.current_stock = stockAfter;
+          ing.storage_stock = {
+            ...currentStorage,
+            gudang: nextGudang,
+            dapur: nextDapur,
+          };
+          dirtyIngredientIds.add(ing.id);
+
+          stockMovementRows.push({
+            outlet_id: params.outletId,
+            ingredient_id: ing.id,
+            movement_type: "sale_deduct",
+            qty_delta: -qtyUsed,
+            stock_before: stockBefore,
+            stock_after: stockAfter,
+            unit_cost: unitCost,
+            total_cost: lineCost,
+            reference_type: "order",
+            reference_id: params.orderNo,
+            notes: `Auto-deduct penjualan ${item.qty}x ${item.product_name} (${params.orderNo})`,
+            created_by: params.actorUserId,
+          });
+        }
+      } else if (
+        prodMeta?.linked_ingredient_id &&
+        ingMap.has(prodMeta.linked_ingredient_id)
+      ) {
+        const linkedIng = ingMap.get(prodMeta.linked_ingredient_id)!;
+        const qtyUsed = roundStockQty(Number(item.qty));
+        const stockBefore = Number(linkedIng.current_stock);
+        const stockAfter = Math.max(0, roundStockQty(stockBefore - qtyUsed));
+        const ingUnitCost = Math.max(0, roundRupiah(Number(linkedIng.unit_cost)));
+        unitCogs =
+          ingUnitCost > 0
+            ? ingUnitCost
+            : prodMeta.cogs_estimate > 0
+              ? prodMeta.cogs_estimate
+              : 0;
+        const lineCost = roundRupiah(qtyUsed * unitCogs);
+
+        const currentStorage = linkedIng.storage_stock ?? {
           gudang: stockBefore,
           dapur: 0,
           bar: 0,
         };
         const nextDapur = Math.max(
           0,
-          Number(((currentStorage.dapur ?? 0) - qtyUsed).toFixed(3))
+          roundStockQty((currentStorage.dapur ?? 0) - qtyUsed)
         );
         const nextGudang =
           (currentStorage.dapur ?? 0) >= qtyUsed
             ? currentStorage.gudang
             : Math.max(
               0,
-              Number(
-                (
-                  currentStorage.gudang -
-                  (qtyUsed - (currentStorage.dapur ?? 0))
-                ).toFixed(3)
+              roundStockQty(
+                currentStorage.gudang - (qtyUsed - (currentStorage.dapur ?? 0))
               )
             );
 
-        ing.current_stock = stockAfter;
-        ing.storage_stock = {
+        linkedIng.current_stock = stockAfter;
+        linkedIng.storage_stock = {
           ...currentStorage,
           gudang: nextGudang,
           dapur: nextDapur,
         };
-        dirtyIngredientIds.add(ing.id);
+        dirtyIngredientIds.add(linkedIng.id);
+        linkedProductIngIds.add(linkedIng.id);
 
         stockMovementRows.push({
           outlet_id: params.outletId,
-          ingredient_id: ing.id,
+          ingredient_id: linkedIng.id,
           movement_type: "sale_deduct",
           qty_delta: -qtyUsed,
           stock_before: stockBefore,
           stock_after: stockAfter,
-          unit_cost: unitCost,
+          unit_cost: unitCogs,
           total_cost: lineCost,
           reference_type: "order",
           reference_id: params.orderNo,
-          notes: `Auto-deduct penjualan ${item.qty}x ${item.product_name} (${params.orderNo})`,
+          notes: `Auto-deduct penjualan langsung ${item.qty}x ${item.product_name} (${params.orderNo})`,
           created_by: params.actorUserId,
         });
       }
-    } else if (
-      prodMeta?.linked_ingredient_id &&
-      ingMap.has(prodMeta.linked_ingredient_id)
-    ) {
-      const linkedIng = ingMap.get(prodMeta.linked_ingredient_id)!;
-      const qtyUsed = roundStockQty(Number(item.qty));
-      const stockBefore = Number(linkedIng.current_stock);
-      const stockAfter = Math.max(0, roundStockQty(stockBefore - qtyUsed));
-      const ingUnitCost = Math.max(0, roundRupiah(Number(linkedIng.unit_cost)));
-      unitCogs =
-        ingUnitCost > 0
-          ? ingUnitCost
-          : prodMeta.cogs_estimate > 0
-            ? prodMeta.cogs_estimate
-            : 0;
-      const lineCost = roundRupiah(qtyUsed * unitCogs);
 
-      const currentStorage = linkedIng.storage_stock ?? {
-        gudang: stockBefore,
-        dapur: 0,
-        bar: 0,
-      };
-      const nextDapur = Math.max(
-        0,
-        roundStockQty((currentStorage.dapur ?? 0) - qtyUsed)
-      );
-      const nextGudang =
-        (currentStorage.dapur ?? 0) >= qtyUsed
-          ? currentStorage.gudang
-          : Math.max(
-            0,
-            roundStockQty(
-              currentStorage.gudang - (qtyUsed - (currentStorage.dapur ?? 0))
-            )
-          );
+      if (unitCogs === 0 && prodMeta && prodMeta.cogs_estimate > 0) {
+        unitCogs = prodMeta.cogs_estimate;
+      }
 
-      linkedIng.current_stock = stockAfter;
-      linkedIng.storage_stock = {
-        ...currentStorage,
-        gudang: nextGudang,
-        dapur: nextDapur,
-      };
-      dirtyIngredientIds.add(linkedIng.id);
-      linkedProductIngIds.add(linkedIng.id);
+      if (unitCogs === 0) {
+        // Fallback estimasi HPP 32% hanya jika tidak ada resep, barang master terhubung, maupun modal manual
+        unitCogs = roundRupiah(
+          (Number(item.line_total) / Math.max(1, Number(item.qty))) * 0.32
+        );
+      }
 
-      stockMovementRows.push({
-        outlet_id: params.outletId,
-        ingredient_id: linkedIng.id,
-        movement_type: "sale_deduct",
-        qty_delta: -qtyUsed,
-        stock_before: stockBefore,
-        stock_after: stockAfter,
-        unit_cost: unitCogs,
-        total_cost: lineCost,
-        reference_type: "order",
-        reference_id: params.orderNo,
-        notes: `Auto-deduct penjualan langsung ${item.qty}x ${item.product_name} (${params.orderNo})`,
-        created_by: params.actorUserId,
+      const lineCogs = roundRupiah(unitCogs * Number(item.qty));
+      totalOrderCogs += lineCogs;
+
+      orderItemUpdates.push({
+        id: String(item.id),
+        cogsUnitSnapshot: unitCogs,
+        cogsLineTotal: lineCogs,
       });
     }
-
-    if (unitCogs === 0 && prodMeta && prodMeta.cogs_estimate > 0) {
-      unitCogs = prodMeta.cogs_estimate;
-    }
-
-    if (unitCogs === 0) {
-      // Fallback estimasi HPP 32% hanya jika tidak ada resep, barang master terhubung, maupun modal manual
-      unitCogs = roundRupiah(
-        (Number(item.line_total) / Math.max(1, Number(item.qty))) * 0.32
-      );
-    }
-
-    const lineCogs = roundRupiah(unitCogs * Number(item.qty));
-    totalOrderCogs += lineCogs;
-
-    orderItemUpdates.push({
-      id: String(item.id),
-      cogsUnitSnapshot: unitCogs,
-      cogsLineTotal: lineCogs,
-    });
   }
 
   const nowIso = new Date().toISOString();
@@ -2781,10 +2818,14 @@ export async function recordOrderPaidInventoryAndAccounting(params: {
         })
         .eq("id", u.id)
     ),
-    admin
-      .from("orders")
-      .update({ cogs_amount: totalOrderCogs })
-      .eq("id", params.orderId),
+    ...(alreadyProcessedInventoryAndCogs
+      ? []
+      : [
+          admin
+            .from("orders")
+            .update({ cogs_amount: totalOrderCogs })
+            .eq("id", params.orderId),
+        ]),
     admin.from("accounting_journals").insert(journalRows),
   ];
 

@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEFAULT_CUSTOMER_NAME_PREFIX,
+  canReopenOrderToOpenBill,
   formatOrderDestinationLabel,
   getOpenBillKitchenStatusLabel,
   isCustomerNameUnfilled,
+  mapSettledStatusToOpenBillKitchenStatus,
   resolveDefaultCustomerNameInput,
   resolveOrderPaymentNextStatus,
   splitKitchenBatchItems,
@@ -153,5 +155,37 @@ describe("src/lib/order-display.ts", () => {
 
     const nonKakCheck = validateManualCustomerName("Ibu Sari");
     assert.deepEqual(nonKakCheck, { ok: true, value: "Ibu Sari" });
+  });
+
+  it("mengizinkan reopen order paid/ready/served (non-entertain) menjadi Open Bill & menjaga progres dapur", () => {
+    assert.equal(canReopenOrderToOpenBill({ status: "paid", isEntertain: false }), true);
+    assert.equal(canReopenOrderToOpenBill({ status: "ready", isEntertain: false }), true);
+    assert.equal(canReopenOrderToOpenBill({ status: "served", isEntertain: false }), true);
+
+    assert.equal(canReopenOrderToOpenBill({ status: "paid", isEntertain: true }), false);
+    assert.equal(canReopenOrderToOpenBill({ status: "pending", isEntertain: false }), false);
+    assert.equal(canReopenOrderToOpenBill({ status: "cancelled", isEntertain: false }), false);
+    assert.equal(canReopenOrderToOpenBill({ status: "expired", isEntertain: false }), false);
+
+    // Round-trip status dapur saat dibuka ulang lalu dibayar lagi
+    const kPaid = mapSettledStatusToOpenBillKitchenStatus("paid");
+    const kReady = mapSettledStatusToOpenBillKitchenStatus("ready");
+    const kServed = mapSettledStatusToOpenBillKitchenStatus("served");
+    assert.equal(kPaid, "new");
+    assert.equal(kReady, "ready");
+    assert.equal(kServed, "served");
+
+    assert.equal(
+      resolveOrderPaymentNextStatus({ isOpenBill: true, openBillKitchenStatus: kPaid }),
+      "paid"
+    );
+    assert.equal(
+      resolveOrderPaymentNextStatus({ isOpenBill: true, openBillKitchenStatus: kReady }),
+      "ready"
+    );
+    assert.equal(
+      resolveOrderPaymentNextStatus({ isOpenBill: true, openBillKitchenStatus: kServed }),
+      "served"
+    );
   });
 });
