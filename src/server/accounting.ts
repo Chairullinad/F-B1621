@@ -28,6 +28,7 @@ import {
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { AccountingJournalRow } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "./auth";
+import { syncHistoricalShiftCashJournalsInternal } from "./cashier-shift";
 
 function makeJournalNo(prefix = "JV", entryDateYmd?: string): string {
   const ymd = (entryDateYmd ?? toWibDateString()).slice(2, 10).replace(/-/g, "");
@@ -123,6 +124,17 @@ export async function getFinancialReportData(params?: {
     selectedOutletId === "ALL"
       ? "Semua Outlet (Konsolidasi)"
       : outletNameMap.get(selectedOutletId) ?? "Outlet Aktif";
+
+  // Pastikan seluruh pemasukan & pengeluaran shift lama sudah tersinkron idempoten ke jurnal akuntansi
+  try {
+    await syncHistoricalShiftCashJournalsInternal({
+      admin,
+      outletId: selectedOutletId === "ALL" ? null : selectedOutletId,
+      actorUserId: staff.userId,
+    });
+  } catch {
+    // Jangan gagalkan render Laporan Keuangan jika sinkronisasi backfill menemui kendala sementara
+  }
 
   let journalsQuery = admin
     .from("accounting_journals")

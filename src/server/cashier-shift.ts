@@ -25,7 +25,9 @@ import {
   SHIFT_EXPENSE_CATEGORIES,
   buildDefaultShiftDraft,
   buildDefaultShiftExpenseCategoryOptions,
+  buildShiftClosingJournalRows,
   calculateShiftCashSummary,
+  computeMissingHistoricalShiftJournals,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
   getDefaultTodayRangeWIB,
@@ -36,6 +38,7 @@ import {
   summarizeShiftOrderFinancials,
   toWibDateKeyFromIso,
   type ClosedShiftAdjustmentSource,
+  type HistoricalShiftJournalSource,
   type ShiftCashAdjustmentItem,
   type ShiftClosingDraftData,
   type ShiftExpenseCategory,
@@ -416,6 +419,11 @@ async function fetchManualBookkeepingEntriesInWindow(params: {
   fallbackActorName: string;
   profileNameMap?: Map<string, string>;
 }): Promise<BookkeepingEntryView[]> {
+  const rawStartDateWib = toWibDateKeyFromIso(params.shiftStartIso);
+  const rawEndDateWib = toWibDateKeyFromIso(params.shiftEndIso);
+  const { startDate: startDateWib, endDate: endDateWib } =
+    normalizeDateRangeOrder(rawStartDateWib, rawEndDateWib);
+
   const [journalsRes, profilesRes] = await Promise.all([
     params.admin
       .from("accounting_journals")
@@ -423,8 +431,9 @@ async function fetchManualBookkeepingEntriesInWindow(params: {
         "id, journal_no, entry_date, description, debit_account, credit_account, amount, source_type, created_by, created_at"
       )
       .eq("outlet_id", params.outletId)
-      .gte("created_at", params.shiftStartIso)
-      .lte("created_at", params.shiftEndIso)
+      .or(
+        `and(created_at.gte.${params.shiftStartIso},created_at.lte.${params.shiftEndIso}),and(entry_date.gte.${startDateWib},entry_date.lte.${endDateWib})`
+      )
       .order("created_at", { ascending: false })
       .limit(300),
     params.profileNameMap
@@ -2518,29 +2527,18 @@ export async function saveShiftClosingReportAction(rawInput: {
     };
   }
 
-  // Sinkronkan pengeluaran kas laci shift ke accounting_journals agar masuk Laba Rugi & Arus Kas
-  if (parsed.data.expenses.length > 0) {
-    const entryDateWib = getTodayDateStringWIB(new Date(closedAtIso));
-    const shiftExpenseJournals = parsed.data.expenses.map((exp, idx) => {
-      const mapping = mapBookkeepingEntryToAccounting({
-        direction: "expense",
-        method: "cash",
-        category: exp.category ?? "Operasional Floor/Kasir",
-      });
-      return {
-        outlet_id: staff.outletId,
-        journal_no: `JV-SHF-${reportNo.slice(-8)}-${idx + 1}`,
-        entry_date: entryDateWib,
-        description: `[Pengeluaran Kas Shift ${reportNo} • ${exp.category ?? "Operasional"}] ${exp.itemName} (${exp.qtyLabel})`,
-        debit_account: mapping.debitAccount,
-        credit_account: "Kas Tunai (Laci Shift)",
-        amount: exp.amount,
-        source_type: mapping.sourceType,
-        reference_id: reportNo,
-        created_by: staff.userId,
-      };
-    });
-    await admin.from("accounting_journals").insert(shiftExpenseJournals);
+  // Sinkronkan pemasukan & pengeluaran kas laci shift ke accounting_journals agar masuk Laba Rugi & Arus Kas
+  const entryDateWib = getTodayDateStringWIB(new Date(closedAtIso));
+  const shiftAdjustmentJournals = buildShiftClosingJournalRows({
+    outletId: staff.outletId,
+    reportNo,
+    entryDateWib,
+    createdBy: staff.userId,
+    incomes: parsed.data.incomes,
+    expenses: parsed.data.expenses,
+  });
+  if (shiftAdjustmentJournals.length > 0) {
+    await admin.from("accounting_journals").insert(shiftAdjustmentJournals);
   }
 
   try {
@@ -2923,4 +2921,135 @@ export async function submitShiftStockOpnameAction(rawInput: {
     message: `SO Shift ${opnameNo} tersimpan! Stok bahan (${itemsJson.length} item) & Menu Kedai telah disinkronkan.`,
   };
 }
+
+/**
+ * Sinkronisasi idempoten: menyalin seluruh pengeluaran (`expenses`) dan pemasukan (`incomes`)
+ * kas laci shift dari riwayat tutupan shift (`audit_logs` -> `shift.closed`) yang belum
+ * memiliki entri `JV-SHF-...` / `JV-SHF-IN-...` di `accounting_journals`.
+ */
+export async function syncHistoricalShiftCashJournalsInternal(params: {
+  admin?: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string | null;
+  actorUserId: string;
+}): Promise<{ insertedCount: number }> {
+  const admin = params.admin ?? createSupabaseAdminClient();
+
+  let logsQuery = admin
+    .from("audit_logs")
+    .select("after, user_id, created_at")
+    .eq("entity", "cashier_shifts")
+    .eq("action", "shift.closed")
+    .order("id", { ascending: false })
+    .limit(1000);
+
+  let existingJournalsQuery = admin
+    .from("accounting_journals")
+    .select("outlet_id, journal_no, reference_id")
+    .like("journal_no", "JV-SHF-%")
+    .limit(5000);
+
+  if (params.outletId) {
+    logsQuery = logsQuery.or(
+      `outlet_id.eq.${params.outletId},outlet_id.is.null`
+    );
+    existingJournalsQuery = existingJournalsQuery.eq(
+      "outlet_id",
+      params.outletId
+    );
+  }
+
+  const [logsRes, existingRes] = await Promise.all([
+    logsQuery,
+    existingJournalsQuery,
+  ]);
+
+  if (logsRes.error || existingRes.error) {
+    return { insertedCount: 0 };
+  }
+
+  const reports: HistoricalShiftJournalSource[] = [];
+  for (const row of (logsRes.data ?? []) as Array<Record<string, unknown>>) {
+    const afterObj = row.after as SavedShiftClosingReport | null;
+    if (!afterObj || typeof afterObj !== "object") continue;
+
+    const reportOutletId = String(afterObj.outletId ?? "");
+    const reportNo = String(afterObj.reportNo ?? "");
+    if (!reportOutletId || !reportNo) continue;
+    if (params.outletId && reportOutletId !== params.outletId) continue;
+
+    const incomes = Array.isArray(afterObj.incomes) ? afterObj.incomes : [];
+    const expenses = Array.isArray(afterObj.expenses) ? afterObj.expenses : [];
+    if (incomes.length === 0 && expenses.length === 0) continue;
+
+    reports.push({
+      outletId: reportOutletId,
+      reportNo,
+      closedAtIso: String(
+        afterObj.closedAtIso || afterObj.shiftEndIso || row.created_at || ""
+      ),
+      closedByUserId:
+        afterObj.closedByUserId ??
+        (typeof row.user_id === "string" ? row.user_id : null),
+      incomes,
+      expenses,
+    });
+  }
+
+  if (reports.length === 0) {
+    return { insertedCount: 0 };
+  }
+
+  const missingRows = computeMissingHistoricalShiftJournals({
+    reports,
+    existingJournals: (existingRes.data ?? []) as Array<{
+      outlet_id: string;
+      journal_no: string;
+      reference_id?: string | null;
+    }>,
+    fallbackUserId: params.actorUserId,
+  });
+
+  if (missingRows.length === 0) {
+    return { insertedCount: 0 };
+  }
+
+  let insertedCount = 0;
+  const chunkSize = 200;
+  for (let i = 0; i < missingRows.length; i += chunkSize) {
+    const chunk = missingRows.slice(i, i + chunkSize);
+    const { error: insertErr } = await admin
+      .from("accounting_journals")
+      .insert(chunk);
+    if (!insertErr) {
+      insertedCount += chunk.length;
+    }
+  }
+
+  return { insertedCount };
+}
+
+export async function syncHistoricalShiftJournalsAction(): Promise<
+  ActionResult & { insertedCount?: number }
+> {
+  const staff = await requireStaffRole(["owner", "cashier"]);
+  const result = await syncHistoricalShiftCashJournalsInternal({
+    outletId: staff.outletId,
+    actorUserId: staff.userId,
+  });
+
+  if (result.insertedCount > 0) {
+    revalidatePath("/dashboard/keuangan");
+    revalidatePath("/closing-shift", "layout");
+  }
+
+  return {
+    ok: true,
+    insertedCount: result.insertedCount,
+    message:
+      result.insertedCount > 0
+        ? `${result.insertedCount} jurnal kas shift lama berhasil disinkronkan ke Laporan Keuangan.`
+        : "Seluruh jurnal kas shift sudah sinkron dengan Laporan Keuangan.",
+  };
+}
+
 

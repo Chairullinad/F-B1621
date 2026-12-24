@@ -1,3 +1,5 @@
+import { mapBookkeepingEntryToAccounting } from "./bookkeeping.ts";
+
 export const SHIFT_EXPENSE_CATEGORIES = [
   "Operasional Bahan Kitchen",
   "Operasional Bahan Bar",
@@ -1087,6 +1089,165 @@ export function groupShiftCashAdjustmentsByDate(params: {
     daysCount: dailyGroups.length,
   };
 }
+
+export interface ShiftClosingJournalRowInsert {
+  outlet_id: string;
+  journal_no: string;
+  entry_date: string;
+  description: string;
+  debit_account: string;
+  credit_account: string;
+  amount: number;
+  source_type: string;
+  reference_id: string;
+  created_by: string;
+}
+
+/**
+ * Membangun baris jurnal akuntansi untuk Pemasukan (`JV-SHF-IN-...`) dan Pengeluaran
+ * (`JV-SHF-...`) kas laci saat laporan closing shift disimpan atau disinkronkan ulang.
+ */
+export function buildShiftClosingJournalRows(params: {
+  outletId: string;
+  reportNo: string;
+  entryDateWib: string;
+  createdBy: string;
+  incomes?: ReadonlyArray<ShiftCashAdjustmentItem>;
+  expenses?: ReadonlyArray<ShiftCashAdjustmentItem>;
+}): ShiftClosingJournalRowInsert[] {
+  const reportSuffix = params.reportNo.slice(-8) || "SHIFT";
+  const rows: ShiftClosingJournalRowInsert[] = [];
+
+  const expenses = Array.isArray(params.expenses) ? params.expenses : [];
+  expenses.forEach((exp, idx) => {
+    const amount = Math.round(Number(exp.amount ?? 0));
+    if (amount <= 0) return;
+    const category = exp.category ?? "Operasional Floor/Kasir";
+    const mapping = mapBookkeepingEntryToAccounting({
+      direction: "expense",
+      method: "cash",
+      category,
+    });
+    rows.push({
+      outlet_id: params.outletId,
+      journal_no: `JV-SHF-${reportSuffix}-${idx + 1}`,
+      entry_date: params.entryDateWib,
+      description: `[Pengeluaran Kas Shift ${params.reportNo} • ${exp.category ?? "Operasional"}] ${exp.itemName} (${exp.qtyLabel})`,
+      debit_account: mapping.debitAccount,
+      credit_account: "Kas Tunai (Laci Shift)",
+      amount,
+      source_type: mapping.sourceType,
+      reference_id: params.reportNo,
+      created_by: params.createdBy,
+    });
+  });
+
+  const incomes = Array.isArray(params.incomes) ? params.incomes : [];
+  incomes.forEach((inc, idx) => {
+    const amount = Math.round(Number(inc.amount ?? 0));
+    if (amount <= 0) return;
+    const mapping = mapBookkeepingEntryToAccounting({
+      direction: "income",
+      method: "cash",
+      category: "Pendapatan Lain-Lain",
+    });
+    rows.push({
+      outlet_id: params.outletId,
+      journal_no: `JV-SHF-IN-${reportSuffix}-${idx + 1}`,
+      entry_date: params.entryDateWib,
+      description: `[Pemasukan Kas Shift ${params.reportNo}] ${inc.itemName} (${inc.qtyLabel})`,
+      debit_account: "Kas Tunai (Laci Shift)",
+      credit_account: mapping.creditAccount,
+      amount,
+      source_type: mapping.sourceType,
+      reference_id: params.reportNo,
+      created_by: params.createdBy,
+    });
+  });
+
+  return rows;
+}
+
+export interface HistoricalShiftJournalSource {
+  outletId: string;
+  reportNo: string;
+  closedAtIso: string;
+  closedByUserId?: string | null;
+  incomes?: ReadonlyArray<ShiftCashAdjustmentItem>;
+  expenses?: ReadonlyArray<ShiftCashAdjustmentItem>;
+}
+
+export interface ExistingShiftJournalRef {
+  outlet_id: string;
+  journal_no: string;
+  reference_id?: string | null;
+}
+
+/**
+ * Menghitung jurnal shift (`JV-SHF-...` & `JV-SHF-IN-...`) yang belum pernah diposting
+ * untuk laporan closing shift lama (`audit_logs` `shift.closed`), secara idempoten.
+ */
+export function computeMissingHistoricalShiftJournals(params: {
+  reports: ReadonlyArray<HistoricalShiftJournalSource>;
+  existingJournals: ReadonlyArray<ExistingShiftJournalRef>;
+  fallbackUserId: string;
+}): ShiftClosingJournalRowInsert[] {
+  const existingJournalNosByOutlet = new Set<string>();
+  const existingSidesByOutletRef = new Set<string>();
+
+  for (const j of params.existingJournals) {
+    const outletId = String(j.outlet_id ?? "");
+    const journalNo = String(j.journal_no ?? "");
+    const refId = String(j.reference_id ?? "");
+    if (!outletId || !journalNo) continue;
+    existingJournalNosByOutlet.add(`${outletId}::${journalNo}`);
+    if (refId && journalNo.startsWith("JV-SHF-")) {
+      const side = journalNo.startsWith("JV-SHF-IN-") ? "income" : "expense";
+      existingSidesByOutletRef.add(`${outletId}::${refId}::${side}`);
+    }
+  }
+
+  const seenReports = new Set<string>();
+  const missingRows: ShiftClosingJournalRowInsert[] = [];
+
+  for (const report of params.reports) {
+    if (!report.outletId || !report.reportNo) continue;
+    const reportKey = `${report.outletId}::${report.reportNo}`;
+    if (seenReports.has(reportKey)) continue;
+    seenReports.add(reportKey);
+
+    const entryDateWib = toWibDateKeyFromIso(report.closedAtIso);
+    const createdBy = report.closedByUserId?.trim() || params.fallbackUserId;
+
+    const candidates = buildShiftClosingJournalRows({
+      outletId: report.outletId,
+      reportNo: report.reportNo,
+      entryDateWib,
+      createdBy,
+      incomes: report.incomes,
+      expenses: report.expenses,
+    });
+
+    for (const row of candidates) {
+      const side = row.journal_no.startsWith("JV-SHF-IN-")
+        ? "income"
+        : "expense";
+      if (
+        existingJournalNosByOutlet.has(`${row.outlet_id}::${row.journal_no}`) ||
+        existingSidesByOutletRef.has(
+          `${row.outlet_id}::${row.reference_id}::${side}`
+        )
+      ) {
+        continue;
+      }
+      existingJournalNosByOutlet.add(`${row.outlet_id}::${row.journal_no}`);
+      missingRows.push(row);
+    }
+  }
+
+  return missingRows;
+}
+
 
 
 

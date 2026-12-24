@@ -5,7 +5,9 @@ import {
   buildDefaultShiftDraft,
   buildDefaultShiftExpenseCategoryOptions,
   buildShiftClosingEscPosInputData,
+  buildShiftClosingJournalRows,
   calculateShiftCashSummary,
+  computeMissingHistoricalShiftJournals,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
   getDefaultTodayRangeWIB,
@@ -604,5 +606,101 @@ describe("src/lib/shift-closing.ts", () => {
     // 100.000 + 500.000 + 150.000 - 20.000 = 730.000 (TF non-laci tidak mengubah laci)
     assert.equal(summary.expectedClosingCash, 730000);
     assert.equal(summary.cashDifference, 0);
+  });
+
+  it("membangun jurnal pengeluaran (JV-SHF) & pemasukan (JV-SHF-IN) serta backfill shift lama secara idempoten", () => {
+    const built = buildShiftClosingJournalRows({
+      outletId: "outlet-1",
+      reportNo: "SHIFT-20261224-1234",
+      entryDateWib: "2026-12-24",
+      createdBy: "user-kasir",
+      incomes: [
+        { id: "in-1", itemName: "Titipan Dana Event", qtyLabel: "1x", amount: 120000 },
+      ],
+      expenses: [
+        {
+          id: "ex-1",
+          category: "Operasional Bahan Kitchen",
+          itemName: "Minyak Goreng",
+          qtyLabel: "2 ltr",
+          amount: 40000,
+        },
+        {
+          id: "ex-2",
+          category: "Gaji Staff",
+          itemName: "Upah Part Time",
+          qtyLabel: "1 hari",
+          amount: 85000,
+        },
+      ],
+    });
+
+    assert.equal(built.length, 3);
+    assert.equal(built[0]?.journal_no, "JV-SHF-224-1234-1");
+    assert.equal(built[0]?.credit_account, "Kas Tunai (Laci Shift)");
+    assert.equal(built[1]?.source_type, "expense_salary");
+    assert.equal(built[2]?.journal_no, "JV-SHF-IN-224-1234-1");
+    assert.equal(built[2]?.debit_account, "Kas Tunai (Laci Shift)");
+    assert.equal(built[2]?.source_type, "other_income");
+    assert.equal(built[2]?.amount, 120000);
+
+    const missing = computeMissingHistoricalShiftJournals({
+      reports: [
+        {
+          outletId: "outlet-1",
+          reportNo: "SHIFT-20261220-0001",
+          closedAtIso: "2026-12-20T15:00:00.000Z",
+          closedByUserId: "user-1",
+          incomes: [{ id: "i1", itemName: "Tambah Modal Laci", qtyLabel: "1x", amount: 50000 }],
+          expenses: [{ id: "e1", category: "Transportasi", itemName: "Bensin Kurir", qtyLabel: "1x", amount: 30000 }],
+        },
+        {
+          outletId: "outlet-1",
+          reportNo: "SHIFT-20261222-0002",
+          closedAtIso: "2026-12-22T14:00:00.000Z",
+          closedByUserId: "user-1",
+          incomes: [{ id: "i2", itemName: "Uang Masuk Lainnya", qtyLabel: "1x", amount: 75000 }],
+          expenses: [{ id: "e2", category: "Operasional Floor/Kasir", itemName: "Kertas Struk", qtyLabel: "2x", amount: 25000 }],
+        },
+      ],
+      existingJournals: [
+        // Shift 20261222-0002 pengeluarannya sudah ada, tinggal pemasukannya yang belum
+        {
+          outlet_id: "outlet-1",
+          journal_no: "JV-SHF-222-0002-1",
+          reference_id: "SHIFT-20261222-0002",
+        },
+      ],
+      fallbackUserId: "owner-1",
+    });
+
+    // Shift 0001: 1 expense + 1 income; Shift 0002: hanya 1 income (expense tidak ganda)
+    assert.equal(missing.length, 3);
+    assert.equal(missing.filter((r) => r.reference_id === "SHIFT-20261222-0002").length, 1);
+    assert.equal(
+      missing.find((r) => r.reference_id === "SHIFT-20261222-0002")?.journal_no,
+      "JV-SHF-IN-222-0002-1"
+    );
+
+    // Pastikan eksekusi ulang setelah disisipkan menghasilkan 0 baris (idempoten)
+    const rerun = computeMissingHistoricalShiftJournals({
+      reports: [
+        {
+          outletId: "outlet-1",
+          reportNo: "SHIFT-20261220-0001",
+          closedAtIso: "2026-12-20T15:00:00.000Z",
+          closedByUserId: "user-1",
+          incomes: [{ id: "i1", itemName: "Tambah Modal Laci", qtyLabel: "1x", amount: 50000 }],
+          expenses: [{ id: "e1", category: "Transportasi", itemName: "Bensin Kurir", qtyLabel: "1x", amount: 30000 }],
+        },
+      ],
+      existingJournals: missing.map((m) => ({
+        outlet_id: m.outlet_id,
+        journal_no: m.journal_no,
+        reference_id: m.reference_id,
+      })),
+      fallbackUserId: "owner-1",
+    });
+    assert.equal(rerun.length, 0);
   });
 });
