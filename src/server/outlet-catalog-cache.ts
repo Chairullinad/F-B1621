@@ -150,3 +150,43 @@ export async function getCachedCustomerOutletRow(
 
   return loader();
 }
+
+export interface CachedOutletTableSummary {
+  id: string;
+  table_no: number;
+  name: string;
+}
+
+/**
+ * Cache 60 detik daftar meja per outlet untuk Layar Kasir & Order Manual.
+ * Di-invalidate otomatis saat meja/outlet diubah melalui `revalidateOutletCatalogCache`.
+ */
+export async function getCachedOutletTables(
+  outletId: string
+): Promise<CachedOutletTableSummary[]> {
+  const loader = unstable_cache(
+    async (): Promise<CachedOutletTableSummary[]> => {
+      const admin = createSupabaseAdminClient();
+      const { data, error } = await admin
+        .from("tables")
+        .select("id, table_no, name")
+        .eq("outlet_id", outletId)
+        .is("deleted_at", null)
+        .order("table_no", { ascending: true });
+
+      if (error || !data) return [];
+      return data.map((t) => ({
+        id: String(t.id),
+        table_no: Number(t.table_no),
+        name: String(t.name),
+      }));
+    },
+    ["outlet_tables_summary", outletId],
+    {
+      revalidate: 60,
+      tags: [OUTLET_CATALOG_GLOBAL_TAG, getOutletCatalogTag(outletId)],
+    }
+  );
+
+  return loader();
+}

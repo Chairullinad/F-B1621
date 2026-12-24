@@ -40,7 +40,11 @@ import type {
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "@/server/auth";
 import { runExpireOverdueOrdersJob } from "@/server/order-expiry";
-import { getCachedCashierLiteMenuCatalog } from "@/server/outlet-catalog-cache";
+import {
+  getCachedCashierLiteMenuCatalog,
+  getCachedCustomerOutletRow,
+  getCachedOutletTables,
+} from "@/server/outlet-catalog-cache";
 import { dispatchSensitiveEventAlert } from "@/server/owner-notifications";
 import { getActivePrinterStationsForOutlet } from "@/server/printers";
 import { fetchInChunksPaginated } from "@/server/query-helpers";
@@ -410,20 +414,14 @@ export async function getCashierWorkspaceData(rawOptions?: {
   );
 
   const [
-    outletRes,
+    cachedOutletRow,
     rawPendingRows,
     initialRecentRows,
-    tablesRes,
+    cachedTables,
     liteCatalog,
     printerStations,
   ] = await Promise.all([
-    admin
-      .from("outlets")
-      .select(
-        "id, name, address, receipt_footer, tax_enabled, tax_percent, service_enabled, service_percent, price_includes_tax, max_cashier_discount_percent, max_cashier_discount_amount, qris_enabled, qris_merchant_name, qris_raw_payload"
-      )
-      .eq("id", staff.outletId)
-      .single(),
+    getCachedCustomerOutletRow(staff.outletId),
     fetchCashierOrderRowsSafe((cols) =>
       admin
         .from("orders")
@@ -445,22 +443,19 @@ export async function getCashierWorkspaceData(rawOptions?: {
         .order("created_at", { ascending: false })
         .limit(200)
     ),
-    admin
-      .from("tables")
-      .select("id, table_no, name")
-      .eq("outlet_id", staff.outletId),
+    getCachedOutletTables(staff.outletId),
     getCachedCashierLiteMenuCatalog(staff.outletId),
     getActivePrinterStationsForOutlet(staff.outletId),
   ]);
   const catRes = { data: liteCatalog.categories };
   const prodRes = { data: liteCatalog.products };
 
-  const rawOutlet = (outletRes.data ?? {}) as Record<string, unknown>;
+  const rawOutlet = (cachedOutletRow ?? {}) as Record<string, unknown>;
   const tableMap = new Map<string, { tableNo: number; name: string }>();
-  for (const t of tablesRes.data ?? []) {
-    tableMap.set(String(t.id), {
-      tableNo: Number(t.table_no),
-      name: String(t.name),
+  for (const t of cachedTables) {
+    tableMap.set(t.id, {
+      tableNo: t.table_no,
+      name: t.name,
     });
   }
 
@@ -502,6 +497,22 @@ export async function getCashierWorkspaceData(rawOptions?: {
 
   const allRawOrders = [...pendingRows, ...recentRows];
   const allOrderIds = allRawOrders.map((o) => String(o.id));
+  const settledOrderIds = allRawOrders
+    .filter((o) => {
+      const st = String(o.status);
+      return st !== "pending" && st !== "expired";
+    })
+    .map((o) => String(o.id));
+  const auditOrderIds = allRawOrders
+    .filter((o) => {
+      const st = String(o.status);
+      if (st === "pending") return true;
+      if (st === "paid" || st === "ready" || st === "served") {
+        return String(o.payment_choice ?? "") !== "qris";
+      }
+      return false;
+    })
+    .map((o) => String(o.id));
 
   const [itemRows, paymentRows, refundRows, auditRows] = await Promise.all([
     fetchInChunksPaginated<
@@ -518,6 +529,8 @@ export async function getCashierWorkspaceData(rawOptions?: {
       >
     >({
       ids: allOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("order_items")
@@ -529,7 +542,9 @@ export async function getCashierWorkspaceData(rawOptions?: {
           .range(from, to),
     }),
     fetchInChunksPaginated<Record<string, unknown>>({
-      ids: allOrderIds,
+      ids: settledOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("payments")
@@ -538,7 +553,9 @@ export async function getCashierWorkspaceData(rawOptions?: {
           .range(from, to),
     }),
     fetchInChunksPaginated<Record<string, unknown>>({
-      ids: allOrderIds,
+      ids: settledOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       fetchChunk: (chunk, from, to) =>
         admin
           .from("refunds")
@@ -552,7 +569,9 @@ export async function getCashierWorkspaceData(rawOptions?: {
       after: Record<string, unknown> | null;
       created_at: string;
     }>({
-      ids: allOrderIds,
+      ids: auditOrderIds,
+      chunkSize: 80,
+      maxConcurrency: 6,
       onError: (err) => {
         console.warn("[cashier] Gagal membaca audit_logs order:", err.message);
         return "ignore";

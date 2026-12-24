@@ -120,7 +120,7 @@ export const getCentralSidebarBadges = unstable_cache(
     };
   },
   ["central_sidebar_badges"],
-  { revalidate: 10, tags: ["sidebar_badges"] }
+  { revalidate: 20, tags: ["sidebar_badges"] }
 );
 
 export const getStaffSidebarBadges = unstable_cache(

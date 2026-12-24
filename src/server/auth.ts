@@ -500,7 +500,9 @@ export async function listStaffMembersForOwner(): Promise<
   ] = await Promise.all([
     admin
       .from("profiles")
-      .select("*")
+      .select(
+        "id, outlet_id, full_name, role, is_active, created_at, deleted_at, custom_permissions"
+      )
       .is("deleted_at", null)
       .order("created_at", { ascending: true }),
     admin.auth.admin.listUsers({ perPage: 200 }),

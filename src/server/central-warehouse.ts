@@ -34,6 +34,7 @@ import type {
   StockOpnameItemJson,
 } from "@/lib/types/database";
 import { requireStaffRole, type ActionResult } from "./auth";
+import { getCentralSidebarBadges } from "./inventory";
 
 function makeCentralDocNo(prefix: string, dateYmd?: string): string {
   const ymd = (dateYmd ?? toWibDateString()).slice(2, 10).replace(/-/g, "");
@@ -457,7 +458,7 @@ export async function getCentralWarehouseCatalogData(
   );
   const admin = createSupabaseAdminClient();
   const isCatalogMain = requiredPermission === "gudang_umum";
-  const emptyRes = Promise.resolve({ data: [], error: null, count: 0 });
+  const emptyRes = Promise.resolve({ data: [], error: null });
 
   const [
     catRes,
@@ -465,8 +466,7 @@ export async function getCentralWarehouseCatalogData(
     initialMapRes,
     outletRes,
     outletIngRes,
-    reqRes,
-    incomingTrfRes,
+    centralBadges,
   ] = await Promise.all([
     admin
       .from("central_inventory_categories")
@@ -496,41 +496,24 @@ export async function getCentralWarehouseCatalogData(
           .is("deleted_at", null)
       : emptyRes,
     isCatalogMain
-      ? admin
-          .from("outlet_stock_requests")
-          .select("id", { count: "exact", head: true })
-          .eq("status", "pending")
-      : emptyRes,
-    isCatalogMain
-      ? admin
-          .from("warehouse_transfers")
-          .select("id", { count: "exact", head: true })
-          .eq("target_type", "central")
-          .eq("status", "pending_receipt")
-      : emptyRes,
+      ? getCentralSidebarBadges().catch(() => ({
+          pending_central_requests: 0,
+          incoming_central_transfers: 0,
+          central_pending_opnames: 0,
+          central_low_stock: 0,
+        }))
+      : Promise.resolve({
+          pending_central_requests: 0,
+          incoming_central_transfers: 0,
+          central_pending_opnames: 0,
+          central_low_stock: 0,
+        }),
   ]);
 
   let ingRes = initialIngRes;
   let mapRes = initialMapRes;
 
-  let hasMultiOutletMapping = false;
-  if (!mapRes.error && mapRes.data) {
-    const seen = new Set<string>();
-    for (const row of mapRes.data) {
-      const cid = String(row.central_ingredient_id);
-      if (seen.has(cid)) {
-        hasMultiOutletMapping = true;
-        break;
-      }
-      seen.add(cid);
-    }
-  }
-
-  if (
-    isCatalogMain &&
-    ((!ingRes.error && (ingRes.data?.length ?? 0) === 0) ||
-      hasMultiOutletMapping)
-  ) {
+  if (isCatalogMain && !ingRes.error && (ingRes.data?.length ?? 0) === 0) {
     await syncOutletIngredientsToCentralInternal({
       admin,
       actorId: staff.userId,
@@ -555,9 +538,7 @@ export async function getCentralWarehouseCatalogData(
   const firstErr =
     catRes.error?.message ||
     ingRes.error?.message ||
-    mapRes.error?.message ||
-    reqRes.error?.message ||
-    incomingTrfRes.error?.message;
+    mapRes.error?.message;
 
   const outlets = (outletRes.data ?? []).map((o) => ({
     id: String(o.id),
@@ -671,8 +652,8 @@ export async function getCentralWarehouseCatalogData(
       lowStockCount,
       totalAssetValue,
       mappedOutletsCount: mappings.length,
-      pendingRequestsCount: reqRes.count ?? 0,
-      incomingCentralTransfersCount: incomingTrfRes.count ?? 0,
+      pendingRequestsCount: centralBadges.pending_central_requests,
+      incomingCentralTransfersCount: centralBadges.incoming_central_transfers,
     },
   };
 }

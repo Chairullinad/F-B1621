@@ -1870,10 +1870,10 @@ async function fetchOrderRelatedChunks<TRow>(
 ): Promise<TRow[]> {
   return fetchInChunksPaginated<TRow>({
     ids: orderIds,
-    chunkSize: 40,
+    chunkSize: 80,
     pageSize: 1000,
     maxPagesPerChunk: 20,
-    maxConcurrency: 4,
+    maxConcurrency: 6,
     onError,
     fetchChunk: async (chunkIds, from, to) => {
       const res = await fetchChunk(chunkIds, from, to);
@@ -2069,7 +2069,9 @@ export async function getTransactionsDashboardData(rawFilters?: {
         async (from, to) => {
           let query = admin
             .from("orders")
-            .select("*")
+            .select(
+              "id, outlet_id, order_no, source, order_type, table_id, customer_name, status, is_entertain, entertain_reason, version, subtotal, discount, discount_reason, service_rate, service_amount, tax_rate, tax_amount, price_includes_tax, total, paid_by, cancelled_by, created_at, paid_at, served_at, cancelled_at, cancel_reason"
+            )
             .is("deleted_at", null)
             .order("created_at", { ascending: false })
             .range(from, to);
@@ -2152,29 +2154,49 @@ export async function getTransactionsDashboardData(rawFilters?: {
   }
 
   const orderIds = rawOrders.map((o) => String(o.id));
+  const settledOrderIds = rawOrders
+    .filter((o) => {
+      const st = String(o.status);
+      return st !== "pending" && st !== "expired";
+    })
+    .map((o) => String(o.id));
+  const paidOrderIds = rawOrders
+    .filter((o) => {
+      const st = String(o.status);
+      return st === "paid" || st === "ready" || st === "served";
+    })
+    .map((o) => String(o.id));
 
   const [itemRows, paymentRows, refundRows, qrisAuditRows] =
     await Promise.all([
       fetchOrderRelatedChunks<OrderItemRow>(orderIds, (chunk, from, to) =>
         admin
           .from("order_items")
-          .select("*")
+          .select("id, order_id, product_id, product_name, addons_snapshot, note, unit_price, qty, line_total")
           .in("order_id", chunk)
           .order("created_at", { ascending: true })
           .range(from, to)
       ),
       fetchOrderRelatedChunks<Record<string, unknown>>(
-        orderIds,
+        settledOrderIds,
         (chunk, from, to) =>
-          admin.from("payments").select("*").in("order_id", chunk).range(from, to)
+          admin
+            .from("payments")
+            .select("order_id, method, amount_received, change_amount")
+            .in("order_id", chunk)
+            .range(from, to)
       ),
       fetchOrderRelatedChunks<Record<string, unknown>>(
-        orderIds,
+        settledOrderIds,
         (chunk, from, to) =>
-          admin.from("refunds").select("*").in("order_id", chunk).range(from, to)
+          admin
+            .from("refunds")
+            .select("id, order_id, amount, reason_category, reason, created_at")
+            .in("order_id", chunk)
+            .range(from, to)
       ),
       fetchOrderRelatedChunks<{ entity_id: string }>(
-        orderIds,
+        paidOrderIds,
         (chunk, from, to) =>
           admin
             .from("audit_logs")

@@ -791,6 +791,7 @@ export async function toggleTableActiveAction(rawInput: {
     return { ok: false, message: `Gagal mengubah status meja: ${error.message}` };
   }
 
+  revalidateOutletCatalogCache(owner.outletId);
   revalidatePath("/dashboard/meja");
   revalidatePath("/dashboard/meja/cetak");
   return {
@@ -828,6 +829,7 @@ export async function regenerateTableQrTokenAction(rawInput: {
     };
   }
 
+  revalidateOutletCatalogCache(owner.outletId);
   revalidatePath("/dashboard/meja");
   revalidatePath("/dashboard/meja/cetak");
   return {
