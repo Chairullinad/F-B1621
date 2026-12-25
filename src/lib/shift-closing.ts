@@ -1450,42 +1450,144 @@ export function reconcileClosedShiftReportsWithBookkeeping<
     additionsByReportIdx.set(exactMatch.idx, list);
   }
 
-  if (additionsByReportIdx.size === 0) {
-    return [...reports];
+  // Indeks entri pembukuan live dari database agar snapshot lama yang dikonversi
+  // (mis. Transfer -> Kas Tunai) atau diedit otomatis berpindah bucket & dihitung ulang.
+  const liveById = new Map<string, ShiftBookkeepingEntryItem>();
+  const liveByNo = new Map<string, ShiftBookkeepingEntryItem>();
+  for (const entry of bookkeepingEntries) {
+    if (entry.id) liveById.set(entry.id, entry);
+    if (entry.journalNo) liveByNo.set(entry.journalNo, entry);
   }
 
+  const findLiveEntry = (item: {
+    id: string;
+    journalNo?: string;
+  }): ShiftBookkeepingEntryItem | undefined =>
+    (item.id ? liveById.get(item.id) : undefined) ??
+    (item.journalNo ? liveByNo.get(item.journalNo) : undefined);
+
+  const toTransferSnapshotItem = (e: ShiftBookkeepingEntryItem) => ({
+    id: e.id,
+    journalNo: e.journalNo,
+    entryDate: e.entryDate,
+    category: e.category,
+    description: e.description,
+    amount: e.amount,
+    createdAt: e.createdAt,
+    actorName: e.actorName,
+  });
+
   return indexed.map(({ idx, report }) => {
-    const additions = additionsByReportIdx.get(idx);
-    if (!additions || additions.length === 0) {
+    const additions = additionsByReportIdx.get(idx) ?? [];
+
+    let hasReclassifiedSnapshot = false;
+    const preservedCashIn: ReconcilableShiftBookkeepingRef[] = [];
+    const preservedCashOut: ReconcilableShiftBookkeepingRef[] = [];
+    const preservedTfIn: ReconcilableShiftBookkeepingRef[] = [];
+    const preservedTfOut: Array<{
+      id: string;
+      journalNo: string;
+      entryDate: string;
+      category: string;
+      description: string;
+      amount: number;
+      createdAt: string;
+      actorName: string;
+    }> = [];
+    const movedFromSnapshots: ShiftBookkeepingEntryItem[] = [];
+
+    for (const item of report.bookkeepingCashInEntries ?? []) {
+      const live = findLiveEntry(item);
+      if (
+        live &&
+        (live.method !== "cash" ||
+          (live.direction !== "income" && live.direction !== "capital") ||
+          live.amount !== item.amount ||
+          live.description !== item.description ||
+          live.category !== item.category)
+      ) {
+        hasReclassifiedSnapshot = true;
+        movedFromSnapshots.push(live);
+      } else {
+        preservedCashIn.push(item);
+      }
+    }
+
+    for (const item of report.bookkeepingCashOutEntries ?? []) {
+      const live = findLiveEntry(item);
+      if (
+        live &&
+        (live.method !== "cash" ||
+          live.direction !== "expense" ||
+          live.amount !== item.amount ||
+          live.description !== item.description ||
+          live.category !== item.category)
+      ) {
+        hasReclassifiedSnapshot = true;
+        movedFromSnapshots.push(live);
+      } else {
+        preservedCashOut.push(item);
+      }
+    }
+
+    for (const item of report.transferIncomeEntries ?? []) {
+      const live = findLiveEntry(item);
+      if (
+        live &&
+        (live.method !== "transfer" ||
+          (live.direction !== "income" && live.direction !== "capital") ||
+          live.amount !== item.amount ||
+          live.description !== item.description ||
+          live.category !== item.category)
+      ) {
+        hasReclassifiedSnapshot = true;
+        movedFromSnapshots.push(live);
+      } else {
+        preservedTfIn.push(item);
+      }
+    }
+
+    for (const item of report.transferBookkeepingEntries ?? []) {
+      const live = findLiveEntry(item);
+      if (
+        live &&
+        (live.method !== "transfer" ||
+          live.direction !== "expense" ||
+          live.amount !== item.amount ||
+          live.description !== item.description ||
+          live.category !== item.category)
+      ) {
+        hasReclassifiedSnapshot = true;
+        movedFromSnapshots.push(live);
+      } else {
+        preservedTfOut.push(item);
+      }
+    }
+
+    if (additions.length === 0 && !hasReclassifiedSnapshot) {
       return report;
     }
 
-    const breakdown = summarizeShiftBookkeepingEntries(additions);
+    const breakdown = summarizeShiftBookkeepingEntries([
+      ...movedFromSnapshots,
+      ...additions,
+    ]);
 
-    const nextCashIn = appendUniqueBookkeepingItems(
-      report.bookkeepingCashInEntries ?? [],
+    const nextCashIn = appendUniqueBookkeepingItems<ReconcilableShiftBookkeepingRef>(
+      preservedCashIn,
       breakdown.cashIncomes
     );
-    const nextCashOut = appendUniqueBookkeepingItems(
-      report.bookkeepingCashOutEntries ?? [],
+    const nextCashOut = appendUniqueBookkeepingItems<ReconcilableShiftBookkeepingRef>(
+      preservedCashOut,
       breakdown.cashExpenses
     );
-    const nextTfIn = appendUniqueBookkeepingItems(
-      report.transferIncomeEntries ?? [],
+    const nextTfIn = appendUniqueBookkeepingItems<ReconcilableShiftBookkeepingRef>(
+      preservedTfIn,
       breakdown.transferIncomes
     );
     const nextTfOut = appendUniqueBookkeepingItems(
-      report.transferBookkeepingEntries ?? [],
-      breakdown.transferExpenses.map((e) => ({
-        id: e.id,
-        journalNo: e.journalNo,
-        entryDate: e.entryDate,
-        category: e.category,
-        description: e.description,
-        amount: e.amount,
-        createdAt: e.createdAt,
-        actorName: e.actorName,
-      }))
+      preservedTfOut,
+      breakdown.transferExpenses.map(toTransferSnapshotItem)
     );
 
     const nextCashInTotal = nextCashIn.reduce((sum, e) => sum + e.amount, 0);

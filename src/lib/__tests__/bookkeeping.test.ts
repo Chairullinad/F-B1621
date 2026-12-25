@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildLegacyTransferToCashUpdates,
   computeFinancialStatements,
   formatBookkeepingDescription,
   groupBookkeepingEntriesByDate,
@@ -329,5 +330,91 @@ describe("src/lib/bookkeeping.ts", () => {
       out.balanceSheet.totalAssets,
       out.balanceSheet.totalLiabilitiesAndEquity
     );
+  });
+
+  it("mengonversi entri Pembukuan Transfer lama sebelum cut-off menjadi Kas Tunai tanpa menyentuh jurnal sistem atau entri baru", () => {
+    const cutoffIso = "2026-12-25T02:00:00.000Z";
+    const updates = buildLegacyTransferToCashUpdates(
+      [
+        {
+          id: "j-in",
+          journal_no: "JV-IN-20261225-6108",
+          description: "[MASUK | Transfer | Reservasi / Event] fsgfh",
+          debit_account: "Bank / Transfer",
+          credit_account: "Pendapatan Lain-Lain",
+          source_type: "other_income",
+          created_at: "2026-12-25T00:55:00.000Z",
+        },
+        {
+          id: "j-out",
+          journal_no: "JV-TF-20261225-6719",
+          description: "[KELUAR | Transfer | Operasional Bahan Bar] jfsdfh",
+          debit_account: "Beban Operasional Bahan Bar",
+          credit_account: "Bank / Transfer",
+          source_type: "expense_other",
+          created_at: "2026-12-25T00:58:00.000Z",
+        },
+        {
+          id: "j-legacy",
+          journal_no: "JV-TF-20261202-5935",
+          description: "[TF - Operasional Bahan Bar] beli buku",
+          debit_account: "Beban Operasional Bahan Bar",
+          credit_account: "Bank / Transfer",
+          source_type: "expense_other",
+          created_at: "2026-12-02T10:00:00.000Z",
+        },
+        {
+          id: "j-already-cash",
+          journal_no: "JV-OUT-20261224-9608",
+          description: "[KELUAR | Tunai | Operasional Bahan Bar] Es batu",
+          debit_account: "Beban Operasional Bahan Bar",
+          credit_account: "Kas Tunai",
+          source_type: "expense_other",
+          created_at: "2026-12-24T07:16:00.000Z",
+        },
+        {
+          id: "j-system",
+          journal_no: "JV-POS-20261224-0001",
+          description: "Penjualan POS QRIS",
+          debit_account: "Bank / QRIS",
+          credit_account: "Penjualan",
+          source_type: "order_paid",
+          created_at: "2026-12-24T07:16:00.000Z",
+        },
+        {
+          id: "j-future-tf",
+          journal_no: "JV-TF-20261225-9999",
+          description: "[KELUAR | Transfer | Belanja Bahan] Transfer Supplier Baru",
+          debit_account: "Beban Belanja Bahan",
+          credit_account: "Bank / Transfer",
+          source_type: "expense_other",
+          created_at: "2026-12-25T03:00:00.000Z",
+        },
+      ],
+      cutoffIso
+    );
+
+    assert.equal(updates.length, 3);
+    assert.deepEqual(updates[0], {
+      id: "j-in",
+      journalNo: "JV-IN-20261225-6108",
+      description: "[MASUK | Tunai | Reservasi / Event] fsgfh",
+      debitAccount: "Kas Tunai",
+      creditAccount: "Pendapatan Lain-Lain",
+    });
+    assert.deepEqual(updates[1], {
+      id: "j-out",
+      journalNo: "JV-TF-20261225-6719",
+      description: "[KELUAR | Tunai | Operasional Bahan Bar] jfsdfh",
+      debitAccount: "Beban Operasional Bahan Bar",
+      creditAccount: "Kas Tunai",
+    });
+    assert.deepEqual(updates[2], {
+      id: "j-legacy",
+      journalNo: "JV-TF-20261202-5935",
+      description: "[KELUAR | Tunai | Operasional Bahan Bar] beli buku",
+      debitAccount: "Beban Operasional Bahan Bar",
+      creditAccount: "Kas Tunai",
+    });
   });
 });

@@ -837,3 +837,110 @@ export function computeFinancialStatements(
     },
   };
 }
+
+/**
+ * Batas waktu cut-off (09:00 WIB pada 25 Des 2026) untuk auto-konversi satu kali
+ * seluruh entri pembukuan lama yang masih berstatus Transfer sebelum pembaruan menjadi Kas Tunai.
+ */
+export const LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO = "2026-12-25T02:00:00.000Z";
+export const LEGACY_TRANSFER_AUDIT_ACTION = "bookkeeping.legacy_tf_merged";
+
+export interface LegacyBookkeepingJournalCandidate {
+  id: string;
+  journal_no: string;
+  description: string;
+  debit_account: string;
+  credit_account: string;
+  source_type: AccountingJournalSourceType;
+  created_at: string;
+}
+
+export interface LegacyBookkeepingCashUpdate {
+  id: string;
+  journalNo: string;
+  description: string;
+  debitAccount: string;
+  creditAccount: string;
+}
+
+/**
+ * Menyusun daftar pembaruan idempoten untuk mengonversi entri pembukuan manual lama
+ * (sebelum cut-off dan masih berstatus Transfer) menjadi Kas Tunai agar otomatis ter-merge
+ * ke Pemasukan/Pengeluaran Kas Shift tanpa mengubah entri Transfer yang dibuat setelah pembaruan.
+ */
+export function buildLegacyTransferToCashUpdates(
+  rows: ReadonlyArray<LegacyBookkeepingJournalCandidate>,
+  cutoffIso: string = LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO
+): LegacyBookkeepingCashUpdate[] {
+  const cutoffMs = Date.parse(cutoffIso);
+  const updates: LegacyBookkeepingCashUpdate[] = [];
+
+  for (const row of rows) {
+    if (
+      !isEditableManualJournal({
+        journal_no: row.journal_no,
+        source_type: row.source_type,
+      })
+    ) {
+      continue;
+    }
+
+    if (Number.isFinite(cutoffMs)) {
+      const createdMs = Date.parse(String(row.created_at ?? ""));
+      if (!Number.isFinite(createdMs) || createdMs > cutoffMs) {
+        continue;
+      }
+    }
+
+    const parsed = parseBookkeepingDescription({
+      rawDescription: row.description,
+      sourceType: row.source_type,
+      debitAccount: row.debit_account,
+      creditAccount: row.credit_account,
+    });
+
+    if (parsed.method !== "transfer") {
+      continue;
+    }
+
+    const fallbackAccounts = mapBookkeepingEntryToAccounting({
+      direction: parsed.direction,
+      method: "cash",
+      category: parsed.category,
+    });
+    const isIncomeSide =
+      parsed.direction === "income" || parsed.direction === "capital";
+
+    const nextDescription = formatBookkeepingDescription({
+      direction: parsed.direction,
+      method: "cash",
+      category: parsed.category,
+      description: parsed.description,
+    });
+
+    const rawDebit = String(row.debit_account ?? "").trim();
+    const rawCredit = String(row.credit_account ?? "").trim();
+
+    const debitAccount = isIncomeSide
+      ? "Kas Tunai"
+      : rawDebit && !rawDebit.toLowerCase().includes("bank")
+        ? rawDebit
+        : fallbackAccounts.debitAccount;
+
+    const creditAccount = isIncomeSide
+      ? rawCredit && !rawCredit.toLowerCase().includes("bank")
+        ? rawCredit
+        : fallbackAccounts.creditAccount
+      : "Kas Tunai";
+
+    updates.push({
+      id: row.id,
+      journalNo: row.journal_no,
+      description: nextDescription,
+      debitAccount,
+      creditAccount,
+    });
+  }
+
+  return updates;
+}

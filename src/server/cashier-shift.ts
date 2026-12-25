@@ -6,6 +6,9 @@ import { headers } from "next/headers";
 import { z } from "zod";
 import { formatProductNameWithAddons } from "@/lib/addons";
 import {
+  LEGACY_TRANSFER_AUDIT_ACTION,
+  LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO,
+  buildLegacyTransferToCashUpdates,
   formatBookkeepingDescription,
   isEditableManualJournal,
   mapBookkeepingEntryToAccounting,
@@ -13,6 +16,7 @@ import {
   type BookkeepingDirection,
   type BookkeepingEntryView,
   type BookkeepingMethod,
+  type LegacyBookkeepingJournalCandidate,
 } from "@/lib/bookkeeping";
 import { parseWibDateRange, toWibDateString } from "@/lib/datetime";
 import { roundStockQty } from "@/lib/central-warehouse";
@@ -1300,6 +1304,14 @@ export async function getShiftClosingWorkspaceData(options?: {
   );
   const cashAdjustmentRange = { ...defaultRange };
 
+  // Auto-konversi satu kali entri Pembukuan lama (Transfer sebelum pembaruan) -> Kas Tunai
+  await syncLegacyTransferBookkeepingToCashInternal({
+    admin,
+    outletId: staff.outletId,
+    actorUserId: staff.userId,
+    actorRole: staff.role,
+  });
+
   const [
     outletRes,
     profilesRes,
@@ -1532,6 +1544,13 @@ export async function getShiftClosingHistoryByRangeAction(rawInput: {
 
   const staff = await requireStaffRole(["owner", "cashier"]);
   const admin = createSupabaseAdminClient();
+
+  await syncLegacyTransferBookkeepingToCashInternal({
+    admin,
+    outletId: staff.outletId,
+    actorUserId: staff.userId,
+    actorRole: staff.role,
+  });
 
   const res = await fetchSavedShiftClosingReportsInRange(
     admin,
@@ -3111,6 +3130,132 @@ export async function syncHistoricalShiftJournalsAction(): Promise<
         ? `${result.insertedCount} jurnal kas shift lama berhasil disinkronkan ke Laporan Keuangan.`
         : "Seluruh jurnal kas shift sudah sinkron dengan Laporan Keuangan.",
   };
+}
+
+/**
+ * Auto-konversi satu kali per cabang: mengubah seluruh entri Pembukuan manual lama
+ * yang masih berstatus Transfer (sebelum cut-off pembaruan) menjadi Kas Tunai agar
+ * otomatis ter-merge ke Pemasukan/Pengeluaran Kas Shift tanpa perlu edit manual,
+ * dengan sentinel audit_logs agar transaksi Transfer baru setelah ini tetap aman.
+ */
+export async function syncLegacyTransferBookkeepingToCashInternal(params: {
+  admin?: ReturnType<typeof createSupabaseAdminClient>;
+  outletId: string;
+  actorUserId: string;
+  actorRole?: string;
+}): Promise<{ convertedCount: number }> {
+  const admin = params.admin ?? createSupabaseAdminClient();
+
+  const { data: sentinelRows, error: sentinelErr } = await admin
+    .from("audit_logs")
+    .select("id")
+    .eq("outlet_id", params.outletId)
+    .eq("action", LEGACY_TRANSFER_AUDIT_ACTION)
+    .limit(1);
+
+  if (sentinelErr || (sentinelRows && sentinelRows.length > 0)) {
+    return { convertedCount: 0 };
+  }
+
+  const { data: candidateRows, error: fetchErr } = await admin
+    .from("accounting_journals")
+    .select(
+      "id, journal_no, description, debit_account, credit_account, source_type, created_at"
+    )
+    .eq("outlet_id", params.outletId)
+    .in("source_type", [
+      "other_income",
+      "expense_salary",
+      "expense_rent",
+      "expense_utility",
+      "expense_other",
+      "asset_purchase",
+      "owner_capital",
+      "manual",
+    ])
+    .lte("created_at", LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO)
+    .order("created_at", { ascending: true })
+    .limit(5000);
+
+  if (fetchErr) {
+    return { convertedCount: 0 };
+  }
+
+  const normalizedCandidates: LegacyBookkeepingJournalCandidate[] = (
+    (candidateRows ?? []) as Array<Record<string, unknown>>
+  ).map((r) => ({
+    id: String(r.id ?? ""),
+    journal_no: String(r.journal_no ?? ""),
+    description: String(r.description ?? ""),
+    debit_account: String(r.debit_account ?? ""),
+    credit_account: String(r.credit_account ?? ""),
+    source_type: String(
+      r.source_type ?? "manual"
+    ) as AccountingJournalSourceType,
+    created_at: String(r.created_at ?? ""),
+  }));
+
+  const updates = buildLegacyTransferToCashUpdates(
+    normalizedCandidates,
+    LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO
+  );
+
+  let convertedCount = 0;
+  if (updates.length > 0) {
+    await admin.rpc("set_audit_context", {
+      p_user_id: params.actorUserId,
+      p_role: params.actorRole ?? "cashier",
+      p_device: "system-backfill",
+      p_ip: "127.0.0.1",
+      p_reason: `Auto-konversi satu kali ${updates.length} entri Pembukuan Transfer lama menjadi Kas Tunai`,
+    });
+
+    for (let i = 0; i < updates.length; i += 10) {
+      const batch = updates.slice(i, i + 10);
+      const results = await Promise.all(
+        batch.map((upd) =>
+          admin
+            .from("accounting_journals")
+            .update({
+              description: upd.description,
+              debit_account: upd.debitAccount,
+              credit_account: upd.creditAccount,
+            })
+            .eq("id", upd.id)
+            .eq("outlet_id", params.outletId)
+        )
+      );
+      for (const r of results) {
+        if (!r.error) convertedCount += 1;
+      }
+    }
+  }
+
+  if (convertedCount < updates.length) {
+    return { convertedCount };
+  }
+
+  await admin.from("audit_logs").insert({
+    outlet_id: params.outletId,
+    user_id: params.actorUserId,
+    role: params.actorRole ?? "cashier",
+    device: "system-backfill",
+    ip: "127.0.0.1",
+    action: LEGACY_TRANSFER_AUDIT_ACTION,
+    entity: "accounting_journals",
+    entity_id: params.outletId,
+    before: null,
+    after: {
+      cutoffIso: LEGACY_TRANSFER_TO_CASH_CUTOFF_ISO,
+      convertedCount,
+      convertedJournalNos: updates.map((u) => u.journalNo),
+    } as unknown as Record<string, unknown>,
+    reason: `Auto-konversi ${convertedCount} entri Pembukuan Transfer lama -> Kas Tunai (Closing Shift merge)`,
+    prev_hash: "",
+    hash: "",
+  });
+
+  return { convertedCount };
 }
 
 

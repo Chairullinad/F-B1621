@@ -876,4 +876,65 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(merged.combinedExpenseTotal, 40000);
     assert.equal(merged.combinedExpenseCategorySummary.length, 2);
   });
+
+  it("memindahkan snapshot Transfer lama pada riwayat laporan tertutup ke Kas Tunai saat jurnal sudah terkonversi", () => {
+    const oldReport = {
+      reportNo: "SHIFT-20261224-8023",
+      shiftStartIso: "2026-12-23T17:00:00.000Z",
+      shiftEndIso: "2026-12-24T15:56:00.000Z",
+      closedAtIso: "2026-12-24T15:56:00.000Z",
+      openingCash: 100000,
+      actualClosingCash: 500000,
+      expectedClosingCash: 500000,
+      cashDifference: 0,
+      incomes: [],
+      expenses: [],
+      totalBookkeepingCashIn: 0,
+      totalBookkeepingCashOut: 0,
+      bookkeepingCashInEntries: [],
+      bookkeepingCashOutEntries: [],
+      transferIncomeEntries: [],
+      transferBookkeepingEntries: [
+        {
+          id: "tf-old-1",
+          journalNo: "JV-TF-20261224-5935",
+          entryDate: "2026-12-24",
+          category: "Operasional Bahan Bar",
+          description: "beli buku",
+          amount: 100000,
+          createdAt: "2026-12-24T08:00:00.000Z",
+          actorName: "Kasir Latte",
+        },
+      ],
+      metrics: {
+        cashRevenue: 400000,
+        cashRefundTotal: 0,
+      },
+    };
+
+    const reconciled = reconcileClosedShiftReportsWithBookkeeping(
+      [oldReport],
+      [
+        {
+          id: "tf-old-1",
+          journalNo: "JV-TF-20261224-5935",
+          entryDate: "2026-12-24",
+          direction: "expense",
+          method: "cash",
+          category: "Operasional Bahan Bar",
+          description: "beli buku",
+          amount: 100000,
+          createdAt: "2026-12-24T08:00:00.000Z",
+          actorName: "Kasir Latte",
+        },
+      ]
+    );
+
+    assert.equal(reconciled[0]?.transferBookkeepingEntries?.length, 0);
+    assert.equal(reconciled[0]?.bookkeepingCashOutEntries?.length, 1);
+    assert.equal(reconciled[0]?.totalBookkeepingCashOut, 100000);
+    // 100.000 + 400.000 - 100.000 = 400.000
+    assert.equal(reconciled[0]?.expectedClosingCash, 400000);
+    assert.equal(reconciled[0]?.cashDifference, 100000);
+  });
 });
