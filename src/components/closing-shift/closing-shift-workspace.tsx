@@ -2963,7 +2963,7 @@ export function ClosingShiftWorkspace({
                       : "text-slate-600 dark:text-slate-300"
                   }`}
                 >
-                  Transfer
+                  Transfer (Non-Laci)
                 </button>
                 <button
                   type="button"
@@ -2974,7 +2974,7 @@ export function ClosingShiftWorkspace({
                       : "text-slate-600 dark:text-slate-300"
                   }`}
                 >
-                  Kas Tunai
+                  Kas Tunai (Laci Shift)
                 </button>
               </div>
             </div>
@@ -3140,8 +3140,8 @@ export function ClosingShiftWorkspace({
                                   }
                                   className="min-h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs"
                                 >
-                                  <option value="transfer">Transfer</option>
-                                  <option value="cash">Kas Tunai</option>
+                                  <option value="transfer">Transfer (Non-Laci)</option>
+                                  <option value="cash">Kas Tunai (Laci Shift)</option>
                                 </select>
                                 <button
                                   type="button"
@@ -3242,8 +3242,17 @@ export function ClosingShiftWorkspace({
                                     ? "Modal"
                                     : "Keluar"}
                               </span>
-                              <Badge variant="outline" className="text-[10px]">
-                                {entry.method === "cash" ? "Tunai" : "Transfer"}
+                              <Badge
+                                variant="outline"
+                                className={`text-[10px] ${
+                                  entry.method === "cash"
+                                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                    : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                                }`}
+                              >
+                                {entry.method === "cash"
+                                  ? "Kas Tunai • Laci Shift"
+                                  : "Transfer • Non-Laci"}
                               </Badge>
                               <Badge variant="secondary" className="text-[11px]">
                                 {entry.category}

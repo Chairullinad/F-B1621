@@ -79,20 +79,13 @@ function BusinessTipsStockTable({
               >
                 Saran Stok Harian
               </th>
-              <th
-                className={`${
-                  compact ? "py-2.5 px-3" : "py-2.5 px-3.5"
-                } text-right whitespace-nowrap`}
-              >
-                Saran Stok Mingguan
-              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-medium">
             {products.length === 0 ? (
               <tr>
                 <td
-                  colSpan={3}
+                  colSpan={2}
                   className={`${
                     compact ? "py-5 px-3" : "py-6 px-3.5"
                   } text-center text-xs text-slate-400 dark:text-slate-500 italic`}
@@ -128,13 +121,6 @@ function BusinessTipsStockTable({
                     } text-right font-extrabold tabular-nums text-sky-700 dark:text-sky-400`}
                   >
                     {p.dailySuggestedStock}
-                  </td>
-                  <td
-                    className={`${
-                      compact ? "py-2 px-3" : "py-2.5 px-3.5"
-                    } text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100`}
-                  >
-                    {p.weeklySuggestedStock}
                   </td>
                 </tr>
               ))
@@ -537,53 +523,63 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
       </div>
 
       {/* Ringkasan Pembukuan Uang Masuk, Uang Keluar & Total Gabungan Sinkron */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+        {/* Uang Masuk (Pembukuan Non-POS) */}
+        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               Uang Masuk (Pembukuan Non-POS)
-            </p>
-            <p className="mt-1 text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
-              + {formatRupiah(data.bookkeepingSummary.otherIncome)}
-            </p>
+            </span>
+            <Link
+              href="/closing-shift/pembukuan-masuk"
+              className="shrink-0 rounded-md px-2 py-0.5 text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+            >
+              Input &rarr;
+            </Link>
           </div>
-          <Link
-            href="/closing-shift/pembukuan-masuk"
-            className="shrink-0 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50"
-          >
-            Input &rarr;
-          </Link>
+          <div className="mt-3 text-xl sm:text-2xl lg:text-3xl font-extrabold text-emerald-700 dark:text-emerald-400 tracking-tight">
+            + {formatRupiah(data.bookkeepingSummary.otherIncome)}
+          </div>
         </div>
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
-            Total Pendapatan Gabungan (POS + Non-POS)
-          </p>
-          <p className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">
+
+        {/* Total Pendapatan Gabungan (POS + Non-POS) */}
+        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Total Pendapatan Gabungan
+            </span>
+            <span className="shrink-0 rounded-md px-2 py-0.5 text-xs font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300">
+              POS + Non-POS
+            </span>
+          </div>
+          <div className="mt-3 text-xl sm:text-2xl lg:text-3xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
             {formatRupiah(data.bookkeepingSummary.combinedRevenue)}
-          </p>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
-              Uang Keluar (Pengeluaran &amp; Biaya)
-            </p>
-            <p className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-400">
-              - {formatRupiah(data.bookkeepingSummary.operatingExpenses)}
-            </p>
           </div>
-          <div className="flex flex-col gap-1 shrink-0">
-            <Link
-              href="/closing-shift/pembukuan-keluar"
-              className="rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-center text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-50"
-            >
-              Uang Keluar
-            </Link>
-            <Link
-              href="/dashboard/keuangan"
-              className="rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-center text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50"
-            >
-              Keuangan &rarr;
-            </Link>
+        </div>
+
+        {/* Uang Keluar (Pengeluaran & Biaya) */}
+        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Uang Keluar (Pengeluaran &amp; Biaya)
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Link
+                href="/closing-shift/pembukuan-keluar"
+                className="rounded-md px-2 py-0.5 text-xs font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60"
+              >
+                Input
+              </Link>
+              <Link
+                href="/dashboard/keuangan"
+                className="rounded-md px-2 py-0.5 text-xs font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60"
+              >
+                Keuangan &rarr;
+              </Link>
+            </div>
+          </div>
+          <div className="mt-3 text-xl sm:text-2xl lg:text-3xl font-extrabold text-rose-700 dark:text-rose-400 tracking-tight">
+            - {formatRupiah(data.bookkeepingSummary.operatingExpenses)}
           </div>
         </div>
       </div>
