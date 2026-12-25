@@ -892,6 +892,7 @@ export async function getEsbDashboardAnalytics(params?: {
         j.source_type === "expense_rent" ||
         j.source_type === "expense_utility" ||
         j.source_type === "expense_other" ||
+        j.source_type === "asset_purchase" ||
         j.source_type === "waste" ||
         j.source_type === "stock_out" ||
         ((j.source_type === "opname" || j.source_type === "central_opname") &&

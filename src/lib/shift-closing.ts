@@ -1520,6 +1520,95 @@ export function reconcileClosedShiftReportsWithBookkeeping<
   });
 }
 
+export interface MergedShiftCashAdjustments {
+  mergedIncomes: ShiftCashAdjustmentItem[];
+  mergedExpenses: ShiftCashAdjustmentItem[];
+  combinedIncomeCount: number;
+  combinedIncomeTotal: number;
+  combinedExpenseCount: number;
+  combinedExpenseTotal: number;
+  combinedExpenseCategorySummary: ShiftExpenseCategorySummary[];
+}
+
+/**
+ * Menggabungkan item Pemasukan Kas Shift + Pembukuan Uang Masuk Tunai (Laci)
+ * serta Pengeluaran Kas Shift + Pembukuan Uang Keluar Tunai (Laci) agar
+ * tampil utuh pada ringkasan Closing Shift, Preview Struk, dan Thermal ESC/POS.
+ */
+export function mergeShiftCashAdjustments(params: {
+  incomes: ReadonlyArray<ShiftCashAdjustmentItem>;
+  expenses: ReadonlyArray<ShiftCashAdjustmentItem>;
+  bookkeepingCashInEntries?: ReadonlyArray<{
+    id: string;
+    journalNo?: string;
+    category: string;
+    description: string;
+    amount: number;
+  }>;
+  bookkeepingCashOutEntries?: ReadonlyArray<{
+    id: string;
+    journalNo?: string;
+    category: string;
+    description: string;
+    amount: number;
+  }>;
+  totalIncomesOverride?: number;
+  totalExpensesOverride?: number;
+  totalBookkeepingCashInOverride?: number;
+  totalBookkeepingCashOutOverride?: number;
+}): MergedShiftCashAdjustments {
+  const bkCashIn = params.bookkeepingCashInEntries ?? [];
+  const bkCashOut = params.bookkeepingCashOutEntries ?? [];
+
+  const mergedIncomes: ShiftCashAdjustmentItem[] = [
+    ...params.incomes,
+    ...bkCashIn.map((entry) => ({
+      id: `bk-in-${entry.id}`,
+      category: entry.category,
+      itemName: entry.description,
+      qtyLabel: entry.journalNo ? entry.journalNo : "Tunai",
+      amount: Math.max(0, Math.round(Number(entry.amount ?? 0))),
+    })),
+  ];
+
+  const mergedExpenses: ShiftCashAdjustmentItem[] = [
+    ...params.expenses,
+    ...bkCashOut.map((entry) => ({
+      id: `bk-out-${entry.id}`,
+      category: entry.category || "Operasional Floor/Kasir",
+      itemName: entry.description,
+      qtyLabel: entry.journalNo ? entry.journalNo : "Tunai",
+      amount: Math.max(0, Math.round(Number(entry.amount ?? 0))),
+    })),
+  ];
+
+  const shiftInTotal =
+    params.totalIncomesOverride ??
+    params.incomes.reduce((sum, item) => sum + item.amount, 0);
+  const bkInTotal =
+    params.totalBookkeepingCashInOverride ??
+    bkCashIn.reduce((sum, item) => sum + item.amount, 0);
+
+  const shiftOutTotal =
+    params.totalExpensesOverride ??
+    params.expenses.reduce((sum, item) => sum + item.amount, 0);
+  const bkOutTotal =
+    params.totalBookkeepingCashOutOverride ??
+    bkCashOut.reduce((sum, item) => sum + item.amount, 0);
+
+  return {
+    mergedIncomes,
+    mergedExpenses,
+    combinedIncomeCount: mergedIncomes.length,
+    combinedIncomeTotal: shiftInTotal + bkInTotal,
+    combinedExpenseCount: mergedExpenses.length,
+    combinedExpenseTotal: shiftOutTotal + bkOutTotal,
+    combinedExpenseCategorySummary:
+      summarizeShiftExpensesByCategory(mergedExpenses),
+  };
+}
+
+
 
 
 

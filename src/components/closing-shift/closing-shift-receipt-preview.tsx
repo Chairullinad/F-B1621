@@ -4,9 +4,8 @@ import * as React from "react";
 import { formatDateTimeWIB, formatTimeWIB } from "@/lib/datetime";
 import { formatRupiah } from "@/lib/money";
 import {
-  summarizeShiftExpensesByCategory,
+  mergeShiftCashAdjustments,
   type ShiftCashAdjustmentItem,
-  type ShiftExpenseCategorySummary,
   type TransferBookkeepingEntryView,
 } from "@/lib/shift-closing";
 import type { ShiftTransactionMetrics } from "@/server/cashier-shift";
@@ -62,19 +61,26 @@ export function ClosingShiftReceiptPreview({
   transferEntries,
   metrics,
 }: ClosingShiftReceiptPreviewProps) {
-  const expenseCategorySummary: ShiftExpenseCategorySummary[] = React.useMemo(
-    () => summarizeShiftExpensesByCategory(expenses),
-    [expenses]
+  const mergedCash = React.useMemo(
+    () =>
+      mergeShiftCashAdjustments({
+        incomes,
+        expenses,
+        bookkeepingCashInEntries,
+        bookkeepingCashOutEntries,
+        totalIncomesOverride: totalIncomes,
+        totalExpensesOverride: totalExpenses,
+      }),
+    [
+      incomes,
+      expenses,
+      bookkeepingCashInEntries,
+      bookkeepingCashOutEntries,
+      totalIncomes,
+      totalExpenses,
+    ]
   );
 
-  const totalBookkeepingCashIn = React.useMemo(
-    () => bookkeepingCashInEntries.reduce((sum, item) => sum + item.amount, 0),
-    [bookkeepingCashInEntries]
-  );
-  const totalBookkeepingCashOut = React.useMemo(
-    () => bookkeepingCashOutEntries.reduce((sum, item) => sum + item.amount, 0),
-    [bookkeepingCashOutEntries]
-  );
   const totalTransferIncomes = React.useMemo(
     () => transferIncomeEntries.reduce((sum, item) => sum + item.amount, 0),
     [transferIncomeEntries]
@@ -137,17 +143,9 @@ export function ClosingShiftReceiptPreview({
           <span>{formatRupiah(metrics.cashRevenue)}</span>
         </div>
         <div className="flex justify-between">
-          <span>(+) Pemasukan Kas Shift ({incomes.length}x):</span>
-          <span>{formatRupiah(totalIncomes)}</span>
+          <span>(+) Pemasukan Kas Shift ({mergedCash.combinedIncomeCount}x):</span>
+          <span>{formatRupiah(mergedCash.combinedIncomeTotal)}</span>
         </div>
-        {bookkeepingCashInEntries.length > 0 && (
-          <div className="flex justify-between">
-            <span>
-              (+) Pembukuan Masuk Tunai ({bookkeepingCashInEntries.length}x):
-            </span>
-            <span>+{formatRupiah(totalBookkeepingCashIn)}</span>
-          </div>
-        )}
         <div className="flex justify-between">
           <span>(i) Bayar QRIS ({metrics.qrisOrderCount}x):</span>
           <span>{formatRupiah(metrics.qrisRevenue)}</span>
@@ -168,17 +166,9 @@ export function ClosingShiftReceiptPreview({
           </div>
         )}
         <div className="flex justify-between">
-          <span>(-) Pengeluaran Shift ({expenses.length}x):</span>
-          <span>-{formatRupiah(totalExpenses)}</span>
+          <span>(-) Pengeluaran Shift ({mergedCash.combinedExpenseCount}x):</span>
+          <span>-{formatRupiah(mergedCash.combinedExpenseTotal)}</span>
         </div>
-        {bookkeepingCashOutEntries.length > 0 && (
-          <div className="flex justify-between">
-            <span>
-              (-) Pembukuan Keluar Tunai ({bookkeepingCashOutEntries.length}x):
-            </span>
-            <span>-{formatRupiah(totalBookkeepingCashOut)}</span>
-          </div>
-        )}
         {transferEntries.length > 0 && (
           <div className="flex justify-between">
             <span>(i) Pengeluaran TF (Non-Laci):</span>
@@ -254,45 +244,52 @@ export function ClosingShiftReceiptPreview({
         )}
       </div>
 
-      {/* BAGIAN C: RINCIAN PEMASUKAN KAS SHIFT */}
+      {/* BAGIAN C: RINCIAN PEMASUKAN KAS SHIFT (TERMASUK PEMBUKUAN UANG MASUK TUNAI) */}
       <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
         <p className="font-black uppercase underline">
-          C. PEMASUKAN KAS DI SHIFT INI ({incomes.length})
+          C. PEMASUKAN KAS DI SHIFT INI ({mergedCash.combinedIncomeCount})
         </p>
-        {incomes.length === 0 ? (
+        {mergedCash.mergedIncomes.length === 0 ? (
           <p className="text-[10px] italic">
             Tidak ada pemasukan kas tambahan di shift ini.
           </p>
         ) : (
           <>
-            {incomes.map((inc, idx) => (
-              <div key={inc.id} className="flex justify-between">
-                <span>
-                  {idx + 1}. {inc.itemName} ({inc.qtyLabel})
-                </span>
-                <span>+{formatRupiah(inc.amount)}</span>
+            {mergedCash.mergedIncomes.map((inc, idx) => (
+              <div key={inc.id} className="space-y-0.5">
+                <div className="flex justify-between">
+                  <span>
+                    {idx + 1}. {inc.itemName} ({inc.qtyLabel})
+                  </span>
+                  <span>+{formatRupiah(inc.amount)}</span>
+                </div>
+                {inc.category && (
+                  <div className="pl-3 text-[10px] text-zinc-700">
+                    Kategori: {inc.category}
+                  </div>
+                )}
               </div>
             ))}
             <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
               <span>Total Pemasukan Kas Shift:</span>
-              <span>+{formatRupiah(totalIncomes)}</span>
+              <span>+{formatRupiah(mergedCash.combinedIncomeTotal)}</span>
             </div>
           </>
         )}
       </div>
 
-      {/* BAGIAN D: RINCIAN PENGELUARAN SHIFT */}
+      {/* BAGIAN D: RINCIAN PENGELUARAN SHIFT (TERMASUK PEMBUKUAN UANG KELUAR TUNAI) */}
       <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
         <p className="font-black uppercase underline">
-          D. PENGELUARAN DI SHIFT INI ({expenses.length})
+          D. PENGELUARAN DI SHIFT INI ({mergedCash.combinedExpenseCount})
         </p>
-        {expenses.length === 0 ? (
+        {mergedCash.mergedExpenses.length === 0 ? (
           <p className="text-[10px] italic">
             Tidak ada pengeluaran kas di shift ini.
           </p>
         ) : (
           <>
-            {expenses.map((exp, idx) => (
+            {mergedCash.mergedExpenses.map((exp, idx) => (
               <div key={exp.id} className="space-y-0.5">
                 <div className="flex justify-between">
                   <span>
@@ -307,10 +304,10 @@ export function ClosingShiftReceiptPreview({
                 )}
               </div>
             ))}
-            {expenseCategorySummary.length > 0 && (
+            {mergedCash.combinedExpenseCategorySummary.length > 0 && (
               <div className="mt-1 border-t border-dotted border-black pt-1 text-[10px]">
                 <p className="font-bold">Rekap per Kategori:</p>
-                {expenseCategorySummary.map((cat) => (
+                {mergedCash.combinedExpenseCategorySummary.map((cat) => (
                   <div key={cat.category} className="flex justify-between">
                     <span>
                       - {cat.category} ({cat.count}x)
@@ -322,34 +319,18 @@ export function ClosingShiftReceiptPreview({
             )}
             <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
               <span>Total Pengeluaran Shift:</span>
-              <span>{formatRupiah(totalExpenses)}</span>
+              <span>{formatRupiah(mergedCash.combinedExpenseTotal)}</span>
             </div>
           </>
         )}
       </div>
 
-      {/* RINCIAN PEMBUKUAN UANG MASUK / EVENT & PENGELUARAN TUNAI */}
-      {(bookkeepingCashInEntries.length > 0 ||
-        transferIncomeEntries.length > 0) && (
+      {/* INFO TERPISAH: PEMBUKUAN UANG MASUK TRANSFER / EVENT NON-LACI */}
+      {transferIncomeEntries.length > 0 && (
         <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
           <p className="font-black uppercase underline">
-            PEMBUKUAN UANG MASUK / EVENT (
-            {bookkeepingCashInEntries.length + transferIncomeEntries.length})
+            PEMBUKUAN UANG MASUK TF — NON-LACI ({transferIncomeEntries.length})
           </p>
-          {bookkeepingCashInEntries.map((entry, idx) => (
-            <div key={entry.id} className="space-y-0.5">
-              <div className="flex justify-between">
-                <span>
-                  {idx + 1}. [TUNAI LACI] {entry.description}
-                </span>
-                <span>+{formatRupiah(entry.amount)}</span>
-              </div>
-              <div className="pl-3 text-[10px] text-zinc-700">
-                [{entry.category}]
-                {entry.journalNo ? ` • ${entry.journalNo}` : ""}
-              </div>
-            </div>
-          ))}
           {transferIncomeEntries.map((entry, idx) => (
             <div key={entry.id} className="space-y-0.5">
               <div className="flex justify-between">
@@ -365,36 +346,8 @@ export function ClosingShiftReceiptPreview({
             </div>
           ))}
           <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
-            <span>Total Uang Masuk / Event:</span>
-            <span>
-              {formatRupiah(totalBookkeepingCashIn + totalTransferIncomes)}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {bookkeepingCashOutEntries.length > 0 && (
-        <div className="space-y-1 border-b border-dashed border-black py-2.5 text-[11px]">
-          <p className="font-black uppercase underline">
-            PEMBUKUAN KELUAR TUNAI — LACI ({bookkeepingCashOutEntries.length})
-          </p>
-          {bookkeepingCashOutEntries.map((entry, idx) => (
-            <div key={entry.id} className="space-y-0.5">
-              <div className="flex justify-between">
-                <span>
-                  {idx + 1}. {entry.description}
-                </span>
-                <span>-{formatRupiah(entry.amount)}</span>
-              </div>
-              <div className="pl-3 text-[10px] text-zinc-700">
-                [{entry.category}]
-                {entry.journalNo ? ` • ${entry.journalNo}` : ""}
-              </div>
-            </div>
-          ))}
-          <div className="flex justify-between border-t border-dotted border-black pt-1 font-bold">
-            <span>Total Pembukuan Keluar Tunai:</span>
-            <span>-{formatRupiah(totalBookkeepingCashOut)}</span>
+            <span>Total Uang Masuk TF (Non-Laci):</span>
+            <span>{formatRupiah(totalTransferIncomes)}</span>
           </div>
         </div>
       )}

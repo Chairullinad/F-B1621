@@ -1,7 +1,7 @@
 import { formatDateTimeWIB } from "./datetime.ts";
 import { formatRupiah } from "./money.ts";
 import {
-  summarizeShiftExpensesByCategory,
+  mergeShiftCashAdjustments,
   type ShiftCashAdjustmentItem,
 } from "./shift-closing.ts";
 import type {
@@ -1002,6 +1002,32 @@ export function buildShiftClosingEscPosBytes(
       align: "center",
     });
   }
+  const bkCashInEntries = input.bookkeepingCashInEntries ?? [];
+  const bkCashOutEntries = input.bookkeepingCashOutEntries ?? [];
+  const escPosTfInEntries = input.transferIncomeEntries ?? [];
+  const escPosTfEntries = input.transferBookkeepingEntries ?? [];
+
+  const mergedCash = mergeShiftCashAdjustments({
+    incomes: input.incomes,
+    expenses: input.expenses,
+    bookkeepingCashInEntries: bkCashInEntries.map((e, i) => ({
+      id: `cash-in-${i}`,
+      category: e.category,
+      description: e.description,
+      amount: e.amount,
+    })),
+    bookkeepingCashOutEntries: bkCashOutEntries.map((e, i) => ({
+      id: `cash-out-${i}`,
+      category: e.category,
+      description: e.description,
+      amount: e.amount,
+    })),
+    totalIncomesOverride: input.totalIncomes,
+    totalExpensesOverride: input.totalExpenses,
+    totalBookkeepingCashInOverride: input.totalBookkeepingCashIn,
+    totalBookkeepingCashOutOverride: input.totalBookkeepingCashOut,
+  });
+
   builder
     .appendWrappedLines("STRUK LAPORAN TUTUPAN SHIFT", width, {
       align: "center",
@@ -1018,22 +1044,10 @@ export function buildShiftClosingEscPosBytes(
     .appendColumns("Kas Awal", formatRupiah(input.openingCash), width)
     .appendColumns("(+) Tunai Order", formatRupiah(input.cashRevenue), width)
     .appendColumns(
-      `(+) Kas Masuk (${input.incomes.length}x)`,
-      formatRupiah(input.totalIncomes),
+      `(+) Kas Masuk (${mergedCash.combinedIncomeCount}x)`,
+      formatRupiah(mergedCash.combinedIncomeTotal),
       width
     );
-
-  const bkCashInEntries = input.bookkeepingCashInEntries ?? [];
-  const totalBkCashIn =
-    input.totalBookkeepingCashIn ??
-    bkCashInEntries.reduce((sum, entry) => sum + entry.amount, 0);
-  if (totalBkCashIn > 0 || bkCashInEntries.length > 0) {
-    builder.appendColumns(
-      `(+) Pembukuan Tunai (${bkCashInEntries.length}x)`,
-      formatRupiah(totalBkCashIn),
-      width
-    );
-  }
 
   builder.appendColumns(
     "(i) QRIS (Non-Laci)",
@@ -1041,7 +1055,6 @@ export function buildShiftClosingEscPosBytes(
     width
   );
 
-  const escPosTfInEntries = input.transferIncomeEntries ?? [];
   if (escPosTfInEntries.length > 0) {
     const escPosTfInTotal = escPosTfInEntries.reduce(
       (sum, entry) => sum + entry.amount,
@@ -1063,24 +1076,11 @@ export function buildShiftClosingEscPosBytes(
   }
 
   builder.appendColumns(
-    `(-) Pengeluaran (${input.expenses.length}x)`,
-    `-${formatRupiah(input.totalExpenses)}`,
+    `(-) Pengeluaran (${mergedCash.combinedExpenseCount}x)`,
+    `-${formatRupiah(mergedCash.combinedExpenseTotal)}`,
     width
   );
 
-  const bkCashOutEntries = input.bookkeepingCashOutEntries ?? [];
-  const totalBkCashOut =
-    input.totalBookkeepingCashOut ??
-    bkCashOutEntries.reduce((sum, entry) => sum + entry.amount, 0);
-  if (totalBkCashOut > 0 || bkCashOutEntries.length > 0) {
-    builder.appendColumns(
-      `(-) Keluar Tunai (${bkCashOutEntries.length}x)`,
-      `-${formatRupiah(totalBkCashOut)}`,
-      width
-    );
-  }
-
-  const escPosTfEntries = input.transferBookkeepingEntries ?? [];
   if (escPosTfEntries.length > 0) {
     const escPosTfTotal = escPosTfEntries.reduce(
       (sum, entry) => sum + entry.amount,
@@ -1127,10 +1127,10 @@ export function buildShiftClosingEscPosBytes(
     );
   }
 
-  if (input.incomes.length > 0) {
+  if (mergedCash.mergedIncomes.length > 0) {
     builder.appendDivider("-", width);
     builder.appendWrappedLines("PEMASUKAN KAS SHIFT:", width, { bold: true });
-    input.incomes.forEach((inc, idx) => {
+    mergedCash.mergedIncomes.forEach((inc, idx) => {
       builder.appendColumns(
         `${idx + 1}. ${inc.itemName} (${inc.qtyLabel})`,
         `+${formatRupiah(inc.amount)}`,
@@ -1139,10 +1139,10 @@ export function buildShiftClosingEscPosBytes(
     });
   }
 
-  if (input.expenses.length > 0) {
+  if (mergedCash.mergedExpenses.length > 0) {
     builder.appendDivider("-", width);
     builder.appendWrappedLines("PENGELUARAN KAS SHIFT:", width, { bold: true });
-    input.expenses.forEach((exp, idx) => {
+    mergedCash.mergedExpenses.forEach((exp, idx) => {
       builder.appendColumns(
         `${idx + 1}. ${exp.itemName} (${exp.qtyLabel})`,
         `-${formatRupiah(exp.amount)}`,
@@ -1152,7 +1152,7 @@ export function buildShiftClosingEscPosBytes(
         builder.appendWrappedLines(`   [${exp.category.trim()}]`, width);
       }
     });
-    const categorySummaries = summarizeShiftExpensesByCategory(input.expenses);
+    const categorySummaries = mergedCash.combinedExpenseCategorySummary;
     if (categorySummaries.length > 0) {
       builder.appendWrappedLines("Rekap Kategori:", width, { bold: true });
       categorySummaries.forEach((cat) => {
@@ -1165,42 +1165,15 @@ export function buildShiftClosingEscPosBytes(
     }
   }
 
-  if (bkCashInEntries.length > 0 || escPosTfInEntries.length > 0) {
+  if (escPosTfInEntries.length > 0) {
     builder.appendDivider("-", width);
-    builder.appendWrappedLines("PEMBUKUAN UANG MASUK / EVENT:", width, {
+    builder.appendWrappedLines("INFO PEMBUKUAN MASUK TF (NON-LACI):", width, {
       bold: true,
-    });
-    bkCashInEntries.forEach((entry, idx) => {
-      builder.appendColumns(
-        `${idx + 1}. [TUNAI] ${entry.description}`,
-        `+${formatRupiah(entry.amount)}`,
-        width
-      );
-      if (entry.category?.trim()) {
-        builder.appendWrappedLines(`   [${entry.category.trim()}]`, width);
-      }
     });
     escPosTfInEntries.forEach((entry, idx) => {
       builder.appendColumns(
         `${idx + 1}. [TF NON-LACI] ${entry.description}`,
         formatRupiah(entry.amount),
-        width
-      );
-      if (entry.category?.trim()) {
-        builder.appendWrappedLines(`   [${entry.category.trim()}]`, width);
-      }
-    });
-  }
-
-  if (bkCashOutEntries.length > 0) {
-    builder.appendDivider("-", width);
-    builder.appendWrappedLines("PEMBUKUAN KELUAR TUNAI (LACI):", width, {
-      bold: true,
-    });
-    bkCashOutEntries.forEach((entry, idx) => {
-      builder.appendColumns(
-        `${idx + 1}. ${entry.description}`,
-        `-${formatRupiah(entry.amount)}`,
         width
       );
       if (entry.category?.trim()) {

@@ -17,6 +17,7 @@ import {
   isValidExpenseCategoryName,
   isValidShiftExpenseCategory,
   mapShiftExpenseCategoryToAccounting,
+  mergeShiftCashAdjustments,
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   pickCashierPrinterStation,
@@ -837,5 +838,42 @@ describe("src/lib/shift-closing.ts", () => {
     const twice = reconcileClosedShiftReportsWithBookkeeping(reconciled, entries);
     assert.equal(twice[0]?.totalBookkeepingCashOut, 37000);
     assert.equal(twice[0]?.bookkeepingCashOutEntries?.length, 2);
+
+    // Pastikan pembukuan Tunai digabung rapi ke Pemasukan Shift & Pengeluaran Shift
+    const merged = mergeShiftCashAdjustments({
+      incomes: [{ id: "in-1", itemName: "Modal Receh", qtyLabel: "1x", amount: 50000 }],
+      expenses: [
+        {
+          id: "ex-1",
+          category: "Operasional Floor/Kasir",
+          itemName: "Plastik",
+          qtyLabel: "1 pack",
+          amount: 15000,
+        },
+      ],
+      bookkeepingCashInEntries: [
+        {
+          id: "bk-in-1",
+          journalNo: "JV-IN-001",
+          category: "Reservasi / Event",
+          description: "DP Meja",
+          amount: 100000,
+        },
+      ],
+      bookkeepingCashOutEntries: [
+        {
+          id: "bk-out-1",
+          journalNo: "JV-OUT-001",
+          category: "Operasional Cafe",
+          description: "Pel Lantai",
+          amount: 25000,
+        },
+      ],
+    });
+    assert.equal(merged.combinedIncomeCount, 2);
+    assert.equal(merged.combinedIncomeTotal, 150000);
+    assert.equal(merged.combinedExpenseCount, 2);
+    assert.equal(merged.combinedExpenseTotal, 40000);
+    assert.equal(merged.combinedExpenseCategorySummary.length, 2);
   });
 });

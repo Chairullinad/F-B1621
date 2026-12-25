@@ -278,7 +278,7 @@ export function ClosingShiftWorkspace({
     activeView === "pembukuan-masuk" ? "income" : "expense"
   );
   const [newBkMethod, setNewBkMethod] =
-    React.useState<BookkeepingMethod>("transfer");
+    React.useState<BookkeepingMethod>("cash");
   const [isShiftOpen, setIsShiftOpen] = React.useState<boolean>(
     initialData.outlet.isShiftOpen
   );
@@ -2528,20 +2528,26 @@ export function ClosingShiftWorkspace({
             </span>
           </div>
           <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-            <span>(+) Pemasukan Kas Shift ({incomes.length} item masuk)</span>
+            <span>
+              (+) Pemasukan Kas Shift (
+              {incomes.length +
+                activeShiftBookkeepingSummary.cashIncomes.length}{" "}
+              item masuk)
+            </span>
             <span className="font-semibold">
-              + {formatRupiah(totalIncomes)}
+              + {formatRupiah(totalIncomes + totalBookkeepingCashIn)}
             </span>
           </div>
           {activeShiftBookkeepingSummary.cashIncomes.length > 0 && (
-            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-              <span>
-                (+) Pembukuan Uang Masuk Tunai (
-                {activeShiftBookkeepingSummary.cashIncomes.length} item)
-              </span>
-              <span className="font-semibold">
-                + {formatRupiah(totalBookkeepingCashIn)}
-              </span>
+            <div className="pl-4 space-y-0.5 text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+              {activeShiftBookkeepingSummary.cashIncomes.map((item) => (
+                <div key={item.id} className="flex justify-between gap-2">
+                  <span>
+                    • {item.description} [{item.category}]
+                  </span>
+                  <span>+ {formatRupiah(item.amount)}</span>
+                </div>
+              ))}
             </div>
           )}
           <div className="flex justify-between text-sky-700 dark:text-sky-400">
@@ -2587,21 +2593,25 @@ export function ClosingShiftWorkspace({
           )}
           <div className="flex justify-between text-rose-600 dark:text-rose-400">
             <span>
-              (-) Pengeluaran Kas Shift ({expenses.length} item belanja)
+              (-) Pengeluaran Kas Shift (
+              {expenses.length +
+                activeShiftBookkeepingSummary.cashExpenses.length}{" "}
+              item belanja)
             </span>
             <span className="font-semibold">
-              - {formatRupiah(totalExpenses)}
+              - {formatRupiah(totalExpenses + totalBookkeepingCashOut)}
             </span>
           </div>
           {activeShiftBookkeepingSummary.cashExpenses.length > 0 && (
-            <div className="flex justify-between text-rose-600 dark:text-rose-400">
-              <span>
-                (-) Pembukuan Keluar Tunai (
-                {activeShiftBookkeepingSummary.cashExpenses.length} item)
-              </span>
-              <span className="font-semibold">
-                - {formatRupiah(totalBookkeepingCashOut)}
-              </span>
+            <div className="pl-4 space-y-0.5 text-[11px] text-rose-600/90 dark:text-rose-300/90">
+              {activeShiftBookkeepingSummary.cashExpenses.map((item) => (
+                <div key={item.id} className="flex justify-between gap-2">
+                  <span>
+                    • {item.description} [{item.category}]
+                  </span>
+                  <span>- {formatRupiah(item.amount)}</span>
+                </div>
+              ))}
             </div>
           )}
           <div className="flex justify-between text-sky-700 dark:text-sky-400">

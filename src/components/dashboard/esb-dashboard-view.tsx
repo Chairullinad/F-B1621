@@ -536,44 +536,57 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
         </div>
       </div>
 
-      {/* Ringkasan Pembukuan Non-POS & Total Gabungan Sinkron */}
-      {(data.bookkeepingSummary.otherIncome > 0 ||
-        data.bookkeepingSummary.operatingExpenses > 0) && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 p-4">
+      {/* Ringkasan Pembukuan Uang Masuk, Uang Keluar & Total Gabungan Sinkron */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-2xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/20 p-4">
+        <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
-              Pendapatan Lain / Reservasi (Non-POS)
+              Uang Masuk (Pembukuan Non-POS)
             </p>
             <p className="mt-1 text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
               + {formatRupiah(data.bookkeepingSummary.otherIncome)}
             </p>
           </div>
+          <Link
+            href="/closing-shift/pembukuan-masuk"
+            className="shrink-0 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50"
+          >
+            Input &rarr;
+          </Link>
+        </div>
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+            Total Pendapatan Gabungan (POS + Non-POS)
+          </p>
+          <p className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">
+            {formatRupiah(data.bookkeepingSummary.combinedRevenue)}
+          </p>
+        </div>
+        <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
-              Total Pendapatan Gabungan (POS + Non-POS)
+              Uang Keluar (Pengeluaran &amp; Biaya)
             </p>
-            <p className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">
-              {formatRupiah(data.bookkeepingSummary.combinedRevenue)}
+            <p className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-400">
+              - {formatRupiah(data.bookkeepingSummary.operatingExpenses)}
             </p>
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
-                Pengeluaran &amp; Biaya Pembukuan
-              </p>
-              <p className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-400">
-                - {formatRupiah(data.bookkeepingSummary.operatingExpenses)}
-              </p>
-            </div>
+          <div className="flex flex-col gap-1 shrink-0">
+            <Link
+              href="/closing-shift/pembukuan-keluar"
+              className="rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-center text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-50"
+            >
+              Uang Keluar
+            </Link>
             <Link
               href="/dashboard/keuangan"
-              className="shrink-0 rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50"
+              className="rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-center text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50"
             >
               Keuangan &rarr;
             </Link>
           </div>
         </div>
-      )}
+      </div>
 
       {/* 3. Statistik Penjualan — Dual-Axis Hourly Line Chart */}
       <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 md:p-6 shadow-xs">
@@ -739,18 +752,18 @@ export function EsbDashboardView({ initialData }: EsbDashboardViewProps) {
           Kontrol Fraud &amp; Pengurangan Pendapatan
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {/* Card 1: Other Cost */}
+          {/* Card 1: Other Cost / Uang Keluar */}
           <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs border-l-4 border-l-amber-500 flex items-center justify-between">
             <div>
               <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Transaksi Other Cost
+                Uang Keluar &amp; Biaya (Other Cost)
               </div>
-              <div className="mt-1.5 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              <div className="mt-1.5 text-xl font-extrabold text-rose-700 dark:text-rose-400">
                 {formatRupiah(data.fraudControl.otherCost)}
               </div>
             </div>
             <Link
-              href="/dashboard/keuangan"
+              href="/closing-shift/pembukuan-keluar"
               className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0284C7] text-white hover:bg-[#0369a1] transition shadow-xs"
             >
               &gt;
