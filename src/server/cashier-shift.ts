@@ -38,6 +38,7 @@ import {
   mapShiftExpenseCategoryToAccounting,
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
+  reconcileClosedShiftReportsWithBookkeeping,
   summarizeShiftBookkeepingEntries,
   summarizeShiftOrderFinancials,
   toWibDateKeyFromIso,
@@ -1192,7 +1193,67 @@ async function fetchSavedShiftClosingReportsInRange(
     });
   }
 
-  return { ok: true, reports };
+  const firstReport = reports[0];
+  if (!firstReport) {
+    return { ok: true, reports };
+  }
+
+  // Rekonsiliasi laporan tersimpan dengan entri Pembukuan Uang Masuk/Keluar terbaru
+  // (termasuk inputan lampau yang dicatat dengan entry_date tanggal shift terkait)
+  let minDateWib = toWibDateKeyFromIso(firstReport.shiftStartIso);
+  let maxDateWib = toWibDateKeyFromIso(
+    firstReport.shiftEndIso || firstReport.closedAtIso
+  );
+  for (const r of reports) {
+    const sDate = toWibDateKeyFromIso(r.shiftStartIso);
+    const eDate = toWibDateKeyFromIso(r.shiftEndIso || r.closedAtIso);
+    if (sDate < minDateWib) minDateWib = sDate;
+    if (eDate > maxDateWib) maxDateWib = eDate;
+    if (eDate < minDateWib) minDateWib = eDate;
+    if (sDate > maxDateWib) maxDateWib = sDate;
+  }
+
+  const [journalsRes, profilesRes] = await Promise.all([
+    admin
+      .from("accounting_journals")
+      .select(
+        "id, journal_no, entry_date, description, debit_account, credit_account, amount, source_type, created_by, created_at"
+      )
+      .eq("outlet_id", outletId)
+      .gte("entry_date", minDateWib)
+      .lte("entry_date", maxDateWib)
+      .order("created_at", { ascending: true })
+      .limit(1500),
+    admin
+      .from("profiles")
+      .select("id, full_name")
+      .eq("outlet_id", outletId),
+  ]);
+
+  if (journalsRes.error || !journalsRes.data) {
+    return { ok: true, reports };
+  }
+
+  const profileNameMap = new Map<string, string>();
+  for (const p of (profilesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const pid = String(p.id ?? "");
+    const fname = String(p.full_name ?? "").trim();
+    if (pid && fname) profileNameMap.set(pid, fname);
+  }
+
+  const bookkeepingEntries = mapJournalRowsToBookkeepingEntries({
+    rows: journalsRes.data as Array<Record<string, unknown>>,
+    profileNameMap,
+    fallbackActorName: "Staf",
+    fallbackDate: minDateWib,
+  });
+
+  const reconciledReports = reconcileClosedShiftReportsWithBookkeeping(
+    reports,
+    bookkeepingEntries
+  );
+
+  return { ok: true, reports: reconciledReports };
 }
 
 /**

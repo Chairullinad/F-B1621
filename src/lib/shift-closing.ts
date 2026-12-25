@@ -1268,6 +1268,259 @@ export function computeMissingHistoricalShiftJournals(params: {
   return missingRows;
 }
 
+/**
+ * Menyaring entri Pembukuan 2 Arah untuk jendela shift aktif/lampau:
+ * menyertakan entri yang `createdAt`-nya berada di rentang shift ATAU
+ * `entryDate` (tanggal WIB)-nya masuk dalam rentang tanggal shift tersebut
+ * (mengakomodasi inputan lampau / backdated).
+ */
+export function filterBookkeepingEntriesForShiftWindow<
+  T extends { id: string; journalNo?: string; createdAt: string; entryDate: string },
+>(
+  entries: ReadonlyArray<T>,
+  shiftStartIso: string,
+  shiftEndIso: string
+): T[] {
+  const startDateRaw = toWibDateKeyFromIso(shiftStartIso);
+  const endDateRaw = toWibDateKeyFromIso(shiftEndIso);
+  const [startDateWib, endDateWib] =
+    startDateRaw <= endDateRaw
+      ? [startDateRaw, endDateRaw]
+      : [endDateRaw, startDateRaw];
+
+  const seenIds = new Set<string>();
+  const filtered: T[] = [];
+
+  for (const entry of entries) {
+    if (!entry.id || seenIds.has(entry.id)) continue;
+    const inTimestampWindow =
+      Boolean(entry.createdAt) &&
+      entry.createdAt >= shiftStartIso &&
+      entry.createdAt <= shiftEndIso;
+    const inEntryDateWindow =
+      Boolean(entry.entryDate) &&
+      entry.entryDate >= startDateWib &&
+      entry.entryDate <= endDateWib;
+
+    if (!inTimestampWindow && !inEntryDateWindow) continue;
+    seenIds.add(entry.id);
+    filtered.push(entry);
+  }
+
+  return filtered;
+}
+
+export interface ReconcilableShiftBookkeepingRef {
+  id: string;
+  journalNo?: string;
+  entryDate: string;
+  category: string;
+  description: string;
+  amount: number;
+  createdAt: string;
+  actorName: string;
+}
+
+export interface ReconcilableClosedShiftReport {
+  reportNo: string;
+  shiftStartIso: string;
+  shiftEndIso: string;
+  closedAtIso: string;
+  openingCash: number;
+  actualClosingCash: number;
+  cashDifference: number;
+  expectedClosingCash: number;
+  incomes?: ShiftCashAdjustmentItem[];
+  expenses?: ShiftCashAdjustmentItem[];
+  totalBookkeepingCashIn?: number;
+  totalBookkeepingCashOut?: number;
+  totalTransferIncomes?: number;
+  totalTransferExpenses?: number;
+  bookkeepingCashInEntries?: ReconcilableShiftBookkeepingRef[];
+  bookkeepingCashOutEntries?: ReconcilableShiftBookkeepingRef[];
+  transferIncomeEntries?: ReconcilableShiftBookkeepingRef[];
+  transferBookkeepingEntries?: TransferBookkeepingEntryView[];
+  metrics: {
+    cashRevenue: number;
+    cashRefundTotal: number;
+  };
+}
+
+function appendUniqueBookkeepingItems<
+  T extends { id: string; journalNo?: string; amount: number },
+>(
+  existing: ReadonlyArray<T>,
+  additions: ReadonlyArray<T>
+): T[] {
+  const result = [...existing];
+  const seenIds = new Set(existing.map((e) => e.id).filter(Boolean));
+  const seenNos = new Set(
+    existing.map((e) => e.journalNo ?? "").filter(Boolean)
+  );
+  for (const item of additions) {
+    if (seenIds.has(item.id)) continue;
+    if (item.journalNo && seenNos.has(item.journalNo)) continue;
+    seenIds.add(item.id);
+    if (item.journalNo) seenNos.add(item.journalNo);
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * Merekonsiliasi laporan closing shift yang sudah tersimpan (`audit_logs`)
+ * dengan entri pembukuan uang masuk/keluar terbaru dari `accounting_journals`
+ * (termasuk inputan lampau yang dicatat setelah shift ditutup) tanpa duplikasi.
+ */
+export function reconcileClosedShiftReportsWithBookkeeping<
+  TReport extends ReconcilableClosedShiftReport,
+>(
+  reports: ReadonlyArray<TReport>,
+  bookkeepingEntries: ReadonlyArray<ShiftBookkeepingEntryItem>
+): TReport[] {
+  if (reports.length === 0 || bookkeepingEntries.length === 0) {
+    return [...reports];
+  }
+
+  // Indeks kandidat laporan beserta jendela tanggal WIB
+  const indexed = reports.map((report, idx) => {
+    const startRaw = toWibDateKeyFromIso(report.shiftStartIso);
+    const endRaw = toWibDateKeyFromIso(
+      report.shiftEndIso || report.closedAtIso
+    );
+    const [startDateWib, endDateWib] =
+      startRaw <= endRaw ? [startRaw, endRaw] : [endRaw, startRaw];
+    return { idx, report, startDateWib, endDateWib };
+  });
+
+  // Urutan dari laporan terbaru (closedAtIso / shiftEndIso DESC) untuk fallback per tanggal WIB
+  const sortedNewestFirst = [...indexed].sort((a, b) =>
+    (b.report.closedAtIso || b.report.shiftEndIso).localeCompare(
+      a.report.closedAtIso || a.report.shiftEndIso
+    )
+  );
+
+  // Kumpulkan pasangan report idx -> entries yang perlu digabungkan
+  const additionsByReportIdx = new Map<number, ShiftBookkeepingEntryItem[]>();
+
+  // Cek apakah suatu entri sudah tersimpan di salah satu laporan (hindari pindah/ganda)
+  const alreadySnapshottedIds = new Set<string>();
+  const alreadySnapshottedNos = new Set<string>();
+  for (const r of reports) {
+    for (const list of [
+      r.bookkeepingCashInEntries ?? [],
+      r.bookkeepingCashOutEntries ?? [],
+      r.transferIncomeEntries ?? [],
+      r.transferBookkeepingEntries ?? [],
+    ]) {
+      for (const item of list) {
+        if (item.id) alreadySnapshottedIds.add(item.id);
+        if (item.journalNo) alreadySnapshottedNos.add(item.journalNo);
+      }
+    }
+  }
+
+  for (const entry of bookkeepingEntries) {
+    if (
+      alreadySnapshottedIds.has(entry.id) ||
+      (entry.journalNo && alreadySnapshottedNos.has(entry.journalNo))
+    ) {
+      continue;
+    }
+
+    // Prioritas 1: cocok tepat dengan rentang timestamp shift (createdAt)
+    const exactMatch =
+      sortedNewestFirst.find(
+        (item) =>
+          Boolean(entry.createdAt) &&
+          entry.createdAt >= item.report.shiftStartIso &&
+          entry.createdAt <= item.report.shiftEndIso
+      ) ??
+      // Prioritas 2: inputan lampau / susulan untuk entryDate yang masuk rentang tanggal shift
+      sortedNewestFirst.find(
+        (item) =>
+          Boolean(entry.entryDate) &&
+          entry.entryDate >= item.startDateWib &&
+          entry.entryDate <= item.endDateWib
+      );
+
+    if (!exactMatch) continue;
+    const list = additionsByReportIdx.get(exactMatch.idx) ?? [];
+    list.push(entry);
+    additionsByReportIdx.set(exactMatch.idx, list);
+  }
+
+  if (additionsByReportIdx.size === 0) {
+    return [...reports];
+  }
+
+  return indexed.map(({ idx, report }) => {
+    const additions = additionsByReportIdx.get(idx);
+    if (!additions || additions.length === 0) {
+      return report;
+    }
+
+    const breakdown = summarizeShiftBookkeepingEntries(additions);
+
+    const nextCashIn = appendUniqueBookkeepingItems(
+      report.bookkeepingCashInEntries ?? [],
+      breakdown.cashIncomes
+    );
+    const nextCashOut = appendUniqueBookkeepingItems(
+      report.bookkeepingCashOutEntries ?? [],
+      breakdown.cashExpenses
+    );
+    const nextTfIn = appendUniqueBookkeepingItems(
+      report.transferIncomeEntries ?? [],
+      breakdown.transferIncomes
+    );
+    const nextTfOut = appendUniqueBookkeepingItems(
+      report.transferBookkeepingEntries ?? [],
+      breakdown.transferExpenses.map((e) => ({
+        id: e.id,
+        journalNo: e.journalNo,
+        entryDate: e.entryDate,
+        category: e.category,
+        description: e.description,
+        amount: e.amount,
+        createdAt: e.createdAt,
+        actorName: e.actorName,
+      }))
+    );
+
+    const nextCashInTotal = nextCashIn.reduce((sum, e) => sum + e.amount, 0);
+    const nextCashOutTotal = nextCashOut.reduce((sum, e) => sum + e.amount, 0);
+    const nextTfInTotal = nextTfIn.reduce((sum, e) => sum + e.amount, 0);
+    const nextTfOutTotal = nextTfOut.reduce((sum, e) => sum + e.amount, 0);
+
+    const recalculated = calculateShiftCashSummary({
+      openingCash: report.openingCash,
+      cashRevenue: report.metrics.cashRevenue,
+      cashRefundTotal: report.metrics.cashRefundTotal,
+      incomes: report.incomes ?? [],
+      expenses: report.expenses ?? [],
+      bookkeepingCashInTotal: nextCashInTotal,
+      bookkeepingCashOutTotal: nextCashOutTotal,
+      actualClosingCash: report.actualClosingCash,
+    });
+
+    return {
+      ...report,
+      bookkeepingCashInEntries: nextCashIn,
+      bookkeepingCashOutEntries: nextCashOut,
+      transferIncomeEntries: nextTfIn,
+      transferBookkeepingEntries: nextTfOut,
+      totalBookkeepingCashIn: nextCashInTotal,
+      totalBookkeepingCashOut: nextCashOutTotal,
+      totalTransferIncomes: nextTfInTotal,
+      totalTransferExpenses: nextTfOutTotal,
+      expectedClosingCash: recalculated.expectedClosingCash,
+      cashDifference: recalculated.cashDifference,
+    };
+  });
+}
+
+
 
 
 

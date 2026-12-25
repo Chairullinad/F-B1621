@@ -8,6 +8,7 @@ import {
   buildShiftClosingJournalRows,
   calculateShiftCashSummary,
   computeMissingHistoricalShiftJournals,
+  filterBookkeepingEntriesForShiftWindow,
   formatTransferBookkeepingDescription,
   getDefaultMonthToDateRangeWIB,
   getDefaultTodayRangeWIB,
@@ -19,6 +20,7 @@ import {
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   pickCashierPrinterStation,
+  reconcileClosedShiftReportsWithBookkeeping,
   summarizeShiftBookkeepingEntries,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
@@ -743,5 +745,97 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(crossOutlet.length, 2);
     assert.notEqual(crossOutlet[0]?.journal_no, crossOutlet[1]?.journal_no);
     assert.equal(crossOutlet[1]?.journal_no, "JV-SHF-224-9999-1-BBBB");
+  });
+
+  it("menyertakan pembukuan inputan lampau berdasarkan entryDate WIB ke jendela shift dan merekonsiliasi riwayat laporan", () => {
+    const entries = [
+      {
+        id: "bk-lampau-1",
+        journalNo: "JV-OUT-20261224-001",
+        entryDate: "2026-12-24",
+        direction: "expense" as const,
+        method: "cash" as const,
+        category: "Operasional Cafe",
+        description: "Pel lantai (input susulan)",
+        amount: 15000,
+        createdAt: "2026-12-25T00:35:00.000Z",
+        actorName: "Kasir Latte",
+      },
+      {
+        id: "bk-live-1",
+        journalNo: "JV-OUT-20261224-002",
+        entryDate: "2026-12-24",
+        direction: "expense" as const,
+        method: "cash" as const,
+        category: "Operasional Bahan Bar",
+        description: "Es batu",
+        amount: 22000,
+        createdAt: "2026-12-24T07:16:00.000Z",
+        actorName: "Kasir Latte",
+      },
+      {
+        id: "bk-other-day",
+        journalNo: "JV-OUT-20261222-001",
+        entryDate: "2026-12-22",
+        direction: "expense" as const,
+        method: "cash" as const,
+        category: "Transportasi",
+        description: "Ongkir 22 Des",
+        amount: 50000,
+        createdAt: "2026-12-22T08:00:00.000Z",
+        actorName: "Kasir Latte",
+      },
+    ];
+
+    // Jendela shift 24 Des WIB (00:00 - 22:56 WIB = 2026-12-23T17:00:00Z s/d 2026-12-24T15:56:00Z)
+    const scoped = filterBookkeepingEntriesForShiftWindow(
+      entries,
+      "2026-12-23T17:00:00.000Z",
+      "2026-12-24T15:56:00.000Z"
+    );
+    assert.deepEqual(
+      scoped.map((e) => e.id),
+      ["bk-lampau-1", "bk-live-1"]
+    );
+
+    const reports = [
+      {
+        reportNo: "SHIFT-20261224-8023",
+        shiftStartIso: "2026-12-23T17:00:00.000Z",
+        shiftEndIso: "2026-12-24T15:56:00.000Z",
+        closedAtIso: "2026-12-24T15:56:00.000Z",
+        openingCash: 71000,
+        actualClosingCash: 2704000,
+        expectedClosingCash: 2741000,
+        cashDifference: -37000,
+        incomes: [],
+        expenses: [],
+        totalBookkeepingCashIn: 0,
+        totalBookkeepingCashOut: 0,
+        bookkeepingCashInEntries: [],
+        bookkeepingCashOutEntries: [],
+        transferIncomeEntries: [],
+        transferBookkeepingEntries: [],
+        metrics: {
+          cashRevenue: 2670000,
+          cashRefundTotal: 0,
+        },
+      },
+    ];
+
+    const reconciled = reconcileClosedShiftReportsWithBookkeeping(
+      reports,
+      entries
+    );
+    assert.equal(reconciled[0]?.totalBookkeepingCashOut, 37000);
+    // 71.000 + 2.670.000 - 37.000 = 2.704.000 -> pas!
+    assert.equal(reconciled[0]?.expectedClosingCash, 2704000);
+    assert.equal(reconciled[0]?.cashDifference, 0);
+    assert.equal(reconciled[0]?.bookkeepingCashOutEntries?.length, 2);
+
+    // Jalankan rekonsiliasi ulang dengan data yang sama -> tidak boleh terduplikasi
+    const twice = reconcileClosedShiftReportsWithBookkeeping(reconciled, entries);
+    assert.equal(twice[0]?.totalBookkeepingCashOut, 37000);
+    assert.equal(twice[0]?.bookkeepingCashOutEntries?.length, 2);
   });
 });

@@ -75,6 +75,7 @@ import { formatRupiah } from "@/lib/money";
 import {
   buildShiftClosingEscPosInputData,
   calculateShiftCashSummary,
+  filterBookkeepingEntriesForShiftWindow,
   getDefaultMonthToDateRangeWIB,
   getDefaultTodayRangeWIB,
   groupShiftCashAdjustmentsByDate,
@@ -370,6 +371,10 @@ export function ClosingShiftWorkspace({
   >(() => getAllStationPrinterStates());
   const [printDialogSource, setPrintDialogSource] =
     React.useState<SavedShiftClosingReport | null>(null);
+  const [selectedHistoryReport, setSelectedHistoryReport] =
+    React.useState<SavedShiftClosingReport | null>(
+      activeView === "riwayat" ? (initialData.recentReports[0] ?? null) : null
+    );
   const [printDialogFeedback, setPrintDialogFeedback] = React.useState<{
     type: "success" | "info" | "error";
     text: string;
@@ -423,8 +428,20 @@ export function ClosingShiftWorkspace({
     setAdjRangeEnd(initialData.cashAdjustmentRange.endDate);
     setLoadedReportTransferEntries(null);
     setLoadedReportBookkeeping(null);
+    setSelectedHistoryReport((prev) => {
+      if (activeView === "riwayat") {
+        if (prev) {
+          const matched = initialData.recentReports.find(
+            (r) => r.reportId === prev.reportId || r.reportNo === prev.reportNo
+          );
+          if (matched) return matched;
+        }
+        return initialData.recentReports[0] ?? null;
+      }
+      return null;
+    });
     setExpenseCategories(initialData.expenseCategories);
-  }, [initialData]);
+  }, [initialData, activeView]);
 
   React.useEffect(() => {
     const unsubDefault = subscribeBluetoothPrinterState(setBtPrinterState);
@@ -612,10 +629,10 @@ export function ClosingShiftWorkspace({
       };
     }
 
-    const scoped = shiftBookkeepingEntries.filter(
-      (entry) =>
-        entry.createdAt >= metrics.shiftStartIso &&
-        entry.createdAt <= metrics.shiftEndIso
+    const scoped = filterBookkeepingEntriesForShiftWindow(
+      shiftBookkeepingEntries,
+      metrics.shiftStartIso,
+      metrics.shiftEndIso
     );
     const breakdown = summarizeShiftBookkeepingEntries(scoped);
     return {
@@ -805,6 +822,7 @@ export function ClosingShiftWorkspace({
       }
       setLoadedReportTransferEntries(null);
       setLoadedReportBookkeeping(null);
+      setSelectedHistoryReport(null);
       setActiveReportNo("DRAFT");
       toast.success("Data transaksi shift berhasil diperbarui.");
     } finally {
@@ -1031,8 +1049,39 @@ export function ClosingShiftWorkspace({
       }
       setRecentReports(res.reports);
       setHistoryPage(1);
+      setSelectedHistoryReport((prev) => {
+        if (prev) {
+          const matched = res.reports?.find(
+            (r) => r.reportId === prev.reportId || r.reportNo === prev.reportNo
+          );
+          if (matched) return matched;
+        }
+        return res.reports?.[0] ?? null;
+      });
     } finally {
       setIsLoadingHistoryRange(false);
+    }
+  }
+
+  async function refreshHistoryReportsSilent() {
+    try {
+      const res = await getShiftClosingHistoryByRangeAction({
+        startDate: historyRangeStart,
+        endDate: historyRangeEnd,
+      });
+      if (res.ok && res.reports) {
+        setRecentReports(res.reports);
+        setSelectedHistoryReport((prev) => {
+          if (!prev) return activeView === "riwayat" ? (res.reports?.[0] ?? null) : null;
+          return (
+            res.reports?.find(
+              (r) => r.reportId === prev.reportId || r.reportNo === prev.reportNo
+            ) ?? (res.reports?.[0] ?? null)
+          );
+        });
+      }
+    } catch {
+      // Abaikan kegagalan sinkronisasi riwayat di latar belakang
     }
   }
 
@@ -1095,6 +1144,7 @@ export function ClosingShiftWorkspace({
         prev.map((item) => (item.id === id ? updated : item))
       );
       setEditingTfId(null);
+      void refreshHistoryReportsSilent();
       toast.success(res.message);
     } finally {
       setIsSavingTf(false);
@@ -1115,6 +1165,7 @@ export function ClosingShiftWorkspace({
       if (editingTfId === id) {
         setEditingTfId(null);
       }
+      void refreshHistoryReportsSilent();
       toast.success(res.message);
     } finally {
       setIsSavingTf(false);
@@ -1170,6 +1221,7 @@ export function ClosingShiftWorkspace({
       setNewTfCategory("");
       setNewTfDesc("");
       setNewTfAmount("");
+      void refreshHistoryReportsSilent();
       toast.success(res.message);
     } finally {
       setIsSavingTf(false);
@@ -1445,15 +1497,21 @@ export function ClosingShiftWorkspace({
     });
     setMetrics(report.metrics);
     setActiveReportNo(report.reportNo);
+    setSelectedHistoryReport(report);
     if (openPrintModal) {
       setPrintDialogSource(report);
       setPrintDialogFeedback({
         type: "info",
         text: `Struk #${report.reportNo} siap dicetak via Bluetooth, RawBT Android, atau Browser/PDF.`,
       });
-    } else {
+    } else if (activeView !== "riwayat") {
       toast.info(`Laporan #${report.reportNo} dimuat ke pratinjau struk.`);
     }
+  }
+
+  function handleSelectHistoryReport(report: SavedShiftClosingReport) {
+    setSelectedHistoryReport(report);
+    handleLoadSavedReport(report, false);
   }
 
   function handleAppendTfSummaryToClosingNotes() {
@@ -3308,39 +3366,60 @@ export function ClosingShiftWorkspace({
             </div>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
-              {todayReports.map((rep) => (
-                <div
-                  key={rep.reportId}
-                  className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
-                >
-                  <div>
-                    <p className="font-bold text-slate-900 dark:text-slate-100">
-                      #{rep.reportNo} &bull; {rep.shiftInCashierName} &rarr;{" "}
-                      {rep.shiftOutCashierName}
-                    </p>
-                    <p className="text-slate-500 dark:text-slate-400 tabular-nums">
-                      Ditutup: {formatDateTimeWIB(rep.closedAtIso)} &bull; Kas
-                      Akhir: {formatRupiah(rep.actualClosingCash)} (
-                      {rep.cashDifference === 0
-                        ? "Pas"
-                        : rep.cashDifference > 0
-                          ? `+${formatRupiah(rep.cashDifference)}`
-                          : `-${formatRupiah(Math.abs(rep.cashDifference))}`}
-                      )
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleLoadSavedReport(rep, true)}
-                    className="min-h-10"
+              {todayReports.map((rep) => {
+                const isSelected =
+                  selectedHistoryReport?.reportNo === rep.reportNo ||
+                  activeReportNo === rep.reportNo;
+                return (
+                  <div
+                    key={rep.reportId}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectHistoryReport(rep)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleSelectHistoryReport(rep);
+                      }
+                    }}
+                    className={`flex flex-wrap items-center justify-between gap-2 p-3 text-xs cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-sky-50/80 dark:bg-sky-950/35 border-l-4 border-l-[#1B5E86]"
+                        : "hover:bg-slate-50/70 dark:hover:bg-slate-900/50"
+                    }`}
                   >
-                    <Printer className="mr-1.5 h-3.5 w-3.5" />
-                    Lihat &amp; Cetak Struk
-                  </Button>
-                </div>
-              ))}
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-slate-100">
+                        #{rep.reportNo} &bull; {rep.shiftInCashierName} &rarr;{" "}
+                        {rep.shiftOutCashierName}
+                      </p>
+                      <p className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        Ditutup: {formatDateTimeWIB(rep.closedAtIso)} &bull; Kas
+                        Akhir: {formatRupiah(rep.actualClosingCash)} (
+                        {rep.cashDifference === 0
+                          ? "Pas"
+                          : rep.cashDifference > 0
+                            ? `+${formatRupiah(rep.cashDifference)}`
+                            : `-${formatRupiah(Math.abs(rep.cashDifference))}`}
+                        )
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleLoadSavedReport(rep, true);
+                      }}
+                      className="min-h-10"
+                    >
+                      <Printer className="mr-1.5 h-3.5 w-3.5" />
+                      Lihat &amp; Cetak Struk
+                    </Button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </CardContent>
@@ -3486,7 +3565,11 @@ export function ClosingShiftWorkspace({
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
               {paginatedReports.map((rep) => {
-                const isSelected = activeReportNo === rep.reportNo;
+                const isSelected =
+                  selectedHistoryReport?.reportId === rep.reportId ||
+                  activeReportNo === rep.reportNo;
+                const combinedCashOut =
+                  rep.totalExpenses + (rep.totalBookkeepingCashOut ?? 0);
                 const diffLabel =
                   rep.cashDifference === 0
                     ? "Pas"
@@ -3503,9 +3586,18 @@ export function ClosingShiftWorkspace({
                 return (
                   <div
                     key={rep.reportId}
-                    className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 text-xs transition-colors ${
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectHistoryReport(rep)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleSelectHistoryReport(rep);
+                      }
+                    }}
+                    className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 text-xs cursor-pointer transition-colors ${
                       isSelected
-                        ? "bg-sky-50/60 dark:bg-sky-950/25"
+                        ? "bg-sky-50/80 dark:bg-sky-950/35 border-l-4 border-l-[#1B5E86]"
                         : "hover:bg-slate-50/70 dark:hover:bg-slate-900/50"
                     }`}
                   >
@@ -3531,15 +3623,21 @@ export function ClosingShiftWorkspace({
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         Omzet Tunai: {formatRupiah(rep.metrics.cashRevenue)}{" "}
                         &bull; QRIS: {formatRupiah(rep.metrics.qrisRevenue)}{" "}
-                        &bull; Keluar Kas: {formatRupiah(rep.totalExpenses)}
+                        &bull; Keluar Kas: {formatRupiah(combinedCashOut)}
+                        {(rep.totalTransferExpenses ?? 0) > 0
+                          ? ` • TF Keluar: ${formatRupiah(rep.totalTransferExpenses ?? 0)}`
+                          : ""}
                       </p>
                     </div>
 
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
-                      onClick={() => handleLoadSavedReport(rep, true)}
+                      variant={isSelected ? "default" : "outline"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleLoadSavedReport(rep, true);
+                      }}
                       className="min-h-11 shrink-0"
                     >
                       <Printer className="mr-1.5 h-3.5 w-3.5" />
@@ -3794,7 +3892,10 @@ export function ClosingShiftWorkspace({
           </div>
           <div className="xl:col-span-5">
             <div className="sticky top-20 print:static">
-              {renderReceiptPreview(printDialogSource)}
+              {renderReceiptPreview(
+                printDialogSource ??
+                  (activeReportNo !== "DRAFT" ? selectedHistoryReport : null)
+              )}
             </div>
           </div>
         </div>
@@ -3808,7 +3909,10 @@ export function ClosingShiftWorkspace({
           </div>
           <div className="space-y-4 lg:col-span-5">
             <div className="print:hidden">{renderRecentHistoryCard()}</div>
-            {renderReceiptPreview(printDialogSource)}
+            {renderReceiptPreview(
+              printDialogSource ??
+                (activeReportNo !== "DRAFT" ? selectedHistoryReport : null)
+            )}
           </div>
         </div>
       )}
@@ -3819,7 +3923,7 @@ export function ClosingShiftWorkspace({
             {renderClosingShiftHistoryCard()}
           </div>
           <div className="space-y-4 lg:col-span-5">
-            {renderReceiptPreview(printDialogSource)}
+            {renderReceiptPreview(selectedHistoryReport ?? printDialogSource)}
           </div>
         </div>
       )}
