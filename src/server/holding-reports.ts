@@ -394,7 +394,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
           admin
             .from("waste_logs")
             .select(
-              "id, outlet_id, quantity, cost_amount, reason, created_at"
+              "id, outlet_id, qty, cost_amount, reason, created_at"
             )
             .in("outlet_id", targetIds)
             .gte("created_at", startIso)
@@ -402,7 +402,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
           admin
             .from("purchase_orders")
             .select(
-              "id, outlet_id, po_number, status, total_amount, paid_amount, created_at"
+              "id, outlet_id, po_no, status, total_amount, paid_amount, created_at"
             )
             .in("outlet_id", targetIds)
             .gte("created_at", startIso)
@@ -475,7 +475,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
   type WasteRow = {
     id: string;
     outlet_id: string;
-    quantity: number;
+    qty: number;
     cost_amount: number;
     reason: string;
     created_at: string;
@@ -483,7 +483,7 @@ export async function buildDailyHoldingZipAndSummary(params: {
   type PoRow = {
     id: string;
     outlet_id: string;
-    po_number: string;
+    po_no: string;
     status: string;
     total_amount: number;
     paid_amount: number;

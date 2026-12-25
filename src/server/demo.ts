@@ -153,7 +153,7 @@ export async function getPublicDemoContext(): Promise<PublicDemoContextData> {
           .order("sort_order", { ascending: true }),
         admin
           .from("products")
-          .select("id, category_id, name, description, price, is_available, is_active")
+          .select("id, category_id, name, price, is_available, is_active")
           .eq("outlet_id", outletRow.id)
           .eq("is_active", true)
           .eq("is_available", true)
@@ -177,7 +177,7 @@ export async function getPublicDemoContext(): Promise<PublicDemoContextData> {
             name,
             categoryName: catName,
             price: Math.max(0, Math.round(Number(p.price ?? 0))),
-            description: String(p.description ?? "").trim() || `Menu ${catName} pilihan 1621F&B.`,
+            description: `Menu ${catName} pilihan 1621F&B.`,
             supportsTemperature: inferTemperatureSupport(name, catName),
           };
         })
