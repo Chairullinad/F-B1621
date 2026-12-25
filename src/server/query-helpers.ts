@@ -2,6 +2,7 @@ import "server-only";
 
 export {
   fetchAllPaginated,
+  fetchAllPaginatedWithColumnFallback,
   fetchInChunksPaginated,
   isUniqueOrderNoViolation,
   type DatabaseErrorLike,

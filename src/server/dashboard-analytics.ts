@@ -22,7 +22,10 @@ import {
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus, PaymentMethod, UserRole } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
-import { fetchAllPaginated, fetchInChunksPaginated } from "@/server/query-helpers";
+import {
+  fetchAllPaginatedWithColumnFallback,
+  fetchInChunksPaginated,
+} from "@/server/query-helpers";
 
 export interface HourlySalesPoint {
   hour: string; // e.g. "10:00"
@@ -290,31 +293,56 @@ export async function getEsbDashboardAnalytics(params?: {
     journalSummaryRes,
     multiOutletOrdersRes,
   ] = await Promise.all([
-    fetchAllPaginated<Record<string, unknown>>((from, to) =>
-      admin
-        .from("orders")
-        .select(
-          "id, status, total, discount, payment_choice, order_type, cashier_id, paid_at, created_at, is_entertain"
-        )
-        .eq("outlet_id", activeOutletId)
-        .is("deleted_at", null)
-        .gte("created_at", bounds.current.startIso)
-        .lte("created_at", bounds.current.endIso)
-        .order("created_at", { ascending: true })
-        .range(from, to)
+    fetchAllPaginatedWithColumnFallback<Record<string, unknown>>(
+      (from, to) =>
+        admin
+          .from("orders")
+          .select(
+            "id, status, total, discount, payment_choice, order_type, paid_by, paid_at, created_at, is_entertain"
+          )
+          .eq("outlet_id", activeOutletId)
+          .is("deleted_at", null)
+          .gte("created_at", bounds.current.startIso)
+          .lte("created_at", bounds.current.endIso)
+          .order("created_at", { ascending: true })
+          .range(from, to),
+      (from, to) =>
+        admin
+          .from("orders")
+          .select(
+            "id, status, total, discount, order_type, paid_by, paid_at, created_at"
+          )
+          .eq("outlet_id", activeOutletId)
+          .is("deleted_at", null)
+          .gte("created_at", bounds.current.startIso)
+          .lte("created_at", bounds.current.endIso)
+          .order("created_at", { ascending: true })
+          .range(from, to)
     ),
-    fetchAllPaginated<Record<string, unknown>>((from, to) =>
-      admin
-        .from("orders")
-        .select("total")
-        .eq("outlet_id", activeOutletId)
-        .is("deleted_at", null)
-        .in("status", ["paid", "ready", "served"])
-        .eq("is_entertain", false)
-        .gte("created_at", bounds.previous.startIso)
-        .lte("created_at", bounds.previous.endIso)
-        .order("created_at", { ascending: true })
-        .range(from, to)
+    fetchAllPaginatedWithColumnFallback<Record<string, unknown>>(
+      (from, to) =>
+        admin
+          .from("orders")
+          .select("total")
+          .eq("outlet_id", activeOutletId)
+          .is("deleted_at", null)
+          .in("status", ["paid", "ready", "served"])
+          .eq("is_entertain", false)
+          .gte("created_at", bounds.previous.startIso)
+          .lte("created_at", bounds.previous.endIso)
+          .order("created_at", { ascending: true })
+          .range(from, to),
+      (from, to) =>
+        admin
+          .from("orders")
+          .select("total")
+          .eq("outlet_id", activeOutletId)
+          .is("deleted_at", null)
+          .in("status", ["paid", "ready", "served"])
+          .gte("created_at", bounds.previous.startIso)
+          .lte("created_at", bounds.previous.endIso)
+          .order("created_at", { ascending: true })
+          .range(from, to)
     ),
     admin
       .from("ingredients")
@@ -340,7 +368,11 @@ export async function getEsbDashboardAnalytics(params?: {
       .gte("entry_date", bounds.current.startDateWib)
       .lte("entry_date", bounds.current.endDateWib),
     availableOutletIds.length > 1
-      ? fetchAllPaginated<{ id: string; outlet_id: string; total: number | null }>(
+      ? fetchAllPaginatedWithColumnFallback<{
+          id: string;
+          outlet_id: string;
+          total: number | null;
+        }>(
           (from, to) =>
             admin
               .from("orders")
@@ -349,6 +381,17 @@ export async function getEsbDashboardAnalytics(params?: {
               .is("deleted_at", null)
               .in("status", ["paid", "ready", "served"])
               .eq("is_entertain", false)
+              .gte("created_at", bounds.current.startIso)
+              .lte("created_at", bounds.current.endIso)
+              .order("created_at", { ascending: true })
+              .range(from, to),
+          (from, to) =>
+            admin
+              .from("orders")
+              .select("id, outlet_id, total")
+              .in("outlet_id", availableOutletIds)
+              .is("deleted_at", null)
+              .in("status", ["paid", "ready", "served"])
               .gte("created_at", bounds.current.startIso)
               .lte("created_at", bounds.current.endIso)
               .order("created_at", { ascending: true })
@@ -822,7 +865,7 @@ export async function getEsbDashboardAnalytics(params?: {
         status: String(ord.status ?? "pending"),
         total: Number(ord.total ?? 0),
         discount: Number(ord.discount ?? 0),
-        cashierId: ord.cashier_id ? String(ord.cashier_id) : null,
+        cashierId: ord.paid_by ? String(ord.paid_by) : null,
         paymentMethod: payMethod,
         paidAt: (ord.paid_at as string | null) ?? null,
         createdAt: String(ord.created_at),

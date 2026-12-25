@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   fetchAllPaginated,
+  fetchAllPaginatedWithColumnFallback,
   fetchInChunksPaginated,
   isUniqueOrderNoViolation,
 } from "../query-helpers.ts";
@@ -129,5 +130,35 @@ describe("src/lib/query-helpers.ts", () => {
 
     assert.deepEqual(warnedErrors, ["audit_logs 414 URI Too Long"]);
     assert.deepEqual(safeRows, [{ id: "c" }]);
+  });
+
+  it("otomatis fallback ke query kolom dasar jika kolom opsional belum tersedia di database", async () => {
+    const rows = await fetchAllPaginatedWithColumnFallback<{ id: string }>(
+      async () => ({
+        data: null,
+        error: {
+          code: "42703",
+          message: "column orders.is_entertain does not exist",
+        },
+      }),
+      async () => ({
+        data: [{ id: "ord-legacy-1" }],
+        error: null,
+      })
+    );
+    assert.deepEqual(rows, [{ id: "ord-legacy-1" }]);
+
+    // Error koneksi/non-kolom tetap dilempar apa adanya
+    await assert.rejects(
+      () =>
+        fetchAllPaginatedWithColumnFallback(
+          async () => ({
+            data: null,
+            error: { message: "JWT expired" },
+          }),
+          async () => ({ data: [], error: null })
+        ),
+      /JWT expired/
+    );
   });
 });

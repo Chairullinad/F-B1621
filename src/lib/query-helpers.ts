@@ -48,6 +48,37 @@ export async function fetchAllPaginated<T>(
   return allRows;
 }
 
+/**
+ * Menjalankan `fetchAllPaginated` dan otomatis fallback ke query kolom dasar jika
+ * kolom opsional (mis. migrasi Desember `is_entertain` / `payment_choice`) belum tersedia.
+ */
+export async function fetchAllPaginatedWithColumnFallback<T>(
+  primaryFetchPage: (
+    from: number,
+    to: number
+  ) => PromiseLike<PaginatedQueryResult<T>>,
+  fallbackFetchPage: (
+    from: number,
+    to: number
+  ) => PromiseLike<PaginatedQueryResult<T>>,
+  pageSize = 1000,
+  maxPages = 50
+): Promise<T[]> {
+  try {
+    return await fetchAllPaginated(primaryFetchPage, pageSize, maxPages);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : "";
+    if (
+      msg.includes("does not exist") ||
+      msg.includes("42703") ||
+      msg.includes("schema cache")
+    ) {
+      return fetchAllPaginated(fallbackFetchPage, pageSize, maxPages);
+    }
+    throw err;
+  }
+}
+
 export interface FetchInChunksPaginatedParams<T> {
   ids: readonly string[];
   fetchChunk: (

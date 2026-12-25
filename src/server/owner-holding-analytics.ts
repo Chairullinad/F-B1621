@@ -10,7 +10,7 @@ import { getDefaultTodayRangeWIB } from "@/lib/shift-closing";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { OrderStatus } from "@/lib/types/database";
 import { requireStaffRole } from "@/server/auth";
-import { fetchAllPaginated } from "@/server/query-helpers";
+import { fetchAllPaginatedWithColumnFallback } from "@/server/query-helpers";
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -164,23 +164,34 @@ export async function getOwnerHoldingAnalytics(params?: {
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle(),
-      fetchAllPaginated<{
+      fetchAllPaginatedWithColumnFallback<{
         outlet_id: string;
         status: OrderStatus;
         total: number | null;
         paid_at: string | null;
         created_at: string | null;
         is_entertain?: boolean | null;
-      }>((from, to) =>
-        admin
-          .from("orders")
-          .select("outlet_id, status, total, paid_at, created_at, is_entertain")
-          .is("deleted_at", null)
-          .in("status", ["paid", "ready", "served"])
-          .gte("created_at", queryStartUtc.toISOString())
-          .lt("created_at", queryEndUtc.toISOString())
-          .order("created_at", { ascending: true })
-          .range(from, to)
+      }>(
+        (from, to) =>
+          admin
+            .from("orders")
+            .select("outlet_id, status, total, paid_at, created_at, is_entertain")
+            .is("deleted_at", null)
+            .in("status", ["paid", "ready", "served"])
+            .gte("created_at", queryStartUtc.toISOString())
+            .lt("created_at", queryEndUtc.toISOString())
+            .order("created_at", { ascending: true })
+            .range(from, to),
+        (from, to) =>
+          admin
+            .from("orders")
+            .select("outlet_id, status, total, paid_at, created_at")
+            .is("deleted_at", null)
+            .in("status", ["paid", "ready", "served"])
+            .gte("created_at", queryStartUtc.toISOString())
+            .lt("created_at", queryEndUtc.toISOString())
+            .order("created_at", { ascending: true })
+            .range(from, to)
       ),
       admin
         .from("accounting_journals")
