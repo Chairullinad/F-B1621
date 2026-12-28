@@ -27,6 +27,7 @@ data class TaxAndServiceConfig(
 data class PosOutletConfig(
     val id: String,
     val name: String,
+    val isShiftOpen: Boolean = true,
     val taxConfig: TaxAndServiceConfig,
     val maxCashierDiscountPercent: Double? = null,
     val maxCashierDiscountAmount: Long? = null,

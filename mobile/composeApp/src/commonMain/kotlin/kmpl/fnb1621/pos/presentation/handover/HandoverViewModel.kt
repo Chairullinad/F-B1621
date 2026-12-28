@@ -3,6 +3,7 @@ package kmpl.fnb1621.pos.presentation.handover
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.core.util.sanitizeIntegerInput
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftHandoverWorkspace
@@ -102,7 +103,7 @@ class HandoverViewModel(
     }
 
     fun onOpeningCashChanged(value: String) {
-        val digits = value.filter { it.isDigit() }
+        val digits = sanitizeIntegerInput(value)
         _uiState.update {
             recomputePreview(it.copy(openingCashInput = digits, feedbackMessage = null))
         }
@@ -127,7 +128,7 @@ class HandoverViewModel(
     }
 
     fun onNewIncomeAmountChanged(value: String) {
-        _uiState.update { it.copy(newIncomeAmountInput = value.filter { ch -> ch.isDigit() }) }
+        _uiState.update { it.copy(newIncomeAmountInput = sanitizeIntegerInput(value)) }
     }
 
     fun addIncomeItem() {
@@ -184,7 +185,7 @@ class HandoverViewModel(
     }
 
     fun onNewExpenseAmountChanged(value: String) {
-        _uiState.update { it.copy(newExpenseAmountInput = value.filter { ch -> ch.isDigit() }) }
+        _uiState.update { it.copy(newExpenseAmountInput = sanitizeIntegerInput(value)) }
     }
 
     fun applyQuickExpenseTemplate(name: String, qty: String, categoryHint: String? = null) {

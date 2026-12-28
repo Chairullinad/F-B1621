@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.printer.EscPosReceiptBuilder
 import kmpl.fnb1621.pos.core.printer.ThermalPrinterManager
+import kmpl.fnb1621.pos.core.util.formatRupiah
+import kmpl.fnb1621.pos.core.util.sanitizeIntegerInput
 import kmpl.fnb1621.pos.domain.model.CartItem
 import kmpl.fnb1621.pos.domain.model.CartTotalsBreakdown
 import kmpl.fnb1621.pos.domain.model.DiningTable
@@ -17,11 +19,14 @@ import kmpl.fnb1621.pos.domain.model.PosCatalog
 import kmpl.fnb1621.pos.domain.model.ProductAddonGroup
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
 import kmpl.fnb1621.pos.domain.model.SelectedAddonSummary
+import kmpl.fnb1621.pos.domain.model.ShiftDraft
 import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosCatalogUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosOrdersUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetReceiptDetailUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetShiftHandoverUseCase
 import kmpl.fnb1621.pos.domain.usecase.PayPendingOrderUseCase
+import kmpl.fnb1621.pos.domain.usecase.SaveShiftHandoverUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitPosOrderUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +76,14 @@ data class PosUiState(
     val showTablePicker: Boolean = false,
     val showDiscountDialog: Boolean = false,
 
+    val showOpenShiftDialog: Boolean = false,
+    val openShiftCashInput: String = "",
+    val openShiftCashierName: String = "",
+    val openShiftStaffNames: List<String> = emptyList(),
+    val openShiftDraftCache: ShiftDraft? = null,
+    val isOpeningShift: Boolean = false,
+    val openShiftError: String? = null,
+
     val checkoutTarget: CheckoutTarget? = null,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val quickPreset: PosPaymentQuickPreset = PosPaymentQuickPreset.EXACT,
@@ -96,6 +109,8 @@ class PosViewModel(
     private val submitPosOrderUseCase: SubmitPosOrderUseCase,
     private val payPendingOrderUseCase: PayPendingOrderUseCase,
     private val getReceiptDetailUseCase: GetReceiptDetailUseCase,
+    private val getShiftHandoverUseCase: GetShiftHandoverUseCase,
+    private val saveShiftHandoverUseCase: SaveShiftHandoverUseCase,
     private val printerManager: ThermalPrinterManager,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PosUiState())
@@ -114,6 +129,7 @@ class PosViewModel(
             when (catalogRes) {
                 is ApiResult.Success -> {
                     val ordersPair = (ordersRes as? ApiResult.Success)?.data
+                    val isShiftClosed = !catalogRes.data.outlet.isShiftOpen
                     _uiState.update { current ->
                         val nextState = current.copy(
                             isLoading = false,
@@ -121,8 +137,12 @@ class PosViewModel(
                             pendingOrders = ordersPair?.first ?: current.pendingOrders,
                             recentOrders = ordersPair?.second ?: current.recentOrders,
                             selectedTable = current.selectedTable ?: catalogRes.data.tables.firstOrNull(),
+                            showOpenShiftDialog = if (isShiftClosed) true else false,
                         )
                         recalculateCart(nextState)
+                    }
+                    if (isShiftClosed) {
+                        preloadOpenShiftDraft()
                     }
                 }
                 is ApiResult.Error -> {
@@ -393,6 +413,10 @@ class PosViewModel(
 
     fun openCheckoutFromCart() {
         val current = _uiState.value
+        if (current.catalog != null && !current.catalog.outlet.isShiftOpen) {
+            openShiftDialog()
+            return
+        }
         if (current.cartItems.isEmpty()) {
             _uiState.update {
                 it.copy(feedbackMessage = "Keranjang masih kosong. Pilih minimal 1 menu.", isError = true)
@@ -486,7 +510,7 @@ class PosViewModel(
     }
 
     fun updateCustomCashInput(raw: String) {
-        val digitsOnly = raw.filter { it.isDigit() }
+        val digitsOnly = sanitizeIntegerInput(raw)
         _uiState.update {
             it.copy(
                 quickPreset = PosPaymentQuickPreset.CUSTOM,
@@ -509,6 +533,10 @@ class PosViewModel(
     fun submitAsOpenBill() {
         val current = _uiState.value
         if (current.isSubmitting) return
+        if (current.catalog != null && !current.catalog.outlet.isShiftOpen) {
+            openShiftDialog()
+            return
+        }
         val custName = current.customerName.trim().ifEmpty {
             if (current.orderType == OrderType.DINE_IN) current.selectedTable?.name ?: "Meja"
             else "Walk-In Customer"
@@ -702,5 +730,118 @@ class PosViewModel(
 
     fun clearMessage() {
         _uiState.update { it.copy(feedbackMessage = null) }
+    }
+
+    fun openShiftDialog() {
+        _uiState.update { it.copy(showOpenShiftDialog = true, openShiftError = null) }
+        preloadOpenShiftDraft()
+    }
+
+    fun dismissOpenShiftDialog() {
+        _uiState.update { it.copy(showOpenShiftDialog = false, openShiftError = null) }
+    }
+
+    fun updateOpenShiftCashInput(raw: String) {
+        _uiState.update {
+            it.copy(
+                openShiftCashInput = sanitizeIntegerInput(raw),
+                openShiftError = null,
+            )
+        }
+    }
+
+    fun applyOpenShiftCashPreset(amount: Long) {
+        _uiState.update {
+            it.copy(
+                openShiftCashInput = amount.toString(),
+                openShiftError = null,
+            )
+        }
+    }
+
+    fun updateOpenShiftCashierName(name: String) {
+        _uiState.update {
+            it.copy(
+                openShiftCashierName = name,
+                openShiftError = null,
+            )
+        }
+    }
+
+    private fun preloadOpenShiftDraft() {
+        viewModelScope.launch {
+            when (val res = getShiftHandoverUseCase()) {
+                is ApiResult.Success -> {
+                    val ws = res.data
+                    val draft = ws.activeDraft
+                    _uiState.update { current ->
+                        current.copy(
+                            openShiftStaffNames = ws.staffNames,
+                            openShiftDraftCache = draft,
+                            openShiftCashierName = current.openShiftCashierName.ifBlank {
+                                draft.shiftInCashierName.ifBlank { ws.staffNames.firstOrNull().orEmpty() }
+                            },
+                            openShiftCashInput = current.openShiftCashInput.ifBlank {
+                                draft.openingCash.takeIf { it > 0L }?.toString().orEmpty()
+                            },
+                        )
+                    }
+                }
+                is ApiResult.Error -> Unit
+            }
+        }
+    }
+
+    fun submitOpenShift() {
+        val current = _uiState.value
+        if (current.isOpeningShift) return
+        val openingCash = current.openShiftCashInput.toLongOrNull() ?: 0L
+        val draft = current.openShiftDraftCache
+        val cashierIn = current.openShiftCashierName.trim().ifBlank {
+            draft?.shiftInCashierName.orEmpty()
+        }
+        val cashierOut = draft?.shiftOutCashierName?.ifBlank { cashierIn } ?: cashierIn
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isOpeningShift = true, openShiftError = null) }
+            val res = saveShiftHandoverUseCase(
+                shiftInCashierName = cashierIn,
+                shiftOutCashierName = cashierOut,
+                shiftStartIso = draft?.shiftStartIso?.takeIf { it.isNotBlank() },
+                shiftEndIso = draft?.shiftEndIso,
+                openingCash = openingCash,
+                actualClosingCash = draft?.actualClosingCash,
+                closingNotes = draft?.closingNotes.orEmpty(),
+                incomes = draft?.incomes.orEmpty(),
+                expenses = draft?.expenses.orEmpty(),
+                markShiftOpen = true,
+            )
+            when (res) {
+                is ApiResult.Success -> {
+                    _uiState.update { state ->
+                        val updatedCatalog = state.catalog?.let { cat ->
+                            cat.copy(outlet = cat.outlet.copy(isShiftOpen = true))
+                        }
+                        state.copy(
+                            catalog = updatedCatalog,
+                            openShiftDraftCache = res.data,
+                            isOpeningShift = false,
+                            showOpenShiftDialog = false,
+                            openShiftError = null,
+                            feedbackMessage = "Kas Awal (${formatRupiah(openingCash)}) tersimpan! Shift kasir kini DIBUKA.",
+                            isError = false,
+                        )
+                    }
+                }
+                is ApiResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isOpeningShift = false,
+                            openShiftError = res.message,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

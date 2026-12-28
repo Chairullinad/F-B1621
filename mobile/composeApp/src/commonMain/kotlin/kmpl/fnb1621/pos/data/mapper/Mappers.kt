@@ -129,6 +129,7 @@ fun DashboardSummaryResponseDto.toDomain() = DashboardSummary(
 fun PosOutletDto.toDomain() = PosOutletConfig(
     id = id,
     name = name,
+    isShiftOpen = isShiftOpen,
     taxConfig = TaxAndServiceConfig(
         taxEnabled = taxConfig.taxEnabled,
         taxPercent = taxConfig.taxPercent,

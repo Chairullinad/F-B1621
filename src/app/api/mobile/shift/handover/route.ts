@@ -28,6 +28,7 @@ const saveHandoverSchema = z.object({
   closingNotes: z.string().trim().max(500).default(DEFAULT_SHIFT_CLOSING_NOTES),
   incomes: z.array(adjustmentItemSchema).max(100).default([]),
   expenses: z.array(expenseItemSchema).max(100).default([]),
+  markShiftOpen: z.boolean().optional().default(false),
 });
 
 export async function GET(request: NextRequest) {
@@ -92,6 +93,7 @@ export async function PUT(request: NextRequest) {
         closingNotes: parsed.data.closingNotes,
         incomes: parsed.data.incomes,
         expenses: parsed.data.expenses,
+        markShiftOpen: parsed.data.markShiftOpen,
       });
 
       return NextResponse.json(res, { status: res.ok ? 200 : 400 });

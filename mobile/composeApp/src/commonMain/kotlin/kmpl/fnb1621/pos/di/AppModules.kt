@@ -101,7 +101,7 @@ val presentationModule = module {
     viewModel { PrinterViewModel(get()) }
     viewModel { LoginViewModel(get()) }
     viewModel { DashboardViewModel(get(), get(), get(), get()) }
-    viewModel { PosViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { PosViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { HandoverViewModel(get(), get(), get()) }
     viewModel { OpnameViewModel(get(), get(), get(), get()) }
     viewModel { WasteViewModel(get(), get()) }

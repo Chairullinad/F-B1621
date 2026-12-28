@@ -141,6 +141,55 @@ fun PosScreen(
             },
         )
 
+        if (uiState.catalog != null && !uiState.catalog!!.outlet.isShiftOpen) {
+            Surface(
+                color = FnbColors.SoftAmberBg,
+                border = BorderStroke(1.dp, FnbColors.WarningAmber.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Shift Kasir Ditutup",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FnbColors.TextPrimary,
+                        )
+                        Text(
+                            text = "Input Kas Awal untuk membuka shift & mengaktifkan pesanan / Open Bill.",
+                            fontSize = 12.sp,
+                            color = FnbColors.TextSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = viewModel::openShiftDialog,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FnbColors.SuccessGreen,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Buka Shift",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+
         uiState.feedbackMessage?.let { msg ->
             Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 FnbMessageBanner(
@@ -384,6 +433,22 @@ fun PosScreen(
                 }
             }
         }
+    }
+
+    if (uiState.showOpenShiftDialog) {
+        OpenShiftCashDialog(
+            outletName = uiState.catalog?.outlet?.name ?: "Outlet",
+            cashierName = uiState.openShiftCashierName,
+            staffNames = uiState.openShiftStaffNames,
+            openingCashInput = uiState.openShiftCashInput,
+            isSubmitting = uiState.isOpeningShift,
+            errorMessage = uiState.openShiftError,
+            onCashierNameChanged = viewModel::updateOpenShiftCashierName,
+            onOpeningCashChanged = viewModel::updateOpenShiftCashInput,
+            onSelectPreset = viewModel::applyOpenShiftCashPreset,
+            onSubmit = viewModel::submitOpenShift,
+            onDismiss = viewModel::dismissOpenShiftDialog,
+        )
     }
 
     uiState.addonDraft?.let { draft ->

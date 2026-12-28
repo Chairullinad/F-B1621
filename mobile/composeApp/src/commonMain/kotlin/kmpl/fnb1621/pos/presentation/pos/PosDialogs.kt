@@ -3,6 +3,7 @@ package kmpl.fnb1621.pos.presentation.pos
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.util.formatRupiah
+import kmpl.fnb1621.pos.core.util.sanitizeIntegerInput
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
@@ -365,7 +367,7 @@ fun DiscountEditorDialog(
                 if (discType != DiscountType.NONE) {
                     OutlinedTextField(
                         value = discValue,
-                        onValueChange = { discValue = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = { discValue = sanitizeIntegerInput(it) },
                         label = {
                             Text(if (discType == DiscountType.PERCENT) "Persentase (%)" else "Nominal Diskon (Rp)")
                         },
@@ -547,6 +549,147 @@ fun TransactionSuccessDialog(
                     onClick = onNewTransaction,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun OpenShiftCashDialog(
+    outletName: String,
+    cashierName: String,
+    staffNames: List<String>,
+    openingCashInput: String,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+    onCashierNameChanged: (String) -> Unit,
+    onOpeningCashChanged: (String) -> Unit,
+    onSelectPreset: (Long) -> Unit,
+    onSubmit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val currentCashValue = openingCashInput.toLongOrNull() ?: 0L
+    Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
+        Surface(
+            color = FnbColors.SurfaceWhite,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Buka Shift Kasir",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = FnbColors.DarkNavy,
+                )
+                Text(
+                    text = "Shift $outletName sedang ditutup. Masukkan modal kas awal laci untuk membuka kasir, menerima pesanan, dan membuka Open Bill.",
+                    fontSize = 12.sp,
+                    color = FnbColors.TextSecondary,
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = FnbColors.SoftRedBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FnbColors.DangerRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            fontSize = 12.sp,
+                            color = FnbColors.DangerRed,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = cashierName,
+                    onValueChange = onCashierNameChanged,
+                    label = { Text("Kasir Shift Masuk") },
+                    placeholder = { Text("Nama kasir yang membuka shift") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (staffNames.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        staffNames.forEach { staff ->
+                            FilterChip(
+                                selected = cashierName.equals(staff, ignoreCase = true),
+                                onClick = { onCashierNameChanged(staff) },
+                                label = { Text(staff, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = FnbColors.PrimaryBlue,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = openingCashInput,
+                    onValueChange = onOpeningCashChanged,
+                    label = { Text("Kas Awal Laci (Rp)") },
+                    placeholder = { Text("0") },
+                    prefix = { Text("Rp ", fontWeight = FontWeight.Bold) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(100_000L, 200_000L, 300_000L, 500_000L).forEach { preset ->
+                        FilterChip(
+                            selected = currentCashValue == preset,
+                            onClick = { onSelectPreset(preset) },
+                            label = { Text(formatRupiah(preset), fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FnbColors.SoftBlueTint,
+                                selectedLabelColor = FnbColors.PrimaryBlueDark,
+                            ),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FnbOutlinedButton(
+                        text = "Nanti",
+                        onClick = onDismiss,
+                        enabled = !isSubmitting,
+                        modifier = Modifier.weight(0.38f),
+                    )
+                    FnbPrimaryButton(
+                        text = "Simpan & Buka Shift",
+                        onClick = onSubmit,
+                        loading = isSubmitting,
+                        containerColor = FnbColors.SuccessGreen,
+                        modifier = Modifier.weight(0.62f),
+                    )
+                }
             }
         }
     }

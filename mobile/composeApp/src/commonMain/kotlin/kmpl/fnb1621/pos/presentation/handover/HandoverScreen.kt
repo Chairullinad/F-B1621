@@ -237,6 +237,7 @@ fun HandoverScreen(
                         value = uiState.openingCashInput,
                         onValueChange = viewModel::onOpeningCashChanged,
                         label = { Text("Modal Kas Awal Laci (Rp)") },
+                        placeholder = { Text("0") },
                         prefix = { Text("Rp ", fontWeight = FontWeight.Bold) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

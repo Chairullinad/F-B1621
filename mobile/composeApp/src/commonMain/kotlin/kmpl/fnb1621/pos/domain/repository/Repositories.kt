@@ -84,6 +84,7 @@ interface ShiftRepository {
         closingNotes: String,
         incomes: List<ShiftCashIncome>,
         expenses: List<ShiftCashExpense>,
+        markShiftOpen: Boolean = false,
     ): ApiResult<ShiftDraft>
 
     suspend fun getClosingWorkspace(

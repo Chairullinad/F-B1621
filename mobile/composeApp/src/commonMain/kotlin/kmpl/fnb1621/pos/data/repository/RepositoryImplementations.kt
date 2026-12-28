@@ -222,6 +222,7 @@ class ShiftRepositoryImpl(
         closingNotes: String,
         incomes: List<ShiftCashIncome>,
         expenses: List<ShiftCashExpense>,
+        markShiftOpen: Boolean,
     ): ApiResult<ShiftDraft> {
         val req = SaveHandoverRequestDto(
             shiftInCashierName = shiftInCashierName,
@@ -248,6 +249,7 @@ class ShiftRepositoryImpl(
                     amount = it.amount,
                 )
             },
+            markShiftOpen = markShiftOpen,
         )
         return when (val res = shiftApi.saveHandover(req)) {
             is ApiResult.Success -> {

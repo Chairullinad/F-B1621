@@ -63,6 +63,7 @@ data class ShiftOutletDto(
     val id: String = "",
     val name: String = "1621 GROUP",
     val address: String? = null,
+    val isShiftOpen: Boolean = true,
 )
 
 @Serializable
@@ -114,6 +115,7 @@ data class SaveHandoverRequestDto(
     val closingNotes: String,
     val incomes: List<ShiftCashAdjustmentDto>,
     val expenses: List<ShiftCashAdjustmentDto>,
+    val markShiftOpen: Boolean = false,
 )
 
 @Serializable

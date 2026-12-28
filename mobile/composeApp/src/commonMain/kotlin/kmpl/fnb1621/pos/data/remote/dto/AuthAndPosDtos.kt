@@ -108,6 +108,7 @@ data class TaxConfigDto(
 data class PosOutletDto(
     val id: String,
     val name: String,
+    val isShiftOpen: Boolean = true,
     val taxConfig: TaxConfigDto = TaxConfigDto(),
     val maxCashierDiscountPercent: Double? = null,
     val maxCashierDiscountAmount: Long? = null,

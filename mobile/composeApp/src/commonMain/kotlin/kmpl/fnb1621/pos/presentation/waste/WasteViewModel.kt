@@ -3,6 +3,7 @@ package kmpl.fnb1621.pos.presentation.waste
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.core.util.sanitizeDecimalInput
 import kmpl.fnb1621.pos.domain.model.IngredientItem
 import kmpl.fnb1621.pos.domain.model.WastePageData
 import kmpl.fnb1621.pos.domain.model.WasteReason
@@ -139,21 +140,5 @@ class WasteViewModel(
 
     fun clearFeedback() {
         _uiState.update { it.copy(feedbackMessage = null) }
-    }
-
-    private fun sanitizeDecimalInput(raw: String): String {
-        val normalized = raw.replace(',', '.')
-        val sb = StringBuilder()
-        var hasDot = false
-        for (ch in normalized) {
-            if (ch.isDigit()) {
-                sb.append(ch)
-            } else if (ch == '.' && !hasDot) {
-                if (sb.isEmpty()) sb.append('0')
-                sb.append('.')
-                hasDot = true
-            }
-        }
-        return sb.toString()
     }
 }

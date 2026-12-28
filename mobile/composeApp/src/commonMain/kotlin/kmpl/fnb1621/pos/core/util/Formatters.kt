@@ -33,6 +33,46 @@ fun formatThousands(value: Long): String {
     return sb.reverse().toString()
 }
 
+/**
+ * Sanitasi input angka bulat (misal nominal Rupiah / diskon):
+ * hanya menyimpan digit dan otomatis menghapus angka 0 di depan saat angka lain diketik
+ * (contoh: "0100000" -> "100000", "00" -> "0", "" -> "").
+ */
+fun sanitizeIntegerInput(raw: String): String {
+    val digits = raw.filter { it.isDigit() }
+    if (digits.isEmpty()) return ""
+    return digits.trimStart('0').ifEmpty { "0" }
+}
+
+/**
+ * Sanitasi input angka desimal (misal qty opname / waste):
+ * mendukung koma atau titik, menghapus nol berlebih di depan bagian bulat
+ * (contoh: "05" -> "5", "00.5" -> "0.5", "0.5" -> "0.5").
+ */
+fun sanitizeDecimalInput(raw: String): String {
+    val normalized = raw.replace(',', '.')
+    val sb = StringBuilder()
+    var hasDot = false
+    for (ch in normalized) {
+        if (ch.isDigit()) {
+            sb.append(ch)
+        } else if (ch == '.' && !hasDot) {
+            if (sb.isEmpty()) sb.append('0')
+            sb.append('.')
+            hasDot = true
+        }
+    }
+    val cleaned = sb.toString()
+    if (cleaned.isEmpty()) return ""
+    val dotIndex = cleaned.indexOf('.')
+    if (dotIndex < 0) {
+        return cleaned.trimStart('0').ifEmpty { "0" }
+    }
+    val intPart = cleaned.substring(0, dotIndex).trimStart('0').ifEmpty { "0" }
+    val fracPart = cleaned.substring(dotIndex + 1)
+    return "$intPart.$fracPart"
+}
+
 private val WIB_ZONE = TimeZone.of("Asia/Jakarta")
 
 private val SHORT_MONTHS_ID = listOf(

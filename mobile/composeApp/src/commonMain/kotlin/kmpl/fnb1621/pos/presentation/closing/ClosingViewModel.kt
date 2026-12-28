@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.printer.EscPosReceiptBuilder
 import kmpl.fnb1621.pos.core.printer.ThermalPrinterManager
+import kmpl.fnb1621.pos.core.util.sanitizeIntegerInput
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
@@ -118,12 +119,12 @@ class ClosingViewModel(
     }
 
     fun onOpeningCashChanged(value: String) {
-        val digits = value.filter { it.isDigit() }
+        val digits = sanitizeIntegerInput(value)
         _uiState.update { recomputePreview(it.copy(openingCashInput = digits, feedbackMessage = null)) }
     }
 
     fun onActualClosingCashChanged(value: String) {
-        val digits = value.filter { it.isDigit() }
+        val digits = sanitizeIntegerInput(value)
         _uiState.update { recomputePreview(it.copy(actualClosingCashInput = digits, feedbackMessage = null)) }
     }
 

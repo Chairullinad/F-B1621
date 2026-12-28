@@ -56,6 +56,7 @@ class SaveShiftHandoverUseCase(private val shiftRepository: ShiftRepository) {
         closingNotes: String,
         incomes: List<ShiftCashIncome>,
         expenses: List<ShiftCashExpense>,
+        markShiftOpen: Boolean = false,
     ): ApiResult<ShiftDraft> {
         if (openingCash < 0L) {
             return ApiResult.Error("Kas awal tidak boleh negatif.")
@@ -70,6 +71,7 @@ class SaveShiftHandoverUseCase(private val shiftRepository: ShiftRepository) {
             closingNotes = closingNotes.trim(),
             incomes = incomes,
             expenses = expenses,
+            markShiftOpen = markShiftOpen,
         )
     }
 }

@@ -103,7 +103,7 @@ fun LoginScreen(
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "f&b1621 POS Mobile",
+                        text = "1621F&B",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = FnbColors.DarkNavy,
