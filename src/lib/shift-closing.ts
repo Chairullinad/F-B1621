@@ -1728,6 +1728,97 @@ export function mergeShiftCashAdjustments(params: {
   };
 }
 
+export interface RecalculableClosedShiftMetrics {
+  cashRevenue: number;
+  qrisRevenue: number;
+  cashRefundTotal: number;
+  paidOrders?: ReadonlyArray<unknown>;
+  cancelledOrders?: ReadonlyArray<unknown>;
+}
+
+export interface ReconcilableClosedShiftWithOrders<
+  TMetrics extends RecalculableClosedShiftMetrics = RecalculableClosedShiftMetrics,
+> extends ReconcilableClosedShiftReport {
+  cashRevenue?: number;
+  qrisRevenue?: number;
+  cashRefundTotal?: number;
+  metrics: TMetrics;
+}
+
+/**
+ * Merekonsiliasi laporan closing shift yang sudah ditutup (`audit_logs`)
+ * dengan metrik transaksi & refund terbaru dari tabel `orders`/`refunds`
+ * (mis. koreksi void QRIS 308rb & Open Bill `paid_at`) secara read-time
+ * tanpa memodifikasi `audit_logs` yang bersifat append-only.
+ */
+export function reconcileClosedShiftReportsWithOrders<
+  TMetrics extends RecalculableClosedShiftMetrics,
+  TReport extends ReconcilableClosedShiftWithOrders<TMetrics>,
+>(
+  reports: ReadonlyArray<TReport>,
+  recalculatedByReportNo: ReadonlyMap<
+    string,
+    { metrics: TMetrics; matchingOrdersCount: number }
+  >
+): TReport[] {
+  if (reports.length === 0 || recalculatedByReportNo.size === 0) {
+    return [...reports];
+  }
+
+  return reports.map((report) => {
+    const fresh = recalculatedByReportNo.get(report.reportNo);
+    if (!fresh) {
+      return report;
+    }
+
+    // Pertahankan snapshot laporan demo/seed sintetis yang tidak memiliki baris order riil di DB
+    if (
+      fresh.matchingOrdersCount === 0 &&
+      ((report.metrics.paidOrders?.length ?? 0) > 0 ||
+        report.metrics.cashRevenue > 0 ||
+        report.metrics.qrisRevenue > 0)
+    ) {
+      return report;
+    }
+
+    const bkCashInTotal =
+      typeof report.totalBookkeepingCashIn === "number"
+        ? report.totalBookkeepingCashIn
+        : (report.bookkeepingCashInEntries ?? []).reduce(
+            (sum, item) => sum + item.amount,
+            0
+          );
+    const bkCashOutTotal =
+      typeof report.totalBookkeepingCashOut === "number"
+        ? report.totalBookkeepingCashOut
+        : (report.bookkeepingCashOutEntries ?? []).reduce(
+            (sum, item) => sum + item.amount,
+            0
+          );
+
+    const recalculated = calculateShiftCashSummary({
+      openingCash: report.openingCash,
+      cashRevenue: fresh.metrics.cashRevenue,
+      cashRefundTotal: fresh.metrics.cashRefundTotal,
+      incomes: report.incomes ?? [],
+      expenses: report.expenses ?? [],
+      bookkeepingCashInTotal: bkCashInTotal,
+      bookkeepingCashOutTotal: bkCashOutTotal,
+      actualClosingCash: report.actualClosingCash,
+    });
+
+    return {
+      ...report,
+      cashRevenue: fresh.metrics.cashRevenue,
+      qrisRevenue: fresh.metrics.qrisRevenue,
+      cashRefundTotal: fresh.metrics.cashRefundTotal,
+      expectedClosingCash: recalculated.expectedClosingCash,
+      cashDifference: recalculated.cashDifference,
+      metrics: fresh.metrics,
+    };
+  });
+}
+
 
 
 

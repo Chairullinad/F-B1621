@@ -43,6 +43,7 @@ import {
   normalizeShiftDraftRow,
   parseTransferBookkeepingDescription,
   reconcileClosedShiftReportsWithBookkeeping,
+  reconcileClosedShiftReportsWithOrders,
   summarizeShiftBookkeepingEntries,
   summarizeShiftOrderFinancials,
   toWibDateKeyFromIso,
@@ -502,18 +503,42 @@ function getTodayStartIsoWIB(now: Date = new Date()): string {
   return new Date(startOfDayUtcMs).toISOString();
 }
 
-export async function computeShiftTransactionMetrics(params: {
+interface ShiftOrderDataset {
+  rawOrders: Array<Record<string, unknown>>;
+  orderedCategoryNames: string[];
+  categoryNameByProductId: Map<string, string>;
+  tableMap: Map<string, string>;
+  itemsByOrder: Map<
+    string,
+    Array<{
+      productName: string;
+      categoryName: string | null;
+      qty: number;
+      lineTotal: number;
+    }>
+  >;
+  paymentMethodByOrder: Map<string, PaymentMethod>;
+  splitAmountsByOrder: Map<string, { cashAmount: number; qrisAmount: number }>;
+  refundByOrder: Map<string, { amount: number; reason: string }>;
+}
+
+async function fetchShiftOrderDataset(params: {
+  admin?: ReturnType<typeof createSupabaseAdminClient>;
   outletId: string;
-  shiftStartIso: string;
-  shiftEndIso: string;
-}): Promise<ShiftTransactionMetrics> {
-  const admin = createSupabaseAdminClient();
+  windowStartIso: string;
+  windowEndIso: string;
+}): Promise<ShiftOrderDataset> {
+  const admin = params.admin ?? createSupabaseAdminClient();
+  const [sIso, eIso] =
+    params.windowStartIso <= params.windowEndIso
+      ? [params.windowStartIso, params.windowEndIso]
+      : [params.windowEndIso, params.windowStartIso];
 
   const [rawOrders, tablesRes, categoriesRes, productsRes] = await Promise.all([
     fetchAllPaginated<Record<string, unknown>>(async (from, to) => {
       const baseCols =
         "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason";
-      const shiftTimeOrFilter = `and(paid_at.gte.${params.shiftStartIso},paid_at.lte.${params.shiftEndIso}),and(paid_at.is.null,created_at.gte.${params.shiftStartIso},created_at.lte.${params.shiftEndIso})`;
+      const shiftTimeOrFilter = `and(paid_at.gte.${sIso},paid_at.lte.${eIso}),and(paid_at.is.null,created_at.gte.${sIso},created_at.lte.${eIso})`;
       const res = await admin
         .from("orders")
         .select(`${baseCols}, customer_name, is_entertain`)
@@ -576,65 +601,71 @@ export async function computeShiftTransactionMetrics(params: {
 
   const orderIds = rawOrders.map((o) => String(o.id));
 
-  const [itemRows, paymentRows, splitRows, refundRows, qrisAuditRows] = await Promise.all([
-    fetchInChunksPaginated<Record<string, unknown>>({
-      ids: orderIds,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("order_items")
-          .select("order_id, product_id, product_name, qty, note, line_total")
-          .in("order_id", chunk)
-          .order("created_at", { ascending: true })
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<Record<string, unknown>>({
-      ids: orderIds,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("payments")
-          .select("order_id, method")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<Record<string, unknown>>({
-      ids: orderIds,
-      onError: () => "ignore",
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("payment_splits")
-          .select("order_id, method, amount")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<Record<string, unknown>>({
-      ids: orderIds,
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("refunds")
-          .select("order_id, amount, reason")
-          .in("order_id", chunk)
-          .range(from, to),
-    }),
-    fetchInChunksPaginated<{ entity_id: string; action: string }>({
-      ids: orderIds,
-      onError: (err) => {
-        console.warn(
-          "[cashier-shift] Gagal membaca audit_logs QRIS:",
-          err.message
-        );
-        return "ignore";
-      },
-      fetchChunk: (chunk, from, to) =>
-        admin
-          .from("audit_logs")
-          .select("entity_id, action")
-          .eq("entity", "orders")
-          .in("entity_id", chunk)
-          .in("action", ["payment.qris_verified", "order.reopened_to_open_bill"])
-          .order("id", { ascending: false })
-          .range(from, to),
-    }),
-  ]);
+  const [itemRows, paymentRows, splitRows, refundRows, qrisAuditRows] =
+    await Promise.all([
+      fetchInChunksPaginated<Record<string, unknown>>({
+        ids: orderIds,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("order_items")
+            .select(
+              "order_id, product_id, product_name, qty, note, line_total"
+            )
+            .in("order_id", chunk)
+            .order("created_at", { ascending: true })
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<Record<string, unknown>>({
+        ids: orderIds,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("payments")
+            .select("order_id, method")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<Record<string, unknown>>({
+        ids: orderIds,
+        onError: () => "ignore",
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("payment_splits")
+            .select("order_id, method, amount")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<Record<string, unknown>>({
+        ids: orderIds,
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("refunds")
+            .select("order_id, amount, reason")
+            .in("order_id", chunk)
+            .range(from, to),
+      }),
+      fetchInChunksPaginated<{ entity_id: string; action: string }>({
+        ids: orderIds,
+        onError: (err) => {
+          console.warn(
+            "[cashier-shift] Gagal membaca audit_logs QRIS:",
+            err.message
+          );
+          return "ignore";
+        },
+        fetchChunk: (chunk, from, to) =>
+          admin
+            .from("audit_logs")
+            .select("entity_id, action")
+            .eq("entity", "orders")
+            .in("entity_id", chunk)
+            .in("action", [
+              "payment.qris_verified",
+              "order.reopened_to_open_bill",
+            ])
+            .order("id", { ascending: false })
+            .range(from, to),
+      }),
+    ]);
 
   const qrisVerifiedOrderIds = buildQrisOverrideOrderIdSet(qrisAuditRows);
 
@@ -682,7 +713,10 @@ export async function computeShiftTransactionMetrics(params: {
   for (const sr of splitRows) {
     const oid = String(sr.order_id ?? "");
     if (!oid) continue;
-    const prev = splitAmountsByOrder.get(oid) ?? { cashAmount: 0, qrisAmount: 0 };
+    const prev = splitAmountsByOrder.get(oid) ?? {
+      cashAmount: 0,
+      qrisAmount: 0,
+    };
     if (String(sr.method) === "cash") {
       prev.cashAmount += Number(sr.amount ?? 0);
     } else if (String(sr.method) === "qris") {
@@ -691,10 +725,7 @@ export async function computeShiftTransactionMetrics(params: {
     splitAmountsByOrder.set(oid, prev);
   }
 
-  const refundByOrder = new Map<
-    string,
-    { amount: number; reason: string }
-  >();
+  const refundByOrder = new Map<string, { amount: number; reason: string }>();
   for (const row of refundRows) {
     const oid = String(row.order_id);
     refundByOrder.set(oid, {
@@ -703,12 +734,52 @@ export async function computeShiftTransactionMetrics(params: {
     });
   }
 
+  return {
+    rawOrders,
+    orderedCategoryNames,
+    categoryNameByProductId,
+    tableMap,
+    itemsByOrder,
+    paymentMethodByOrder,
+    splitAmountsByOrder,
+    refundByOrder,
+  };
+}
+
+function buildShiftTransactionMetricsFromDataset(
+  dataset: ShiftOrderDataset,
+  shiftStartIso: string,
+  shiftEndIso: string
+): { metrics: ShiftTransactionMetrics; matchingOrdersCount: number } {
+  const [sIso, eIso] =
+    shiftStartIso <= shiftEndIso
+      ? [shiftStartIso, shiftEndIso]
+      : [shiftEndIso, shiftStartIso];
+  const sMs = Date.parse(sIso);
+  const eMs = Date.parse(eIso);
+
   const financialRows: ShiftOrderFinancialRow[] = [];
   const menuOrderInputs: MenuSalesDailyOrderInput[] = [];
   const paidOrders: ShiftOrderSummaryItem[] = [];
   const cancelledOrders: ShiftCancelledOrderItem[] = [];
+  let matchingOrdersCount = 0;
 
-  for (const raw of rawOrders) {
+  for (const raw of dataset.rawOrders) {
+    const effIso = String(
+      (raw.paid_at as string | null) ?? raw.created_at ?? ""
+    );
+    const effMs = Date.parse(effIso);
+    if (
+      !Number.isFinite(effMs) ||
+      !Number.isFinite(sMs) ||
+      !Number.isFinite(eMs) ||
+      effMs < sMs ||
+      effMs > eMs
+    ) {
+      continue;
+    }
+
+    matchingOrdersCount += 1;
     const id = String(raw.id);
     const orderNo = String(raw.order_no ?? "");
     const status = (raw.status as OrderStatus) ?? "pending";
@@ -716,7 +787,7 @@ export async function computeShiftTransactionMetrics(params: {
     const tableId = (raw.table_id as string | null) ?? null;
     const tableName = formatOrderDestinationLabel({
       orderType: String(raw.order_type ?? "dine_in"),
-      tableName: tableId ? tableMap.get(tableId) : null,
+      tableName: tableId ? dataset.tableMap.get(tableId) : null,
       customerName: (raw.customer_name as string | null) ?? null,
     });
 
@@ -725,16 +796,16 @@ export async function computeShiftTransactionMetrics(params: {
     const serviceAmount = Number(raw.service_amount ?? 0);
     const taxAmount = Number(raw.tax_amount ?? 0);
     const total = Number(raw.total ?? 0);
-    const orderItems = itemsByOrder.get(id) ?? [];
-    const hasRecordedPayment = paymentMethodByOrder.has(id);
+    const orderItems = dataset.itemsByOrder.get(id) ?? [];
+    const hasRecordedPayment = dataset.paymentMethodByOrder.has(id);
     const method: PaymentMethod =
-      paymentMethodByOrder.get(id) ??
+      dataset.paymentMethodByOrder.get(id) ??
       (raw.payment_choice as PaymentMethod | undefined) ??
       "cash";
-    const refundInfo = refundByOrder.get(id);
+    const refundInfo = dataset.refundByOrder.get(id);
     const refundAmt = refundInfo?.amount ?? 0;
 
-    const splitInfo = splitAmountsByOrder.get(id);
+    const splitInfo = dataset.splitAmountsByOrder.get(id);
     financialRows.push({
       status,
       source,
@@ -803,7 +874,7 @@ export async function computeShiftTransactionMetrics(params: {
 
   const financials = summarizeShiftOrderFinancials(financialRows);
   const menuSalesSummary = summarizeMenuSalesFromOrders(menuOrderInputs, {
-    preferredCategoryOrder: orderedCategoryNames,
+    preferredCategoryOrder: dataset.orderedCategoryNames,
   });
   const menuSalesDailySummary = summarizeMenuSalesByWibDay(menuOrderInputs);
 
@@ -818,36 +889,56 @@ export async function computeShiftTransactionMetrics(params: {
   );
 
   return {
-    shiftStartIso: params.shiftStartIso,
-    shiftEndIso: params.shiftEndIso,
-    grossSales: financials.grossSales,
-    totalDiscount: financials.totalDiscount,
-    totalService: financials.totalService,
-    totalTax: financials.totalTax,
-    netSales: financials.netSales,
-    cashRevenue: financials.cashRevenue,
-    qrisRevenue: financials.qrisRevenue,
-    cashOrderCount: financials.cashOrderCount,
-    qrisOrderCount: financials.qrisOrderCount,
-    cashRefundTotal: financials.cashRefundTotal,
-    entertainCount: financials.entertainCount,
-    entertainTotal: financials.entertainTotal,
-    selfOrderCount: financials.selfOrderCount,
-    selfOrderTotal: financials.selfOrderTotal,
-    selfOrderQrisTotal: financials.selfOrderQrisTotal,
-    selfOrderCashTotal: financials.selfOrderCashTotal,
-    manualOrderCount: financials.manualOrderCount,
-    manualOrderTotal: financials.manualOrderTotal,
-    manualOrderQrisTotal: financials.manualOrderQrisTotal,
-    manualOrderCashTotal: financials.manualOrderCashTotal,
-    paidOrders,
-    soldItemsSummary,
-    menuSalesSummary,
-    menuSalesDailySummary,
-    menuCategories: orderedCategoryNames,
-    menuOrderInputs,
-    cancelledOrders,
+    matchingOrdersCount,
+    metrics: {
+      shiftStartIso: sIso,
+      shiftEndIso: eIso,
+      grossSales: financials.grossSales,
+      totalDiscount: financials.totalDiscount,
+      totalService: financials.totalService,
+      totalTax: financials.totalTax,
+      netSales: financials.netSales,
+      cashRevenue: financials.cashRevenue,
+      qrisRevenue: financials.qrisRevenue,
+      cashOrderCount: financials.cashOrderCount,
+      qrisOrderCount: financials.qrisOrderCount,
+      cashRefundTotal: financials.cashRefundTotal,
+      entertainCount: financials.entertainCount,
+      entertainTotal: financials.entertainTotal,
+      selfOrderCount: financials.selfOrderCount,
+      selfOrderTotal: financials.selfOrderTotal,
+      selfOrderQrisTotal: financials.selfOrderQrisTotal,
+      selfOrderCashTotal: financials.selfOrderCashTotal,
+      manualOrderCount: financials.manualOrderCount,
+      manualOrderTotal: financials.manualOrderTotal,
+      manualOrderQrisTotal: financials.manualOrderQrisTotal,
+      manualOrderCashTotal: financials.manualOrderCashTotal,
+      paidOrders,
+      soldItemsSummary,
+      menuSalesSummary,
+      menuSalesDailySummary,
+      menuCategories: dataset.orderedCategoryNames,
+      menuOrderInputs,
+      cancelledOrders,
+    },
   };
+}
+
+export async function computeShiftTransactionMetrics(params: {
+  outletId: string;
+  shiftStartIso: string;
+  shiftEndIso: string;
+}): Promise<ShiftTransactionMetrics> {
+  const dataset = await fetchShiftOrderDataset({
+    outletId: params.outletId,
+    windowStartIso: params.shiftStartIso,
+    windowEndIso: params.shiftEndIso,
+  });
+  return buildShiftTransactionMetricsFromDataset(
+    dataset,
+    params.shiftStartIso,
+    params.shiftEndIso
+  ).metrics;
 }
 
 /**
@@ -1201,12 +1292,14 @@ async function fetchSavedShiftClosingReportsInRange(
     return { ok: true, reports };
   }
 
-  // Rekonsiliasi laporan tersimpan dengan entri Pembukuan Uang Masuk/Keluar terbaru
-  // (termasuk inputan lampau yang dicatat dengan entry_date tanggal shift terkait)
+  // Rekonsiliasi laporan tersimpan dengan entri order/refund terbaru & Pembukuan Uang Masuk/Keluar terbaru
+  // (termasuk koreksi void QRIS / split / Open Bill paid_at serta inputan lampau berdasarkan entry_date WIB)
   let minDateWib = toWibDateKeyFromIso(firstReport.shiftStartIso);
   let maxDateWib = toWibDateKeyFromIso(
     firstReport.shiftEndIso || firstReport.closedAtIso
   );
+  let minWindowIso = firstReport.shiftStartIso;
+  let maxWindowIso = firstReport.shiftEndIso || firstReport.closedAtIso;
   for (const r of reports) {
     const sDate = toWibDateKeyFromIso(r.shiftStartIso);
     const eDate = toWibDateKeyFromIso(r.shiftEndIso || r.closedAtIso);
@@ -1214,9 +1307,20 @@ async function fetchSavedShiftClosingReportsInRange(
     if (eDate > maxDateWib) maxDateWib = eDate;
     if (eDate < minDateWib) minDateWib = eDate;
     if (sDate > maxDateWib) maxDateWib = sDate;
+
+    const rStart = r.shiftStartIso;
+    const rEnd = r.shiftEndIso || r.closedAtIso;
+    const [orderedStart, orderedEnd] =
+      rStart <= rEnd ? [rStart, rEnd] : [rEnd, rStart];
+    if (orderedStart && (!minWindowIso || orderedStart < minWindowIso)) {
+      minWindowIso = orderedStart;
+    }
+    if (orderedEnd && (!maxWindowIso || orderedEnd > maxWindowIso)) {
+      maxWindowIso = orderedEnd;
+    }
   }
 
-  const [journalsRes, profilesRes] = await Promise.all([
+  const [journalsRes, profilesRes, orderDataset] = await Promise.all([
     admin
       .from("accounting_journals")
       .select(
@@ -1231,10 +1335,40 @@ async function fetchSavedShiftClosingReportsInRange(
       .from("profiles")
       .select("id, full_name")
       .eq("outlet_id", outletId),
+    fetchShiftOrderDataset({
+      admin,
+      outletId,
+      windowStartIso: minWindowIso,
+      windowEndIso: maxWindowIso,
+    }).catch(() => null),
   ]);
 
+  let orderReconciledReports = reports;
+  if (orderDataset) {
+    const recalculatedByReportNo = new Map<
+      string,
+      { metrics: ShiftTransactionMetrics; matchingOrdersCount: number }
+    >();
+    for (const r of reports) {
+      const rEnd = r.shiftEndIso || r.closedAtIso;
+      if (!r.reportNo || !r.shiftStartIso || !rEnd) continue;
+      recalculatedByReportNo.set(
+        r.reportNo,
+        buildShiftTransactionMetricsFromDataset(
+          orderDataset,
+          r.shiftStartIso,
+          rEnd
+        )
+      );
+    }
+    orderReconciledReports = reconcileClosedShiftReportsWithOrders(
+      reports,
+      recalculatedByReportNo
+    );
+  }
+
   if (journalsRes.error || !journalsRes.data) {
-    return { ok: true, reports };
+    return { ok: true, reports: orderReconciledReports };
   }
 
   const profileNameMap = new Map<string, string>();
@@ -1252,7 +1386,7 @@ async function fetchSavedShiftClosingReportsInRange(
   });
 
   const reconciledReports = reconcileClosedShiftReportsWithBookkeeping(
-    reports,
+    orderReconciledReports,
     bookkeepingEntries
   );
 

@@ -22,6 +22,7 @@ import {
   parseTransferBookkeepingDescription,
   pickCashierPrinterStation,
   reconcileClosedShiftReportsWithBookkeeping,
+  reconcileClosedShiftReportsWithOrders,
   summarizeShiftBookkeepingEntries,
   summarizeShiftExpensesByCategory,
   summarizeShiftOrderFinancials,
@@ -1012,5 +1013,60 @@ describe("src/lib/shift-closing.ts", () => {
     // 100.000 + 400.000 - 100.000 = 400.000
     assert.equal(reconciled[0]?.expectedClosingCash, 400000);
     assert.equal(reconciled[0]?.cashDifference, 100000);
+  });
+
+  it("merekonsiliasi otomatis snapshot Riwayat Closing Shift lama saat void QRIS dikoreksi tanpa mengubah audit_logs", () => {
+    const oldSavedReport = {
+      reportNo: "SHIFT-20261227-9001",
+      shiftStartIso: "2026-12-27T00:00:00+07:00",
+      shiftEndIso: "2026-12-27T22:00:00+07:00",
+      closedAtIso: "2026-12-27T22:00:00+07:00",
+      openingCash: 500000,
+      cashRevenue: 200000,
+      qrisRevenue: 552000, // snapshot lama masih mengikutkan void 308rb
+      cashRefundTotal: 308000, // snapshot lama keliru memotong laci dari void QRIS
+      expectedClosingCash: 392000, // 500rb + 200rb - 308rb
+      actualClosingCash: 700000,
+      cashDifference: 308000,
+      incomes: [],
+      expenses: [],
+      totalBookkeepingCashIn: 0,
+      totalBookkeepingCashOut: 0,
+      metrics: {
+        cashRevenue: 200000,
+        qrisRevenue: 552000,
+        cashRefundTotal: 308000,
+        paidOrders: [{ id: "o1" }, { id: "o2" }],
+        cancelledOrders: [{ id: "o0" }],
+      },
+    };
+
+    const recalculated = new Map([
+      [
+        "SHIFT-20261227-9001",
+        {
+          matchingOrdersCount: 3,
+          metrics: {
+            cashRevenue: 200000,
+            qrisRevenue: 244000,
+            cashRefundTotal: 0,
+            paidOrders: [{ id: "o1" }, { id: "o2" }],
+            cancelledOrders: [{ id: "o0" }],
+          },
+        },
+      ],
+    ]);
+
+    const res = reconcileClosedShiftReportsWithOrders(
+      [oldSavedReport],
+      recalculated
+    );
+
+    assert.equal(res[0]?.qrisRevenue, 244000);
+    assert.equal(res[0]?.cashRefundTotal, 0);
+    assert.equal(res[0]?.metrics.qrisRevenue, 244000);
+    // 500.000 + 200.000 - 0 = 700.000 -> cocok dengan fisik 700.000 (Selisih Pas!)
+    assert.equal(res[0]?.expectedClosingCash, 700000);
+    assert.equal(res[0]?.cashDifference, 0);
   });
 });
