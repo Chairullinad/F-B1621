@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
@@ -69,6 +70,8 @@ fun OpnameScreen(
     initialPhase: OpnamePhase,
     viewModel: OpnameViewModel,
     onBack: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     LaunchedEffect(initialPhase) {
         viewModel.selectInitialPhaseIfNeeded(initialPhase)
@@ -99,30 +102,32 @@ fun OpnameScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        FnbTopAppBar(
-            title = "Stock Opname",
-            subtitle = "${uiState.activePhase.label} • Blind Count",
-            onBack = onBack,
-            actions = {
-                if ((pageData?.unsyncedCount ?: 0) > 0) {
-                    FnbStatusBadge(
-                        text = "${pageData?.unsyncedCount} Unsynced",
-                        backgroundColor = FnbColors.SoftAmberBg,
-                        textColor = FnbColors.WarningAmber,
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.loadData() },
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Muat Ulang",
-                        tint = FnbColors.PrimaryBlue,
-                    )
-                }
-            },
-        )
+        if (showTopBar) {
+            FnbTopAppBar(
+                title = "Stock Opname",
+                subtitle = "${uiState.activePhase.label} • Blind Count",
+                onBack = onBack,
+                actions = {
+                    if ((pageData?.unsyncedCount ?: 0) > 0) {
+                        FnbStatusBadge(
+                            text = "${pageData?.unsyncedCount} Unsynced",
+                            backgroundColor = FnbColors.SoftAmberBg,
+                            textColor = FnbColors.WarningAmber,
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.loadData() },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Muat Ulang",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                },
+            )
+        }
 
         // Phase Switcher + Tab Bar (Opname Awal / Opname Akhir & Input / Riwayat)
         Surface(
@@ -217,6 +222,7 @@ fun OpnameScreen(
                     filteredIngredients = filteredIngredients,
                     filledCount = filledCount,
                     totalCount = totalCount,
+                    bottomBarClearance = bottomBarClearance,
                     onSearchChanged = viewModel::onSearchQueryChanged,
                     onCategorySelected = viewModel::onCategorySelected,
                     onCountChanged = viewModel::onCountInputChanged,
@@ -232,6 +238,7 @@ fun OpnameScreen(
                     opnames = pageData?.opnames.orEmpty(),
                     canApprove = pageData?.canAutoApprove == true,
                     reviewingOpnameId = uiState.reviewingOpnameId,
+                    bottomBarClearance = bottomBarClearance,
                     onReview = viewModel::reviewOpname,
                 )
             }
@@ -246,6 +253,7 @@ private fun OpnameInputContent(
     filteredIngredients: List<IngredientItem>,
     filledCount: Int,
     totalCount: Int,
+    bottomBarClearance: Dp,
     onSearchChanged: (String) -> Unit,
     onCategorySelected: (String) -> Unit,
     onCountChanged: (String, String) -> Unit,
@@ -259,7 +267,12 @@ private fun OpnameInputContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 14.dp,
+            bottom = 14.dp + bottomBarClearance,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
@@ -488,6 +501,7 @@ private fun OpnameHistoryContent(
     opnames: List<StockOpnameRecord>,
     canApprove: Boolean,
     reviewingOpnameId: String?,
+    bottomBarClearance: Dp,
     onReview: (opnameId: String, approve: Boolean) -> Unit,
 ) {
     if (opnames.isEmpty()) {
@@ -506,7 +520,12 @@ private fun OpnameHistoryContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 14.dp,
+            bottom = 14.dp + bottomBarClearance,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(opnames, key = { it.id }) { rec ->

@@ -18,6 +18,8 @@ data class PrinterUiState(
     val isLoadingList: Boolean = false,
     val isPrintingTest: Boolean = false,
     val hasPermission: Boolean = false,
+    val autoPrintOnPay: Boolean = true,
+    val autoPrintOnOpenBill: Boolean = true,
     val feedbackMessage: String? = null,
     val isError: Boolean = false,
 )
@@ -125,6 +127,14 @@ class PrinterViewModel(
 
     fun selectPaperSize(size: PaperSize) {
         printerManager.setPaperSize(size)
+    }
+
+    fun toggleAutoPrintOnPay() {
+        _uiState.update { it.copy(autoPrintOnPay = !it.autoPrintOnPay) }
+    }
+
+    fun toggleAutoPrintOnOpenBill() {
+        _uiState.update { it.copy(autoPrintOnOpenBill = !it.autoPrintOnOpenBill) }
     }
 
     fun printTestTicket(outletName: String) {

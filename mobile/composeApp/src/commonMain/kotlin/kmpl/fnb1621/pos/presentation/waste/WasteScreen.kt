@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -64,6 +65,8 @@ import kotlin.math.roundToLong
 fun WasteScreen(
     viewModel: WasteViewModel,
     onBack: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val pageData = uiState.pageData
@@ -82,23 +85,25 @@ fun WasteScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        FnbTopAppBar(
-            title = "Barang Rusak (Waste)",
-            subtitle = "Catat bahan baku rusak / kedaluwarsa & potong stok otomatis",
-            onBack = onBack,
-            actions = {
-                IconButton(
-                    onClick = viewModel::loadData,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Muat Ulang",
-                        tint = FnbColors.PrimaryBlue,
-                    )
-                }
-            },
-        )
+        if (showTopBar) {
+            FnbTopAppBar(
+                title = "Barang Rusak (Waste)",
+                subtitle = "Catat bahan baku rusak / kedaluwarsa & potong stok otomatis",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = viewModel::loadData,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Muat Ulang",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                },
+            )
+        }
 
         if (uiState.isLoading && pageData == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -109,7 +114,12 @@ fun WasteScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = 16.dp + bottomBarClearance,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             uiState.feedbackMessage?.let { msg ->

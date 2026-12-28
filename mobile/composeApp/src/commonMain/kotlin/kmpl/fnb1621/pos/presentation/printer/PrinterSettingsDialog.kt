@@ -159,7 +159,7 @@ fun PrinterSettingsDialog(
                     }
                 }
 
-                // Pilihan Ukuran Kertas
+                // Pilihan Ukuran Kertas & Cetak Otomatis
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -181,6 +181,44 @@ fun PrinterSettingsDialog(
                             ),
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = uiState.autoPrintOnPay,
+                        onClick = viewModel::toggleAutoPrintOnPay,
+                        label = {
+                            Text(
+                                text = if (uiState.autoPrintOnPay) "Auto-Bayar: Aktif" else "Auto-Bayar: Off",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = FnbColors.SoftGreenBg,
+                            selectedLabelColor = FnbColors.SuccessGreen,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = uiState.autoPrintOnOpenBill,
+                        onClick = viewModel::toggleAutoPrintOnOpenBill,
+                        label = {
+                            Text(
+                                text = if (uiState.autoPrintOnOpenBill) "Auto-OB: Aktif" else "Auto-OB: Off",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = FnbColors.SoftGreenBg,
+                            selectedLabelColor = FnbColors.SuccessGreen,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
                 uiState.feedbackMessage?.let { msg ->

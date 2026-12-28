@@ -1,16 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { z } from "zod";
+import { payMobileOrderSchema } from "@/lib/mobile-orders-api";
 import {
   getOrderReceiptDetail,
   processOrderPaymentAction,
 } from "@/server/cashier";
 import { withMobileApiStaff } from "@/server/mobile-api-auth";
-
-const payOrderSchema = z.object({
-  expectedVersion: z.number().int().min(1),
-  method: z.enum(["qris", "cash"]),
-  amountReceived: z.number().int("Nominal harus bilangan bulat Rupiah.").min(0),
-});
+import { parseMobileOrderRouteInput } from "@/server/mobile-orders-helpers";
 
 export async function POST(
   request: NextRequest,
@@ -24,47 +19,28 @@ export async function POST(
     },
     async () => {
       const { orderId } = await context.params;
-      if (!z.string().uuid().safeParse(orderId).success) {
-        return NextResponse.json(
-          { ok: false, message: "ID order tidak valid." },
-          { status: 400 }
-        );
-      }
-
-      let rawBody: unknown;
-      try {
-        rawBody = await request.json();
-      } catch {
-        return NextResponse.json(
-          { ok: false, message: "Format payload JSON tidak valid." },
-          { status: 400 }
-        );
-      }
-
-      const parsed = payOrderSchema.safeParse(rawBody);
-      if (!parsed.success) {
-        return NextResponse.json(
-          {
-            ok: false,
-            message:
-              parsed.error.issues[0]?.message ?? "Data pembayaran tidak valid.",
-          },
-          { status: 400 }
-        );
-      }
+      const parsed = await parseMobileOrderRouteInput(
+        request,
+        orderId,
+        payMobileOrderSchema
+      );
+      if (!parsed.ok) return parsed.response;
 
       const payRes = await processOrderPaymentAction({
-        orderId,
+        orderId: parsed.orderId,
         expectedVersion: parsed.data.expectedVersion,
         method: parsed.data.method,
         amountReceived: parsed.data.amountReceived,
+        splitCashAmount: parsed.data.splitCashAmount,
+        splitCashReceived: parsed.data.splitCashReceived,
+        splitQrisAmount: parsed.data.splitQrisAmount,
       });
 
       if (!payRes.ok) {
         return NextResponse.json(payRes, { status: 400 });
       }
 
-      const receiptDetail = await getOrderReceiptDetail(orderId);
+      const receiptDetail = await getOrderReceiptDetail(parsed.orderId);
 
       return NextResponse.json({
         ...payRes,

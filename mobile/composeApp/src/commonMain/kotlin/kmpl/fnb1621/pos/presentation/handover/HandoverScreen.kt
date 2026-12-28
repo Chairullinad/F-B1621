@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
@@ -65,6 +66,8 @@ fun HandoverScreen(
     viewModel: HandoverViewModel,
     onBack: () -> Unit,
     onGoToClosing: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val ws = uiState.workspace
@@ -78,23 +81,25 @@ fun HandoverScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        FnbTopAppBar(
-            title = "Operan Kasir",
-            subtitle = ws?.outletName ?: "Modal awal, arus kas & serah terima",
-            onBack = onBack,
-            actions = {
-                IconButton(
-                    onClick = viewModel::loadWorkspace,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Muat Ulang",
-                        tint = FnbColors.PrimaryBlue,
-                    )
-                }
-            },
-        )
+        if (showTopBar) {
+            FnbTopAppBar(
+                title = "Operan Kasir",
+                subtitle = ws?.outletName ?: "Modal awal, arus kas & serah terima",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = viewModel::loadWorkspace,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Muat Ulang",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                },
+            )
+        }
 
         if (uiState.isLoading && ws == null) {
             Box(
@@ -110,7 +115,7 @@ fun HandoverScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             uiState.feedbackMessage?.let { msg ->

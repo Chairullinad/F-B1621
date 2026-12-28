@@ -125,9 +125,13 @@ object EscPosReceiptBuilder {
         writeRaw(SIZE_NORMAL)
         writeRaw(BOLD_OFF)
 
-        val payLabel = if (receipt.paymentMethod == PaymentMethod.QRIS) "Bayar (QRIS)" else "Tunai"
+        val payLabel = when (receipt.paymentMethod) {
+            PaymentMethod.QRIS -> "Bayar (QRIS)"
+            PaymentMethod.SPLIT -> "Bayar (Split)"
+            PaymentMethod.CASH -> "Tunai"
+        }
         writeLine(formatColumns(payLabel, formatRupiah(receipt.amountReceived), w))
-        if (receipt.paymentMethod == PaymentMethod.CASH) {
+        if (receipt.paymentMethod != PaymentMethod.QRIS && receipt.changeAmount > 0L) {
             writeLine(formatColumns("Kembali", formatRupiah(receipt.changeAmount), w))
         }
         writeLine(divider)

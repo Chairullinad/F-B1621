@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -84,6 +85,23 @@ class MobileApiClient(
         authorized: Boolean = true,
     ): ApiResult<Res> = executeWithRetry(authorized) { accessToken, activeOutletId ->
         httpClient.put(buildUrl(path)) {
+            contentType(ContentType.Application.Json)
+            if (authorized && accessToken != null) {
+                header(HttpHeaders.Authorization, "Bearer $accessToken")
+            }
+            if (authorized && activeOutletId != null) {
+                header("X-Outlet-Id", activeOutletId)
+            }
+            setBody(json.encodeToString(body))
+        }
+    }
+
+    suspend inline fun <reified Req, reified Res> patch(
+        path: String,
+        body: Req,
+        authorized: Boolean = true,
+    ): ApiResult<Res> = executeWithRetry(authorized) { accessToken, activeOutletId ->
+        httpClient.patch(buildUrl(path)) {
             contentType(ContentType.Application.Json)
             if (authorized && accessToken != null) {
                 header(HttpHeaders.Authorization, "Bearer $accessToken")

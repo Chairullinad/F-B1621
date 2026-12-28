@@ -8,6 +8,17 @@ enum class OrderType(val apiValue: String, val label: String) {
 enum class PaymentMethod(val apiValue: String, val label: String) {
     CASH("cash", "Tunai"),
     QRIS("qris", "QRIS"),
+    SPLIT("split", "Split"),
+    ;
+
+    companion object {
+        fun fromApi(raw: String?): PaymentMethod =
+            when (raw?.lowercase()) {
+                "qris" -> QRIS
+                "split" -> SPLIT
+                else -> CASH
+            }
+    }
 }
 
 enum class DiscountType(val apiValue: String) {
@@ -122,6 +133,30 @@ data class PendingOrderItem(
     val lineTotal: Long,
 )
 
+data class OrderPaymentSplit(
+    val method: PaymentMethod,
+    val amount: Long,
+    val amountReceived: Long,
+    val changeAmount: Long,
+)
+
+data class OrderPaymentInfo(
+    val id: String,
+    val method: PaymentMethod,
+    val amountReceived: Long,
+    val changeAmount: Long,
+    val createdAt: String,
+    val splits: List<OrderPaymentSplit> = emptyList(),
+)
+
+data class OrderRefundInfo(
+    val id: String,
+    val amount: Long,
+    val reasonCategory: String,
+    val reason: String,
+    val createdAt: String,
+)
+
 data class PendingOrder(
     val id: String,
     val orderNo: String,
@@ -140,7 +175,33 @@ data class PendingOrder(
     val total: Long,
     val version: Int,
     val createdAt: String,
+    val expiresAt: String? = null,
+    val paidAt: String? = null,
+    val cancelledAt: String? = null,
+    val cancelReason: String? = null,
+    val isEntertain: Boolean = false,
+    val entertainReason: String? = null,
+    val payment: OrderPaymentInfo? = null,
+    val refund: OrderRefundInfo? = null,
     val items: List<PendingOrderItem>,
+)
+
+data class OrdersWorkspacePayload(
+    val outletName: String,
+    val isShiftOpen: Boolean,
+    val printerStationsCount: Int,
+    val pendingOrders: List<PendingOrder>,
+    val recentOrders: List<PendingOrder>,
+    val startDateWib: String,
+    val endDateWib: String,
+)
+
+data class OpenBillAppendTarget(
+    val orderId: String,
+    val orderNo: String,
+    val destinationLabel: String,
+    val expectedVersion: Int,
+    val existingTotal: Long,
 )
 
 data class ReceiptItem(

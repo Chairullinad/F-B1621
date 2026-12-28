@@ -6,11 +6,13 @@ import kmpl.fnb1621.pos.core.storage.SessionStorage
 import kmpl.fnb1621.pos.data.mapper.mergeIntoSession
 import kmpl.fnb1621.pos.data.mapper.toDomain
 import kmpl.fnb1621.pos.data.mapper.toStoredSession
+import kmpl.fnb1621.pos.data.mapper.toWorkspacePayload
 import kmpl.fnb1621.pos.data.remote.api.AuthApiService
 import kmpl.fnb1621.pos.data.remote.api.DashboardApiService
 import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
 import kmpl.fnb1621.pos.data.remote.api.PosApiService
 import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
+import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderItemRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.FinalizeClosingRequestDto
@@ -19,15 +21,20 @@ import kmpl.fnb1621.pos.data.remote.dto.OpnameCountPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.PayPendingOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.RecordWasteRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderItemPayloadDto
+import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.VoidOrderItemPayloadDto
+import kmpl.fnb1621.pos.data.remote.dto.VoidOrderRequestDto
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
 import kmpl.fnb1621.pos.domain.model.OpnameCountInput
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OrderType
+import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
@@ -47,8 +54,10 @@ import kmpl.fnb1621.pos.domain.repository.AuthRepository
 import kmpl.fnb1621.pos.domain.repository.DashboardRepository
 import kmpl.fnb1621.pos.domain.repository.InventoryRepository
 import kmpl.fnb1621.pos.domain.repository.PosRepository
+import kmpl.fnb1621.pos.domain.repository.ReviseOrderItemParam
 import kmpl.fnb1621.pos.domain.repository.ShiftRepository
 import kmpl.fnb1621.pos.domain.repository.SubmitOrderItemParam
+import kmpl.fnb1621.pos.domain.repository.VoidOrderItemParam
 
 class AuthRepositoryImpl(
     private val authApi: AuthApiService,
@@ -114,6 +123,13 @@ class PosRepositoryImpl(
             dto.pendingOrders.map { it.toDomain() } to dto.recentOrders.map { it.toDomain() }
         }
 
+    override suspend fun getOrdersWorkspace(
+        startDateWib: String?,
+        endDateWib: String?,
+        search: String?,
+    ): ApiResult<OrdersWorkspacePayload> =
+        posApi.getOrders(startDateWib, endDateWib, search).map { it.toWorkspacePayload() }
+
     override suspend fun submitOrder(
         mode: String,
         orderType: OrderType,
@@ -126,6 +142,8 @@ class PosRepositoryImpl(
         paymentMethod: PaymentMethod,
         amountReceived: Long,
         idempotencyKey: String,
+        splitCashAmount: Long?,
+        splitQrisAmount: Long?,
     ): ApiResult<SubmitOrderOutcome> {
         val req = CreateOrderRequestDto(
             mode = mode,
@@ -145,6 +163,8 @@ class PosRepositoryImpl(
             discountReason = discountReason,
             paymentMethod = paymentMethod.apiValue,
             amountReceived = amountReceived,
+            splitCashAmount = splitCashAmount,
+            splitQrisAmount = splitQrisAmount,
             idempotencyKey = idempotencyKey,
         )
         return when (val res = posApi.submitOrder(req)) {
@@ -172,17 +192,144 @@ class PosRepositoryImpl(
         expectedVersion: Int,
         method: PaymentMethod,
         amountReceived: Long,
+        splitCashAmount: Long?,
+        splitCashReceived: Long?,
+        splitQrisAmount: Long?,
     ): ApiResult<ReceiptDetail> {
         val req = PayPendingOrderRequestDto(
             expectedVersion = expectedVersion,
             method = method.apiValue,
             amountReceived = amountReceived,
+            splitCashAmount = splitCashAmount,
+            splitCashReceived = splitCashReceived,
+            splitQrisAmount = splitQrisAmount,
         )
         return when (val res = posApi.payOrder(orderId, req)) {
             is ApiResult.Success -> {
                 val receipt = res.data.receiptDetail?.toDomain()
                 if (!res.data.ok || receipt == null) {
                     ApiResult.Error(res.data.message.ifBlank { "Pembayaran gagal." })
+                } else {
+                    ApiResult.Success(receipt)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun appendOpenBill(
+        orderId: String,
+        expectedVersion: Int,
+        items: List<SubmitOrderItemParam>,
+    ): ApiResult<SubmitOrderOutcome> {
+        val req = AppendOpenBillRequestDto(
+            expectedVersion = expectedVersion,
+            items = items.map {
+                CreateOrderItemRequestDto(
+                    productId = it.productId,
+                    qty = it.qty,
+                    note = it.note,
+                    addonOptionIds = it.addonOptionIds,
+                )
+            },
+        )
+        return when (val res = posApi.appendOpenBill(orderId, req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal menambah item Open Bill." })
+                } else {
+                    ApiResult.Success(
+                        SubmitOrderOutcome(
+                            orderId = res.data.orderId ?: orderId,
+                            orderNo = res.data.orderNo.orEmpty(),
+                            changeAmount = 0L,
+                            receiptDetail = res.data.receiptDetail?.toDomain(),
+                            message = res.data.message,
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun reviseOrder(
+        orderId: String,
+        expectedVersion: Int,
+        reason: String?,
+        items: List<ReviseOrderItemParam>?,
+        discountType: DiscountType?,
+        discountValue: Long?,
+        discountReason: String?,
+    ): ApiResult<String> {
+        val req = ReviseOrderRequestDto(
+            expectedVersion = expectedVersion,
+            reason = reason,
+            items = items?.map {
+                ReviseOrderItemPayloadDto(
+                    productId = it.productId,
+                    qty = it.qty,
+                    note = it.note,
+                )
+            },
+            discountType = discountType?.apiValue,
+            discountValue = discountValue,
+            discountReason = discountReason,
+        )
+        return when (val res = posApi.reviseOrder(orderId, req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal merevisi pesanan." })
+                } else {
+                    ApiResult.Success(res.data.message.ifBlank { "Pesanan berhasil direvisi." })
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun voidOrder(
+        orderId: String,
+        expectedVersion: Int,
+        mode: String,
+        reasonCategory: String,
+        reason: String,
+        itemsToVoid: List<VoidOrderItemParam>,
+    ): ApiResult<String> {
+        val req = VoidOrderRequestDto(
+            mode = mode,
+            expectedVersion = expectedVersion,
+            reasonCategory = reasonCategory,
+            reason = reason,
+            itemsToVoid = if (mode == "partial_items") {
+                itemsToVoid.map {
+                    VoidOrderItemPayloadDto(
+                        orderItemId = it.orderItemId,
+                        cancelQty = it.cancelQty,
+                    )
+                }
+            } else {
+                null
+            },
+        )
+        return when (val res = posApi.voidOrder(orderId, req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal membatalkan / void pesanan." })
+                } else {
+                    ApiResult.Success(res.data.message.ifBlank { "Pembatalan / void berhasil dicatat." })
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun reprintReceipt(orderId: String): ApiResult<ReceiptDetail> {
+        return when (val res = posApi.reprintReceipt(orderId)) {
+            is ApiResult.Success -> {
+                val receipt = res.data.receiptDetail?.toDomain()
+                if (!res.data.ok || receipt == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal memuat struk cetak ulang." })
                 } else {
                     ApiResult.Success(receipt)
                 }

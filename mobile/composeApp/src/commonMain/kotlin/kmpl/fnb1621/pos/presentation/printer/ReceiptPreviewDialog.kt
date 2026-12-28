@@ -146,10 +146,14 @@ fun ReceiptPreviewDialog(
                 }
 
                 ReceiptInfoRow(
-                    if (receipt.paymentMethod == PaymentMethod.QRIS) "Bayar (QRIS)" else "Tunai",
+                    when (receipt.paymentMethod) {
+                        PaymentMethod.QRIS -> "Bayar (QRIS)"
+                        PaymentMethod.SPLIT -> "Bayar (Split)"
+                        PaymentMethod.CASH -> "Tunai"
+                    },
                     formatRupiah(receipt.amountReceived),
                 )
-                if (receipt.paymentMethod == PaymentMethod.CASH) {
+                if (receipt.paymentMethod != PaymentMethod.QRIS && receipt.changeAmount > 0L) {
                     ReceiptInfoRow("Kembalian", formatRupiah(receipt.changeAmount))
                 }
 

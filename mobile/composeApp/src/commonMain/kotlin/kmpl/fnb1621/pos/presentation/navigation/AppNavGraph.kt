@@ -28,6 +28,7 @@ import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
+import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
 import kmpl.fnb1621.pos.presentation.closing.ClosingScreen
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
@@ -42,6 +43,7 @@ import kmpl.fnb1621.pos.presentation.opname.OpnameViewModel
 import kmpl.fnb1621.pos.presentation.pos.PosScreen
 import kmpl.fnb1621.pos.presentation.pos.PosViewModel
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
+import kmpl.fnb1621.pos.presentation.shell.CashierMainShell
 import kmpl.fnb1621.pos.presentation.waste.WasteScreen
 import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
 import kmpl.fnb1621.pos.resources.Res
@@ -53,6 +55,7 @@ import org.koin.compose.viewmodel.koinViewModel
 object FnbRoutes {
     const val SPLASH = "splash"
     const val LOGIN = "login"
+    const val CASHIER_SHELL = "cashier_shell"
     const val DASHBOARD = "dashboard"
     const val POS = "pos"
     const val HANDOVER = "handover"
@@ -87,13 +90,13 @@ fun AppNavGraph(
                     return@LaunchedEffect
                 }
                 val target = when (val synced = syncSession()) {
-                    is ApiResult.Success -> FnbRoutes.DASHBOARD
+                    is ApiResult.Success -> FnbRoutes.CASHIER_SHELL
                     is ApiResult.Error -> {
                         if (synced.statusCode == 401) {
                             logout()
                             FnbRoutes.LOGIN
                         } else {
-                            FnbRoutes.DASHBOARD
+                            FnbRoutes.CASHIER_SHELL
                         }
                     }
                 }
@@ -138,8 +141,29 @@ fun AppNavGraph(
             LoginScreen(
                 viewModel = vm,
                 onLoginSuccess = {
-                    navController.navigate(FnbRoutes.DASHBOARD) {
+                    navController.navigate(FnbRoutes.CASHIER_SHELL) {
                         popUpTo(FnbRoutes.LOGIN) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable(FnbRoutes.CASHIER_SHELL) {
+            val restoreSession: RestoreSessionUseCase = koinInject()
+            val switchOutlet: SwitchOutletUseCase = koinInject()
+            val logout: LogoutUseCase = koinInject()
+
+            CashierMainShell(
+                printerViewModel = printerViewModel,
+                restoreSessionUseCase = restoreSession,
+                switchOutletUseCase = switchOutlet,
+                logoutUseCase = logout,
+                onOpenOwnerDashboard = {
+                    navController.navigate(FnbRoutes.DASHBOARD)
+                },
+                onLoggedOut = {
+                    navController.navigate(FnbRoutes.LOGIN) {
+                        popUpTo(FnbRoutes.CASHIER_SHELL) { inclusive = true }
                     }
                 },
             )
@@ -157,7 +181,7 @@ fun AppNavGraph(
                 onOpenClosing = { navController.navigate(FnbRoutes.CLOSING) },
                 onLoggedOut = {
                     navController.navigate(FnbRoutes.LOGIN) {
-                        popUpTo(FnbRoutes.DASHBOARD) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 },
             )

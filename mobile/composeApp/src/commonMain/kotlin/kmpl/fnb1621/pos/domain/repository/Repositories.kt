@@ -7,6 +7,7 @@ import kmpl.fnb1621.pos.domain.model.DiscountType
 import kmpl.fnb1621.pos.domain.model.OpnameCountInput
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OrderType
+import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
@@ -41,6 +42,12 @@ interface DashboardRepository {
 interface PosRepository {
     suspend fun getCatalog(): ApiResult<PosCatalog>
     suspend fun getOrders(): ApiResult<Pair<List<PendingOrder>, List<PendingOrder>>>
+    suspend fun getOrdersWorkspace(
+        startDateWib: String? = null,
+        endDateWib: String? = null,
+        search: String? = null,
+    ): ApiResult<OrdersWorkspacePayload>
+
     suspend fun submitOrder(
         mode: String, // "paid" | "open_bill"
         orderType: OrderType,
@@ -53,6 +60,8 @@ interface PosRepository {
         paymentMethod: PaymentMethod,
         amountReceived: Long,
         idempotencyKey: String,
+        splitCashAmount: Long? = null,
+        splitQrisAmount: Long? = null,
     ): ApiResult<SubmitOrderOutcome>
 
     suspend fun payPendingOrder(
@@ -60,7 +69,37 @@ interface PosRepository {
         expectedVersion: Int,
         method: PaymentMethod,
         amountReceived: Long,
+        splitCashAmount: Long? = null,
+        splitCashReceived: Long? = null,
+        splitQrisAmount: Long? = null,
     ): ApiResult<ReceiptDetail>
+
+    suspend fun appendOpenBill(
+        orderId: String,
+        expectedVersion: Int,
+        items: List<SubmitOrderItemParam>,
+    ): ApiResult<SubmitOrderOutcome>
+
+    suspend fun reviseOrder(
+        orderId: String,
+        expectedVersion: Int,
+        reason: String?,
+        items: List<ReviseOrderItemParam>? = null,
+        discountType: DiscountType? = null,
+        discountValue: Long? = null,
+        discountReason: String? = null,
+    ): ApiResult<String>
+
+    suspend fun voidOrder(
+        orderId: String,
+        expectedVersion: Int,
+        mode: String, // "full" | "partial_items"
+        reasonCategory: String, // "outlet_fault" | "other"
+        reason: String,
+        itemsToVoid: List<VoidOrderItemParam> = emptyList(),
+    ): ApiResult<String>
+
+    suspend fun reprintReceipt(orderId: String): ApiResult<ReceiptDetail>
 
     suspend fun getReceiptDetail(orderId: String): ApiResult<ReceiptDetail>
 }
@@ -70,6 +109,17 @@ data class SubmitOrderItemParam(
     val qty: Int,
     val note: String?,
     val addonOptionIds: List<String>,
+)
+
+data class ReviseOrderItemParam(
+    val productId: String,
+    val qty: Int,
+    val note: String?,
+)
+
+data class VoidOrderItemParam(
+    val orderItemId: String,
+    val cancelQty: Int,
 )
 
 interface ShiftRepository {

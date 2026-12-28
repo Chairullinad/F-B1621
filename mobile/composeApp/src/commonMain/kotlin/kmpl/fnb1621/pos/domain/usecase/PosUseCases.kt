@@ -6,6 +6,7 @@ import kmpl.fnb1621.pos.domain.model.CartTotalsBreakdown
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
 import kmpl.fnb1621.pos.domain.model.OrderType
+import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
@@ -13,7 +14,9 @@ import kmpl.fnb1621.pos.domain.model.ReceiptDetail
 import kmpl.fnb1621.pos.domain.model.SubmitOrderOutcome
 import kmpl.fnb1621.pos.domain.model.TaxAndServiceConfig
 import kmpl.fnb1621.pos.domain.repository.PosRepository
+import kmpl.fnb1621.pos.domain.repository.ReviseOrderItemParam
 import kmpl.fnb1621.pos.domain.repository.SubmitOrderItemParam
+import kmpl.fnb1621.pos.domain.repository.VoidOrderItemParam
 import kotlin.math.roundToLong
 
 /**
@@ -87,6 +90,15 @@ class GetPosOrdersUseCase(private val posRepository: PosRepository) {
         posRepository.getOrders()
 }
 
+class GetOrdersWorkspaceUseCase(private val posRepository: PosRepository) {
+    suspend operator fun invoke(
+        startDateWib: String? = null,
+        endDateWib: String? = null,
+        search: String? = null,
+    ): ApiResult<OrdersWorkspacePayload> =
+        posRepository.getOrdersWorkspace(startDateWib, endDateWib, search)
+}
+
 class SubmitPosOrderUseCase(private val posRepository: PosRepository) {
     suspend operator fun invoke(
         mode: String,
@@ -100,6 +112,8 @@ class SubmitPosOrderUseCase(private val posRepository: PosRepository) {
         paymentMethod: PaymentMethod,
         amountReceived: Long,
         idempotencyKey: String,
+        splitCashAmount: Long? = null,
+        splitQrisAmount: Long? = null,
     ): ApiResult<SubmitOrderOutcome> {
         if (cartItems.isEmpty()) {
             return ApiResult.Error("Keranjang masih kosong. Pilih minimal 1 menu.")
@@ -129,6 +143,8 @@ class SubmitPosOrderUseCase(private val posRepository: PosRepository) {
             paymentMethod = paymentMethod,
             amountReceived = amountReceived,
             idempotencyKey = idempotencyKey,
+            splitCashAmount = splitCashAmount,
+            splitQrisAmount = splitQrisAmount,
         )
     }
 }
@@ -139,12 +155,85 @@ class PayPendingOrderUseCase(private val posRepository: PosRepository) {
         expectedVersion: Int,
         method: PaymentMethod,
         amountReceived: Long,
+        splitCashAmount: Long? = null,
+        splitCashReceived: Long? = null,
+        splitQrisAmount: Long? = null,
     ): ApiResult<ReceiptDetail> = posRepository.payPendingOrder(
         orderId = orderId,
         expectedVersion = expectedVersion,
         method = method,
         amountReceived = amountReceived,
+        splitCashAmount = splitCashAmount,
+        splitCashReceived = splitCashReceived,
+        splitQrisAmount = splitQrisAmount,
     )
+}
+
+class AppendOpenBillUseCase(private val posRepository: PosRepository) {
+    suspend operator fun invoke(
+        orderId: String,
+        expectedVersion: Int,
+        cartItems: List<CartItem>,
+    ): ApiResult<SubmitOrderOutcome> {
+        if (cartItems.isEmpty()) {
+            return ApiResult.Error("Pilih minimal 1 item untuk ditambahkan ke Open Bill.")
+        }
+        return posRepository.appendOpenBill(
+            orderId = orderId,
+            expectedVersion = expectedVersion,
+            items = cartItems.map { item ->
+                SubmitOrderItemParam(
+                    productId = item.product.id,
+                    qty = item.qty,
+                    note = item.note.trim().ifEmpty { null },
+                    addonOptionIds = item.selectedAddons.map { it.optionId },
+                )
+            },
+        )
+    }
+}
+
+class RevisePendingOrderUseCase(private val posRepository: PosRepository) {
+    suspend operator fun invoke(
+        orderId: String,
+        expectedVersion: Int,
+        reason: String?,
+        items: List<ReviseOrderItemParam>? = null,
+        discountType: DiscountType? = null,
+        discountValue: Long? = null,
+        discountReason: String? = null,
+    ): ApiResult<String> = posRepository.reviseOrder(
+        orderId = orderId,
+        expectedVersion = expectedVersion,
+        reason = reason,
+        items = items,
+        discountType = discountType,
+        discountValue = discountValue,
+        discountReason = discountReason,
+    )
+}
+
+class VoidOrderUseCase(private val posRepository: PosRepository) {
+    suspend operator fun invoke(
+        orderId: String,
+        expectedVersion: Int,
+        mode: String,
+        reasonCategory: String,
+        reason: String,
+        itemsToVoid: List<VoidOrderItemParam> = emptyList(),
+    ): ApiResult<String> = posRepository.voidOrder(
+        orderId = orderId,
+        expectedVersion = expectedVersion,
+        mode = mode,
+        reasonCategory = reasonCategory,
+        reason = reason,
+        itemsToVoid = itemsToVoid,
+    )
+}
+
+class ReprintReceiptUseCase(private val posRepository: PosRepository) {
+    suspend operator fun invoke(orderId: String): ApiResult<ReceiptDetail> =
+        posRepository.reprintReceipt(orderId)
 }
 
 class GetReceiptDetailUseCase(private val posRepository: PosRepository) {

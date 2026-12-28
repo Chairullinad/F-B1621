@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -62,6 +63,8 @@ fun ClosingScreen(
     viewModel: ClosingViewModel,
     printerViewModel: PrinterViewModel,
     onBack: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val printerState by printerViewModel.connectionState.collectAsState()
@@ -78,30 +81,32 @@ fun ClosingScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        FnbTopAppBar(
-            title = "Closing Shift",
-            subtitle = ws?.outletName ?: "Rekonsiliasi laci & cetak laporan shift",
-            onBack = onBack,
-            actions = {
-                val isPrinterOk = printerState is PrinterConnectionState.Connected
-                FnbStatusBadge(
-                    text = if (isPrinterOk) "Printer Siap" else "Atur Printer",
-                    backgroundColor = if (isPrinterOk) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,
-                    textColor = if (isPrinterOk) FnbColors.SuccessGreen else FnbColors.PrimaryBlueDark,
-                    onClick = { showPrinterDialog = true },
-                )
-                IconButton(
-                    onClick = { viewModel.loadWorkspace() },
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Muat Ulang",
-                        tint = FnbColors.PrimaryBlue,
+        if (showTopBar) {
+            FnbTopAppBar(
+                title = "Closing Shift",
+                subtitle = ws?.outletName ?: "Rekonsiliasi laci & cetak laporan shift",
+                onBack = onBack,
+                actions = {
+                    val isPrinterOk = printerState is PrinterConnectionState.Connected
+                    FnbStatusBadge(
+                        text = if (isPrinterOk) "Printer Siap" else "Atur Printer",
+                        backgroundColor = if (isPrinterOk) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,
+                        textColor = if (isPrinterOk) FnbColors.SuccessGreen else FnbColors.PrimaryBlueDark,
+                        onClick = { showPrinterDialog = true },
                     )
-                }
-            },
-        )
+                    IconButton(
+                        onClick = { viewModel.loadWorkspace() },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Muat Ulang",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                },
+            )
+        }
 
         if (uiState.isLoading && ws == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -114,7 +119,7 @@ fun ClosingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             uiState.feedbackMessage?.let { msg ->

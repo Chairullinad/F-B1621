@@ -10,6 +10,7 @@ import kmpl.fnb1621.pos.data.remote.dto.MeResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ModulePermissionsDto
 import kmpl.fnb1621.pos.data.remote.dto.OutletOptionDto
 import kmpl.fnb1621.pos.data.remote.dto.PosCatalogResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.PosOrdersResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PosOutletDto
 import kmpl.fnb1621.pos.data.remote.dto.ReceiptDetailDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
@@ -31,7 +32,11 @@ import kmpl.fnb1621.pos.domain.model.MenuCategory
 import kmpl.fnb1621.pos.domain.model.MenuProduct
 import kmpl.fnb1621.pos.domain.model.ModulePermissions
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
+import kmpl.fnb1621.pos.domain.model.OrderPaymentInfo
+import kmpl.fnb1621.pos.domain.model.OrderPaymentSplit
+import kmpl.fnb1621.pos.domain.model.OrderRefundInfo
 import kmpl.fnb1621.pos.domain.model.OrderType
+import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.OutletOption
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
@@ -197,7 +202,7 @@ fun CashierOrderCardDto.toDomain() = PendingOrder(
     tableName = tableName,
     customerName = customerName,
     isOpenBill = isOpenBill,
-    paymentChoice = if (paymentChoice == "qris") PaymentMethod.QRIS else PaymentMethod.CASH,
+    paymentChoice = PaymentMethod.fromApi(paymentChoice),
     customerClaimedPaidAt = customerClaimedPaidAt,
     status = status,
     subtotal = subtotal,
@@ -207,6 +212,38 @@ fun CashierOrderCardDto.toDomain() = PendingOrder(
     total = total,
     version = version,
     createdAt = createdAt,
+    expiresAt = expiresAt,
+    paidAt = paidAt,
+    cancelledAt = cancelledAt,
+    cancelReason = cancelReason,
+    isEntertain = isEntertain,
+    entertainReason = entertainReason,
+    payment = payment?.let { p ->
+        OrderPaymentInfo(
+            id = p.id,
+            method = PaymentMethod.fromApi(p.method),
+            amountReceived = p.amountReceived,
+            changeAmount = p.changeAmount,
+            createdAt = p.createdAt,
+            splits = p.splits.map { s ->
+                OrderPaymentSplit(
+                    method = PaymentMethod.fromApi(s.method),
+                    amount = s.amount,
+                    amountReceived = s.amountReceived,
+                    changeAmount = s.changeAmount,
+                )
+            },
+        )
+    },
+    refund = refund?.let { r ->
+        OrderRefundInfo(
+            id = r.id,
+            amount = r.amount,
+            reasonCategory = r.reasonCategory,
+            reason = r.reason,
+            createdAt = r.createdAt,
+        )
+    },
     items = items.map {
         PendingOrderItem(
             id = it.id,
@@ -218,6 +255,16 @@ fun CashierOrderCardDto.toDomain() = PendingOrder(
             lineTotal = it.lineTotal,
         )
     },
+)
+
+fun PosOrdersResponseDto.toWorkspacePayload() = OrdersWorkspacePayload(
+    outletName = outlet?.name ?: "1621 GROUP",
+    isShiftOpen = outlet?.isShiftOpen ?: isShiftOpen,
+    printerStationsCount = printerStationsCount,
+    pendingOrders = pendingOrders.map { it.toDomain() },
+    recentOrders = recentOrders.map { it.toDomain() },
+    startDateWib = historyFilter.startDate,
+    endDateWib = historyFilter.endDate,
 )
 
 fun ReceiptDetailDto.toDomain() = ReceiptDetail(
@@ -235,7 +282,7 @@ fun ReceiptDetailDto.toDomain() = ReceiptDetail(
     isEntertain = isEntertain,
     entertainReason = entertainReason,
     cashierName = cashierName,
-    paymentMethod = if (paymentMethod == "qris") PaymentMethod.QRIS else PaymentMethod.CASH,
+    paymentMethod = PaymentMethod.fromApi(paymentMethod),
     subtotal = subtotal,
     discount = discount,
     discountReason = discountReason,

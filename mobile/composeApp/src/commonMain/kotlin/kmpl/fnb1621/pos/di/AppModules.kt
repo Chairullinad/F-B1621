@@ -17,10 +17,12 @@ import kmpl.fnb1621.pos.domain.repository.DashboardRepository
 import kmpl.fnb1621.pos.domain.repository.InventoryRepository
 import kmpl.fnb1621.pos.domain.repository.PosRepository
 import kmpl.fnb1621.pos.domain.repository.ShiftRepository
+import kmpl.fnb1621.pos.domain.usecase.AppendOpenBillUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateShiftCashPreviewUseCase
 import kmpl.fnb1621.pos.domain.usecase.FinalizeShiftClosingUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetDashboardSummaryUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetOrdersWorkspaceUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosCatalogUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosOrdersUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetReceiptDetailUseCase
@@ -32,18 +34,22 @@ import kmpl.fnb1621.pos.domain.usecase.LoginUseCase
 import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.PayPendingOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.RecordWasteUseCase
+import kmpl.fnb1621.pos.domain.usecase.ReprintReceiptUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.ReviewStockOpnameUseCase
+import kmpl.fnb1621.pos.domain.usecase.RevisePendingOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.SaveShiftHandoverUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitPosOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitStockOpnameUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
+import kmpl.fnb1621.pos.domain.usecase.VoidOrderUseCase
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
 import kmpl.fnb1621.pos.presentation.dashboard.DashboardViewModel
 import kmpl.fnb1621.pos.presentation.handover.HandoverViewModel
 import kmpl.fnb1621.pos.presentation.login.LoginViewModel
 import kmpl.fnb1621.pos.presentation.opname.OpnameViewModel
+import kmpl.fnb1621.pos.presentation.orders.OrdersViewModel
 import kmpl.fnb1621.pos.presentation.pos.PosViewModel
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
 import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
@@ -80,8 +86,13 @@ val domainModule = module {
     factory { CalculateCartTotalsUseCase() }
     factory { GetPosCatalogUseCase(get()) }
     factory { GetPosOrdersUseCase(get()) }
+    factory { GetOrdersWorkspaceUseCase(get()) }
     factory { SubmitPosOrderUseCase(get()) }
+    factory { AppendOpenBillUseCase(get()) }
     factory { PayPendingOrderUseCase(get()) }
+    factory { RevisePendingOrderUseCase(get()) }
+    factory { VoidOrderUseCase(get()) }
+    factory { ReprintReceiptUseCase(get()) }
     factory { GetReceiptDetailUseCase(get()) }
 
     factory { CalculateShiftCashPreviewUseCase() }
@@ -101,7 +112,8 @@ val presentationModule = module {
     viewModel { PrinterViewModel(get()) }
     viewModel { LoginViewModel(get()) }
     viewModel { DashboardViewModel(get(), get(), get(), get()) }
-    viewModel { PosViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { OrdersViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { PosViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { HandoverViewModel(get(), get(), get()) }
     viewModel { OpnameViewModel(get(), get(), get(), get()) }
     viewModel { WasteViewModel(get(), get()) }

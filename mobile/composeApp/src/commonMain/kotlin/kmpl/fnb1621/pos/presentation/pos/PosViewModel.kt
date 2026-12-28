@@ -12,6 +12,7 @@ import kmpl.fnb1621.pos.domain.model.CartTotalsBreakdown
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
 import kmpl.fnb1621.pos.domain.model.MenuProduct
+import kmpl.fnb1621.pos.domain.model.OpenBillAppendTarget
 import kmpl.fnb1621.pos.domain.model.OrderType
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
@@ -20,6 +21,7 @@ import kmpl.fnb1621.pos.domain.model.ProductAddonGroup
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
 import kmpl.fnb1621.pos.domain.model.SelectedAddonSummary
 import kmpl.fnb1621.pos.domain.model.ShiftDraft
+import kmpl.fnb1621.pos.domain.usecase.AppendOpenBillUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosCatalogUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosOrdersUseCase
@@ -36,7 +38,7 @@ import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 enum class PosPhoneTab { MENU, CART, ORDERS }
-enum class PosPaymentQuickPreset { NONE, EXACT, NOMINAL_50K, NOMINAL_100K, CUSTOM, QRIS }
+enum class PosPaymentQuickPreset { NONE, EXACT, NOMINAL_50K, NOMINAL_100K, CUSTOM, QRIS, SPLIT }
 
 data class AddonSelectionDraft(
     val product: MenuProduct,
@@ -85,9 +87,13 @@ data class PosUiState(
     val openShiftError: String? = null,
 
     val checkoutTarget: CheckoutTarget? = null,
+    val appendTarget: OpenBillAppendTarget? = null,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val quickPreset: PosPaymentQuickPreset = PosPaymentQuickPreset.EXACT,
     val customCashInput: String = "",
+    val splitCashAmountInput: String = "",
+    val splitCashReceivedInput: String = "",
+    val lastAppendedMessage: String? = null,
 
     val isLoading: Boolean = false,
     val isSubmitting: Boolean = false,
@@ -107,6 +113,7 @@ class PosViewModel(
     private val getPosOrdersUseCase: GetPosOrdersUseCase,
     private val calculateCartTotalsUseCase: CalculateCartTotalsUseCase,
     private val submitPosOrderUseCase: SubmitPosOrderUseCase,
+    private val appendOpenBillUseCase: AppendOpenBillUseCase,
     private val payPendingOrderUseCase: PayPendingOrderUseCase,
     private val getReceiptDetailUseCase: GetReceiptDetailUseCase,
     private val getShiftHandoverUseCase: GetShiftHandoverUseCase,
@@ -494,16 +501,116 @@ class PosViewModel(
         _uiState.update { it.copy(checkoutTarget = null) }
     }
 
+    fun startAppendOpenBill(target: OpenBillAppendTarget) {
+        _uiState.update {
+            recalculateCart(
+                it.copy(
+                    appendTarget = target,
+                    checkoutTarget = null,
+                    phoneTab = PosPhoneTab.MENU,
+                    cartItems = emptyList(),
+                    discountType = DiscountType.NONE,
+                    discountValueInput = "",
+                    discountReason = "",
+                    feedbackMessage = null,
+                    lastAppendedMessage = null,
+                ),
+            )
+        }
+        if (_uiState.value.catalog == null) {
+            loadPosData()
+        }
+    }
+
+    fun cancelAppendOpenBill() {
+        _uiState.update {
+            recalculateCart(
+                it.copy(
+                    appendTarget = null,
+                    cartItems = emptyList(),
+                    feedbackMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun clearLastAppendedMessage() {
+        _uiState.update { it.copy(lastAppendedMessage = null) }
+    }
+
+    fun submitAppendOpenBill() {
+        val current = _uiState.value
+        val target = current.appendTarget ?: return
+        if (current.isSubmitting) return
+        if (current.cartItems.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    feedbackMessage = "Pilih minimal 1 menu untuk ditambahkan ke Open Bill #${target.orderNo}.",
+                    isError = true,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, feedbackMessage = null) }
+            when (
+                val res = appendOpenBillUseCase(
+                    orderId = target.orderId,
+                    expectedVersion = target.expectedVersion,
+                    cartItems = current.cartItems,
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val msg = res.data.message.ifBlank {
+                        "Item berhasil ditambahkan ke Open Bill #${target.orderNo}."
+                    }
+                    _uiState.update {
+                        recalculateCart(
+                            it.copy(
+                                isSubmitting = false,
+                                appendTarget = null,
+                                cartItems = emptyList(),
+                                phoneTab = PosPhoneTab.MENU,
+                                feedbackMessage = msg,
+                                lastAppendedMessage = msg,
+                                isError = false,
+                            ),
+                        )
+                    }
+                    refreshOrdersOnly()
+                }
+                is ApiResult.Error -> {
+                    _uiState.update {
+                        it.copy(isSubmitting = false, feedbackMessage = res.message, isError = true)
+                    }
+                }
+            }
+        }
+    }
+
     fun selectQuickPayment(preset: PosPaymentQuickPreset) {
         _uiState.update {
-            val nextMethod = if (preset == PosPaymentQuickPreset.QRIS) {
-                PaymentMethod.QRIS
+            val total = it.checkoutTarget?.breakdown?.total ?: it.cartTotals.total
+            val nextMethod = when (preset) {
+                PosPaymentQuickPreset.QRIS -> PaymentMethod.QRIS
+                PosPaymentQuickPreset.SPLIT -> PaymentMethod.SPLIT
+                else -> PaymentMethod.CASH
+            }
+            val defaultSplitCash = if (preset == PosPaymentQuickPreset.SPLIT && it.splitCashAmountInput.isBlank()) {
+                (total / 2L).toString()
             } else {
-                PaymentMethod.CASH
+                it.splitCashAmountInput
+            }
+            val defaultSplitRecv = if (preset == PosPaymentQuickPreset.SPLIT && it.splitCashReceivedInput.isBlank()) {
+                defaultSplitCash
+            } else {
+                it.splitCashReceivedInput
             }
             it.copy(
                 quickPreset = preset,
                 paymentMethod = nextMethod,
+                splitCashAmountInput = defaultSplitCash,
+                splitCashReceivedInput = defaultSplitRecv,
                 feedbackMessage = null,
             )
         }
@@ -520,6 +627,29 @@ class PosViewModel(
         }
     }
 
+    fun updateSplitCashAmountInput(raw: String) {
+        val digitsOnly = sanitizeIntegerInput(raw)
+        _uiState.update {
+            it.copy(
+                quickPreset = PosPaymentQuickPreset.SPLIT,
+                paymentMethod = PaymentMethod.SPLIT,
+                splitCashAmountInput = digitsOnly,
+                splitCashReceivedInput = digitsOnly,
+            )
+        }
+    }
+
+    fun updateSplitCashReceivedInput(raw: String) {
+        val digitsOnly = sanitizeIntegerInput(raw)
+        _uiState.update {
+            it.copy(
+                quickPreset = PosPaymentQuickPreset.SPLIT,
+                paymentMethod = PaymentMethod.SPLIT,
+                splitCashReceivedInput = digitsOnly,
+            )
+        }
+    }
+
     fun resolveEnteredAmountReceived(total: Long, state: PosUiState = _uiState.value): Long =
         when (state.quickPreset) {
             PosPaymentQuickPreset.EXACT -> total
@@ -527,6 +657,7 @@ class PosViewModel(
             PosPaymentQuickPreset.NOMINAL_100K -> 100_000L
             PosPaymentQuickPreset.CUSTOM -> state.customCashInput.toLongOrNull() ?: 0L
             PosPaymentQuickPreset.QRIS -> total
+            PosPaymentQuickPreset.SPLIT -> total
             PosPaymentQuickPreset.NONE -> 0L
         }
 
@@ -594,10 +725,42 @@ class PosViewModel(
 
         val total = target.breakdown.total
         val amountReceived = resolveEnteredAmountReceived(total, current)
+        val splitCashAmount = if (current.paymentMethod == PaymentMethod.SPLIT) {
+            (current.splitCashAmountInput.toLongOrNull() ?: 0L).coerceIn(0L, total)
+        } else {
+            null
+        }
+        val splitQrisAmount = if (splitCashAmount != null) {
+            (total - splitCashAmount).coerceAtLeast(0L)
+        } else {
+            null
+        }
+        val splitCashReceived = if (splitCashAmount != null) {
+            current.splitCashReceivedInput.toLongOrNull() ?: splitCashAmount
+        } else {
+            null
+        }
+
         if (current.paymentMethod == PaymentMethod.CASH && amountReceived < total) {
             _uiState.update {
                 it.copy(
                     feedbackMessage = "Nominal uang diterima kurang dari total tagihan.",
+                    isError = true,
+                )
+            }
+            return
+        }
+        if (
+            current.paymentMethod == PaymentMethod.SPLIT &&
+            (splitCashAmount == null ||
+                splitQrisAmount == null ||
+                splitCashAmount <= 0L ||
+                splitQrisAmount <= 0L ||
+                (splitCashReceived ?: 0L) < splitCashAmount)
+        ) {
+            _uiState.update {
+                it.copy(
+                    feedbackMessage = "Nominal Split Tunai + QRIS tidak valid atau uang tunai kurang.",
                     isError = true,
                 )
             }
@@ -612,6 +775,9 @@ class PosViewModel(
                     expectedVersion = target.pendingOrder.version,
                     method = current.paymentMethod,
                     amountReceived = amountReceived,
+                    splitCashAmount = splitCashAmount,
+                    splitCashReceived = splitCashReceived,
+                    splitQrisAmount = splitQrisAmount,
                 )
                 when (payRes) {
                     is ApiResult.Success -> {
@@ -643,8 +809,14 @@ class PosViewModel(
                     discountValue = discVal,
                     discountReason = current.discountReason,
                     paymentMethod = current.paymentMethod,
-                    amountReceived = amountReceived,
+                    amountReceived = if (current.paymentMethod == PaymentMethod.SPLIT) {
+                        splitCashReceived ?: amountReceived
+                    } else {
+                        amountReceived
+                    },
                     idempotencyKey = current.activeIdempotencyKey,
+                    splitCashAmount = splitCashAmount,
+                    splitQrisAmount = splitQrisAmount,
                 )
                 when (submitRes) {
                     is ApiResult.Success -> {

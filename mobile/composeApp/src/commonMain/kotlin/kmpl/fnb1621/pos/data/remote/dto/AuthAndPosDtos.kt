@@ -184,6 +184,33 @@ data class OrderItemDto(
 )
 
 @Serializable
+data class PaymentSplitDto(
+    val method: String = "cash",
+    val amount: Long = 0L,
+    val amountReceived: Long = 0L,
+    val changeAmount: Long = 0L,
+)
+
+@Serializable
+data class OrderPaymentDto(
+    val id: String = "",
+    val method: String = "cash",
+    val amountReceived: Long = 0L,
+    val changeAmount: Long = 0L,
+    val createdAt: String = "",
+    val splits: List<PaymentSplitDto> = emptyList(),
+)
+
+@Serializable
+data class OrderRefundDto(
+    val id: String = "",
+    val amount: Long = 0L,
+    val reasonCategory: String = "other",
+    val reason: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
 data class CashierOrderCardDto(
     val id: String,
     val orderNo: String,
@@ -201,15 +228,41 @@ data class CashierOrderCardDto(
     val taxAmount: Long = 0L,
     val total: Long = 0L,
     val version: Int = 1,
+    val expiresAt: String? = null,
     val createdAt: String = "",
+    val paidAt: String? = null,
+    val cancelledAt: String? = null,
+    val cancelReason: String? = null,
+    val isEntertain: Boolean = false,
+    val entertainReason: String? = null,
+    val payment: OrderPaymentDto? = null,
+    val refund: OrderRefundDto? = null,
     val items: List<OrderItemDto> = emptyList(),
+)
+
+@Serializable
+data class OrdersOutletBriefDto(
+    val id: String = "",
+    val name: String = "1621 GROUP",
+    val isShiftOpen: Boolean = true,
+)
+
+@Serializable
+data class HistoryFilterDto(
+    val startDate: String = "",
+    val endDate: String = "",
+    val label: String = "",
 )
 
 @Serializable
 data class PosOrdersResponseDto(
     val ok: Boolean = false,
+    val outlet: OrdersOutletBriefDto? = null,
+    val isShiftOpen: Boolean = true,
+    val printerStationsCount: Int = 0,
     val pendingOrders: List<CashierOrderCardDto> = emptyList(),
     val recentOrders: List<CashierOrderCardDto> = emptyList(),
+    val historyFilter: HistoryFilterDto = HistoryFilterDto(),
 )
 
 @Serializable
@@ -263,8 +316,11 @@ data class CreateOrderRequestDto(
     val discountType: String = "none",
     val discountValue: Long = 0L,
     val discountReason: String = "",
+    val takeawayServiceAmount: Long = 0L,
     val paymentMethod: String = "cash",
     val amountReceived: Long = 0L,
+    val splitCashAmount: Long? = null,
+    val splitQrisAmount: Long? = null,
     val idempotencyKey: String,
 )
 
@@ -283,6 +339,57 @@ data class PayPendingOrderRequestDto(
     val expectedVersion: Int,
     val method: String,
     val amountReceived: Long,
+    val splitCashAmount: Long? = null,
+    val splitCashReceived: Long? = null,
+    val splitQrisAmount: Long? = null,
+)
+
+@Serializable
+data class AppendOpenBillRequestDto(
+    val expectedVersion: Int,
+    val items: List<CreateOrderItemRequestDto>,
+)
+
+@Serializable
+data class AppendOpenBillResponseDto(
+    val ok: Boolean = false,
+    val message: String = "",
+    val orderId: String? = null,
+    val orderNo: String? = null,
+    val newTotal: Long? = null,
+    val receiptDetail: ReceiptDetailDto? = null,
+)
+
+@Serializable
+data class ReviseOrderItemPayloadDto(
+    val productId: String,
+    val qty: Int,
+    val note: String? = null,
+)
+
+@Serializable
+data class ReviseOrderRequestDto(
+    val expectedVersion: Int,
+    val reason: String? = null,
+    val items: List<ReviseOrderItemPayloadDto>? = null,
+    val discountType: String? = null,
+    val discountValue: Long? = null,
+    val discountReason: String? = null,
+)
+
+@Serializable
+data class VoidOrderItemPayloadDto(
+    val orderItemId: String,
+    val cancelQty: Int,
+)
+
+@Serializable
+data class VoidOrderRequestDto(
+    val mode: String, // "full" | "partial_items"
+    val expectedVersion: Int,
+    val reasonCategory: String = "other",
+    val reason: String,
+    val itemsToVoid: List<VoidOrderItemPayloadDto>? = null,
 )
 
 @Serializable

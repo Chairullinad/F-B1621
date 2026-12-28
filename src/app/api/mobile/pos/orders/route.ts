@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { filterMobileOrdersBySearch } from "@/lib/mobile-orders-api";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getCashierWorkspaceData } from "@/server/cashier";
 import {
   createManualCashierOrderAction,
@@ -26,12 +28,33 @@ const createMobileOrderSchema = z.object({
   discountType: z.enum(["none", "amount", "percent"]).optional(),
   discountValue: z.number().min(0).optional(),
   discountReason: z.string().trim().max(200).optional(),
-  paymentMethod: z.enum(["cash", "qris"]).default("cash"),
+  takeawayServiceAmount: z.number().int().min(0).max(10_000_000).optional(),
+  paymentMethod: z.enum(["cash", "qris", "split"]).default("cash"),
   amountReceived: z.number().int().min(0).default(0),
+  splitCashAmount: z.number().int().min(0).optional(),
+  splitQrisAmount: z.number().int().min(0).optional(),
   idempotencyKey: z.string().trim().min(6).max(100),
   isEntertain: z.boolean().optional(),
   entertainReason: z.string().trim().max(240).optional(),
 });
+
+async function readOutletShiftOpenSafe(outletId: string): Promise<boolean> {
+  try {
+    const admin = createSupabaseAdminClient();
+    const { data, error } = await admin
+      .from("outlets")
+      .select("is_shift_open")
+      .eq("id", outletId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return true;
+    }
+    return data.is_shift_open !== false;
+  } catch {
+    return true;
+  }
+}
 
 export async function GET(request: NextRequest) {
   return withMobileApiStaff(
@@ -40,18 +63,32 @@ export async function GET(request: NextRequest) {
       allowedRoles: ["owner", "cashier"],
       requiredPermission: "kasir",
     },
-    async () => {
+    async (staff) => {
       const sp = request.nextUrl.searchParams;
-      const data = await getCashierWorkspaceData({
-        historyStartDate: sp.get("startDate"),
-        historyEndDate: sp.get("endDate"),
-      });
+      const search = sp.get("search");
+      const [data, isShiftOpen] = await Promise.all([
+        getCashierWorkspaceData({
+          historyStartDate: sp.get("startDate"),
+          historyEndDate: sp.get("endDate"),
+        }),
+        readOutletShiftOpenSafe(staff.outletId),
+      ]);
+
+      const filteredRecent = filterMobileOrdersBySearch(
+        data.recentOrders,
+        search
+      );
 
       return NextResponse.json({
         ok: true,
-        outlet: data.outlet,
+        outlet: {
+          ...data.outlet,
+          isShiftOpen,
+        },
+        isShiftOpen,
+        printerStationsCount: data.printerStations.length,
         pendingOrders: data.pendingOrders,
-        recentOrders: data.recentOrders,
+        recentOrders: filteredRecent,
         historyFilter: data.historyFilter,
       });
     }
@@ -111,8 +148,11 @@ export async function POST(request: NextRequest) {
         discountType: payload.discountType,
         discountValue: payload.discountValue,
         discountReason: payload.discountReason,
+        takeawayServiceAmount: payload.takeawayServiceAmount,
         paymentMethod: payload.paymentMethod,
         amountReceived: payload.amountReceived,
+        splitCashAmount: payload.splitCashAmount,
+        splitQrisAmount: payload.splitQrisAmount,
         idempotencyKey: payload.idempotencyKey,
         isEntertain: payload.isEntertain,
         entertainReason: payload.entertainReason,

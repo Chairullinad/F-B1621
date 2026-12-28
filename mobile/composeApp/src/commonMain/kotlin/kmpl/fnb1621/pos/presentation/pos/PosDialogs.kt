@@ -474,7 +474,11 @@ fun TransactionSuccessDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            if (receipt.paymentMethod == PaymentMethod.QRIS) "Pembayaran (QRIS)" else "Pembayaran",
+                            when (receipt.paymentMethod) {
+                                PaymentMethod.QRIS -> "Pembayaran (QRIS)"
+                                PaymentMethod.SPLIT -> "Pembayaran (Split)"
+                                PaymentMethod.CASH -> "Pembayaran"
+                            },
                             fontSize = 13.sp,
                             color = FnbColors.TextSecondary,
                         )

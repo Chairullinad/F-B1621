@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -52,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +68,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
@@ -91,10 +95,27 @@ fun PosScreen(
     viewModel: PosViewModel,
     printerViewModel: PrinterViewModel,
     onBack: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
+    onOpenBillAppended: (() -> Unit)? = null,
+    onOrderCompleted: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val printerState by printerViewModel.connectionState.collectAsState()
     var showPrinterDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.lastAppendedMessage) {
+        if (uiState.lastAppendedMessage != null) {
+            onOpenBillAppended?.invoke()
+            viewModel.clearLastAppendedMessage()
+        }
+    }
+
+    LaunchedEffect(uiState.successReceipt) {
+        if (uiState.successReceipt != null) {
+            onOrderCompleted?.invoke()
+        }
+    }
 
     val outletName = uiState.catalog?.outlet?.name ?: "POS Kasir"
     val allProducts = uiState.catalog?.products.orEmpty()
@@ -112,34 +133,102 @@ fun PosScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        FnbTopAppBar(
-            title = if (uiState.checkoutTarget != null) "Rincian & Pembayaran" else "Kasir / POS",
-            subtitle = outletName,
-            onBack = {
-                if (uiState.checkoutTarget != null) {
-                    viewModel.closeCheckout()
-                } else {
-                    onBack()
-                }
-            },
-            actions = {
-                val connected = printerState is PrinterConnectionState.Connected
-                IconButton(onClick = { showPrinterDialog = true }) {
-                    Icon(
-                        imageVector = if (connected) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
-                        contentDescription = "Printer",
-                        tint = if (connected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
+        if (showTopBar) {
+            FnbTopAppBar(
+                title = if (uiState.checkoutTarget != null) "Rincian & Pembayaran" else "Kasir / POS",
+                subtitle = outletName,
+                onBack = {
+                    if (uiState.checkoutTarget != null) {
+                        viewModel.closeCheckout()
+                    } else {
+                        onBack()
+                    }
+                },
+                actions = {
+                    val connected = printerState is PrinterConnectionState.Connected
+                    IconButton(onClick = { showPrinterDialog = true }) {
+                        Icon(
+                            imageVector = if (connected) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
+                            contentDescription = "Printer",
+                            tint = if (connected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
+                        )
+                    }
+                    IconButton(onClick = viewModel::loadPosData) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh POS",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                },
+            )
+        } else if (uiState.checkoutTarget != null) {
+            Surface(
+                color = FnbColors.SurfaceWhite,
+                shadowElevation = 1.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = viewModel::closeCheckout) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali ke Keranjang",
+                            tint = FnbColors.PrimaryBlue,
+                        )
+                    }
+                    Text(
+                        text = "Rincian & Pembayaran",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = FnbColors.TextPrimary,
                     )
                 }
-                IconButton(onClick = viewModel::loadPosData) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh POS",
-                        tint = FnbColors.PrimaryBlue,
+            }
+        }
+
+        uiState.appendTarget?.let { target ->
+            Surface(
+                color = FnbColors.SoftBlueTint,
+                border = BorderStroke(1.dp, FnbColors.PrimaryBlue.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tambah Item Open Bill #${target.orderNo}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = FnbColors.PrimaryBlueDark,
+                        )
+                        Text(
+                            text = "${target.destinationLabel} · Total saat ini ${formatRupiah(target.existingTotal)}",
+                            fontSize = 11.5.sp,
+                            color = FnbColors.TextSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FnbStatusBadge(
+                        text = "Batal",
+                        backgroundColor = FnbColors.SoftRedBg,
+                        textColor = FnbColors.DangerRed,
+                        onClick = viewModel::cancelAppendOpenBill,
                     )
                 }
-            },
-        )
+            }
+        }
 
         if (uiState.catalog != null && !uiState.catalog!!.outlet.isShiftOpen) {
             Surface(
@@ -215,9 +304,12 @@ fun PosScreen(
                         uiState = uiState,
                         target = checkoutTarget,
                         enteredAmount = viewModel.resolveEnteredAmountReceived(checkoutTarget.breakdown.total),
+                        bottomBarClearance = bottomBarClearance,
                         onOpenDiscount = { viewModel.setShowDiscountDialog(true) },
                         onSelectPreset = viewModel::selectQuickPayment,
                         onCustomCashChanged = viewModel::updateCustomCashInput,
+                        onSplitCashAmountChanged = viewModel::updateSplitCashAmountInput,
+                        onSplitCashReceivedChanged = viewModel::updateSplitCashReceivedInput,
                         onProcessPayment = viewModel::processCheckoutPayment,
                     )
                 } else if (isTablet) {
@@ -242,6 +334,7 @@ fun PosScreen(
                             )
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 126.dp),
+                                contentPadding = PaddingValues(bottom = bottomBarClearance),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f),
@@ -287,6 +380,7 @@ fun PosScreen(
                                 if (rightPanelMode == "cart") {
                                     CartPanelContent(
                                         uiState = uiState,
+                                        bottomBarClearance = bottomBarClearance,
                                         onOrderTypeChange = viewModel::setOrderType,
                                         onOpenTablePicker = { viewModel.setShowTablePicker(true) },
                                         onCustomerNameChange = viewModel::updateCustomerName,
@@ -294,6 +388,8 @@ fun PosScreen(
                                         onOpenDiscount = { viewModel.setShowDiscountDialog(true) },
                                         onPay = viewModel::openCheckoutFromCart,
                                         onOpenBill = viewModel::submitAsOpenBill,
+                                        onSubmitAppendOpenBill = viewModel::submitAppendOpenBill,
+                                        onCancelAppendOpenBill = viewModel::cancelAppendOpenBill,
                                         onClear = viewModel::clearCart,
                                     )
                                 } else {
@@ -353,7 +449,10 @@ fun PosScreen(
                                             onSearchChanged = viewModel::updateSearchQuery,
                                             onSelectCategory = viewModel::selectCategory,
                                         )
-                                        LazyColumn(modifier = Modifier.weight(1f)) {
+                                        LazyColumn(
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(bottom = if (uiState.cartItems.isEmpty()) bottomBarClearance else 8.dp),
+                                        ) {
                                             items(filteredProducts, key = { it.id }) { prod ->
                                                 PhoneProductRow(
                                                     product = prod,
@@ -370,6 +469,7 @@ fun PosScreen(
                                             shadowElevation = 4.dp,
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(bottom = bottomBarClearance)
                                                 .clickable { viewModel.selectPhoneTab(PosPhoneTab.CART) },
                                         ) {
                                             Row(
@@ -407,6 +507,7 @@ fun PosScreen(
                                 Surface(color = FnbColors.SurfaceWhite, modifier = Modifier.fillMaxSize()) {
                                     CartPanelContent(
                                         uiState = uiState,
+                                        bottomBarClearance = bottomBarClearance,
                                         onOrderTypeChange = viewModel::setOrderType,
                                         onOpenTablePicker = { viewModel.setShowTablePicker(true) },
                                         onCustomerNameChange = viewModel::updateCustomerName,
@@ -414,6 +515,8 @@ fun PosScreen(
                                         onOpenDiscount = { viewModel.setShowDiscountDialog(true) },
                                         onPay = viewModel::openCheckoutFromCart,
                                         onOpenBill = viewModel::submitAsOpenBill,
+                                        onSubmitAppendOpenBill = viewModel::submitAppendOpenBill,
+                                        onCancelAppendOpenBill = viewModel::cancelAppendOpenBill,
                                         onClear = viewModel::clearCart,
                                     )
                                 }
@@ -713,6 +816,7 @@ private fun ProductThumbnail(
 @Composable
 private fun CartPanelContent(
     uiState: PosUiState,
+    bottomBarClearance: Dp,
     onOrderTypeChange: (OrderType) -> Unit,
     onOpenTablePicker: () -> Unit,
     onCustomerNameChange: (String) -> Unit,
@@ -720,15 +824,18 @@ private fun CartPanelContent(
     onOpenDiscount: () -> Unit,
     onPay: () -> Unit,
     onOpenBill: () -> Unit,
+    onSubmitAppendOpenBill: () -> Unit,
+    onCancelAppendOpenBill: () -> Unit,
     onClear: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp + bottomBarClearance),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Tipe Order & Pilihan Meja ala Drive 08.jpg / tablet-kasir/01.png
+        if (uiState.appendTarget == null) {
+            // Tipe Order & Pilihan Meja ala Drive 08.jpg / tablet-kasir/01.png
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -793,14 +900,28 @@ private fun CartPanelContent(
                 }
             }
         }
-
-        OutlinedTextField(
-            value = uiState.customerName,
-            onValueChange = onCustomerNameChange,
-            placeholder = { Text("Atas nama pelanggan (opsional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+            OutlinedTextField(
+                value = uiState.customerName,
+                onValueChange = onCustomerNameChange,
+                placeholder = { Text("Atas nama pelanggan (opsional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Surface(
+                color = FnbColors.SoftBlueTint,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Item baru ditambahkan ke ${uiState.appendTarget.destinationLabel} (#${uiState.appendTarget.orderNo})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = FnbColors.PrimaryBlueDark,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
 
         if (uiState.cartItems.isEmpty()) {
             Box(
@@ -915,44 +1036,61 @@ private fun CartPanelContent(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            Text(
-                text = "Atur Diskon",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = FnbColors.PrimaryBlue,
-                modifier = Modifier
-                    .clickable(onClick = onOpenDiscount)
-                    .padding(vertical = 2.dp),
-            )
-        }
+        if (uiState.appendTarget == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = "Atur Diskon",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FnbColors.PrimaryBlue,
+                    modifier = Modifier
+                        .clickable(onClick = onOpenDiscount)
+                        .padding(vertical = 2.dp),
+                )
+            }
 
-        FnbPrimaryButton(
-            text = "Bayar",
-            onClick = onPay,
-            enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FnbOutlinedButton(
-                text = "Batalkan",
-                onClick = onClear,
+            FnbPrimaryButton(
+                text = "Bayar",
+                onClick = onPay,
                 enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FnbOutlinedButton(
+                    text = "Batalkan",
+                    onClick = onClear,
+                    enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                    accentColor = FnbColors.DangerRed,
+                    modifier = Modifier.weight(0.42f),
+                )
+                FnbOutlinedButton(
+                    text = "Open Bill",
+                    onClick = onOpenBill,
+                    enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                    modifier = Modifier.weight(0.58f),
+                )
+            }
+        } else {
+            FnbPrimaryButton(
+                text = "Tambahkan ke Open Bill",
+                onClick = onSubmitAppendOpenBill,
+                loading = uiState.isSubmitting,
+                enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FnbOutlinedButton(
+                text = "Batal Tambah Open Bill",
+                onClick = onCancelAppendOpenBill,
+                enabled = !uiState.isSubmitting,
                 accentColor = FnbColors.DangerRed,
-                modifier = Modifier.weight(0.42f),
-            )
-            FnbOutlinedButton(
-                text = "Open Bill",
-                onClick = onOpenBill,
-                enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-                modifier = Modifier.weight(0.58f),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -1099,9 +1237,12 @@ private fun CheckoutStepScreen(
     uiState: PosUiState,
     target: CheckoutTarget,
     enteredAmount: Long,
+    bottomBarClearance: Dp,
     onOpenDiscount: () -> Unit,
     onSelectPreset: (PosPaymentQuickPreset) -> Unit,
     onCustomCashChanged: (String) -> Unit,
+    onSplitCashAmountChanged: (String) -> Unit,
+    onSplitCashReceivedChanged: (String) -> Unit,
     onProcessPayment: () -> Unit,
 ) {
     val total = target.breakdown.total
@@ -1121,7 +1262,7 @@ private fun CheckoutStepScreen(
                 modifier = Modifier
                     .weight(0.42f)
                     .fillMaxHeight()
-                    .padding(16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
             ) {
                 OrderDetailsSummaryColumn(
                     target = target,
@@ -1140,7 +1281,7 @@ private fun CheckoutStepScreen(
                     .weight(0.58f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 20.dp + bottomBarClearance),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 PaymentMethodSelectionColumn(
@@ -1150,6 +1291,8 @@ private fun CheckoutStepScreen(
                     changeAmount = changeAmount,
                     onSelectPreset = onSelectPreset,
                     onCustomCashChanged = onCustomCashChanged,
+                    onSplitCashAmountChanged = onSplitCashAmountChanged,
+                    onSplitCashReceivedChanged = onSplitCashReceivedChanged,
                     onProcessPayment = onProcessPayment,
                 )
             }
@@ -1160,7 +1303,7 @@ private fun CheckoutStepScreen(
                 .fillMaxSize()
                 .background(FnbColors.SurfaceWhite)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             OrderDetailsSummaryColumn(
@@ -1176,6 +1319,8 @@ private fun CheckoutStepScreen(
                 changeAmount = changeAmount,
                 onSelectPreset = onSelectPreset,
                 onCustomCashChanged = onCustomCashChanged,
+                onSplitCashAmountChanged = onSplitCashAmountChanged,
+                onSplitCashReceivedChanged = onSplitCashReceivedChanged,
                 onProcessPayment = onProcessPayment,
             )
         }
@@ -1273,6 +1418,8 @@ private fun PaymentMethodSelectionColumn(
     changeAmount: Long,
     onSelectPreset: (PosPaymentQuickPreset) -> Unit,
     onCustomCashChanged: (String) -> Unit,
+    onSplitCashAmountChanged: (String) -> Unit,
+    onSplitCashReceivedChanged: (String) -> Unit,
     onProcessPayment: () -> Unit,
 ) {
     Row(
@@ -1391,13 +1538,84 @@ private fun PaymentMethodSelectionColumn(
         }
     }
 
+    HorizontalDivider(color = FnbColors.BorderSlate)
+
+    Text("Split (Tunai + QRIS)", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = FnbColors.TextPrimary)
+    val isSplitSelected = uiState.quickPreset == PosPaymentQuickPreset.SPLIT
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSplitSelected) FnbColors.IndigoAccent else FnbColors.SurfaceWhite,
+        border = BorderStroke(
+            1.dp,
+            if (isSplitSelected) FnbColors.IndigoAccent else FnbColors.IndigoAccent.copy(alpha = 0.6f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelectPreset(PosPaymentQuickPreset.SPLIT) },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.CallSplit,
+                contentDescription = "Split Payment",
+                tint = if (isSplitSelected) Color.White else FnbColors.IndigoAccent,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Split Tunai + QRIS",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isSplitSelected) Color.White else FnbColors.IndigoAccent,
+            )
+        }
+    }
+
+    val splitCashPortion = (uiState.splitCashAmountInput.toLongOrNull() ?: 0L).coerceIn(0L, total)
+    val splitQrisPortion = (total - splitCashPortion).coerceAtLeast(0L)
+    val splitCashRecv = uiState.splitCashReceivedInput.toLongOrNull() ?: splitCashPortion
+    if (isSplitSelected) {
+        OutlinedTextField(
+            value = uiState.splitCashAmountInput,
+            onValueChange = onSplitCashAmountChanged,
+            label = { Text("Porsi Tunai (Rp)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Porsi QRIS Otomatis", fontSize = 13.sp, color = FnbColors.TextSecondary)
+            Text(
+                text = formatRupiah(splitQrisPortion),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = FnbColors.IndigoAccent,
+            )
+        }
+        OutlinedTextField(
+            value = uiState.splitCashReceivedInput,
+            onValueChange = onSplitCashReceivedChanged,
+            label = { Text("Tunai Diterima (Rp)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
     Spacer(modifier = Modifier.height(6.dp))
 
+    val canProcess = when (uiState.paymentMethod) {
+        PaymentMethod.QRIS -> true
+        PaymentMethod.CASH -> enteredAmount >= total
+        PaymentMethod.SPLIT -> splitCashPortion > 0L && splitQrisPortion > 0L && splitCashRecv >= splitCashPortion
+    }
     FnbPrimaryButton(
         text = "Proses Bayar >",
         onClick = onProcessPayment,
         loading = uiState.isSubmitting,
-        enabled = !uiState.isSubmitting && (uiState.paymentMethod == PaymentMethod.QRIS || enteredAmount >= total),
+        enabled = !uiState.isSubmitting && canProcess,
         modifier = Modifier.fillMaxWidth(),
     )
 }

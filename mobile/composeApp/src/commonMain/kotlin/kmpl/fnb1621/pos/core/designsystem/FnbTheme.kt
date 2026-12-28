@@ -33,6 +33,10 @@ object FnbColors {
     val SoftAmberBg = Color(0xFFFEF3C7)
     val DangerRed = Color(0xFFDC2626)
     val SoftRedBg = Color(0xFFFEE2E2)
+    val PurpleAccent = Color(0xFF7C3AED)
+    val SoftPurpleBg = Color(0xFFF3E8FF)
+    val IndigoAccent = Color(0xFF4338CA)
+    val SoftIndigoBg = Color(0xFFE0E7FF)
 }
 
 private val FnbLightColorScheme = lightColorScheme(
