@@ -1,5 +1,6 @@
 package kmpl.fnb1621.pos.di
 
+import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.network.HttpClientFactory
 import kmpl.fnb1621.pos.core.network.MobileApiClient
 import kmpl.fnb1621.pos.data.remote.api.AuthApiService
@@ -69,6 +70,7 @@ import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
 val networkAndDataModule = module {
+    single { ThemeController(get()) }
     single { HttpClientFactory.create() }
     single { MobileApiClient(get(), get()) }
 

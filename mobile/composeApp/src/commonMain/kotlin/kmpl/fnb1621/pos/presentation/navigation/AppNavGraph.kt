@@ -171,11 +171,11 @@ fun AppNavGraph(
             DashboardScreen(
                 viewModel = vm,
                 printerViewModel = printerViewModel,
+                onOpenOrders = { navController.navigate(FnbRoutes.CASHIER_SHELL) },
                 onOpenPos = { navController.navigate(FnbRoutes.POS) },
-                onOpenHandover = { navController.navigate(FnbRoutes.HANDOVER) },
-                onOpenOpname = { phase -> navController.navigate(FnbRoutes.opname(phase)) },
-                onOpenWaste = { navController.navigate(FnbRoutes.WASTE) },
                 onOpenClosing = { navController.navigate(FnbRoutes.CLOSING) },
+                onOpenStockMenu = { navController.navigate(FnbRoutes.CASHIER_SHELL) },
+                onOpenOpname = { navController.navigate(FnbRoutes.opname(OpnamePhase.GENERAL)) },
                 onLoggedOut = {
                     navController.navigate(FnbRoutes.LOGIN) {
                         popUpTo(0) { inclusive = true }
@@ -211,7 +211,7 @@ fun AppNavGraph(
             arguments = listOf(
                 navArgument(FnbRoutes.OPNAME_ARG_PHASE) {
                     type = NavType.StringType
-                    defaultValue = OpnamePhase.OPENING.apiValue
+                    defaultValue = OpnamePhase.GENERAL.apiValue
                 },
             ),
         ) { backStackEntry ->

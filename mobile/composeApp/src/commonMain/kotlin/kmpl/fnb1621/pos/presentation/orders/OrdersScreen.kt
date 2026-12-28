@@ -499,10 +499,14 @@ private fun AutoStatusDotLabel(
 private fun ShiftClosedBannerCard(
     onInputKasAwal: () -> Unit,
 ) {
+    val isDark = FnbColors.isDark
+    val titleColor = if (isDark) Color(0xFFFDE68A) else Color(0xFF78350F)
+    val subColor = if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
+
     Surface(
         color = FnbColors.SoftAmberBg,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+        border = BorderStroke(1.dp, FnbColors.WarningAmber.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -514,7 +518,7 @@ private fun ShiftClosedBannerCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.85f)),
+                    .background(if (isDark) FnbColors.SurfaceMuted else Color.White.copy(alpha = 0.85f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -532,12 +536,12 @@ private fun ShiftClosedBannerCard(
                     text = "Shift Kasir Sedang Ditutup",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF78350F),
+                    color = titleColor,
                 )
                 Text(
                     text = "Input kas awal untuk membuka shift dan menerima pesanan.",
                     fontSize = 11.5.sp,
-                    color = Color(0xFF92400E),
+                    color = subColor,
                 )
             }
             Button(

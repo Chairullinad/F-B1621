@@ -589,7 +589,7 @@ fun OpenShiftCashDialog(
                     text = "Buka Shift Kasir",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = FnbColors.DarkNavy,
+                    color = FnbColors.TextPrimary,
                 )
                 Text(
                     text = "Shift $outletName sedang ditutup. Masukkan modal kas awal laci untuk membuka kasir, menerima pesanan, dan membuka Open Bill.",

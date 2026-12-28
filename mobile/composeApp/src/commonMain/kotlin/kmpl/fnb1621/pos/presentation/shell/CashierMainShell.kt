@@ -2,6 +2,7 @@ package kmpl.fnb1621.pos.presentation.shell
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,12 +50,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kmpl.fnb1621.pos.core.designsystem.AppThemeMode
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbGlassBottomBar
 import kmpl.fnb1621.pos.core.designsystem.FnbGlassNavItem
 import kmpl.fnb1621.pos.core.designsystem.FnbGroupTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
+import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.StoredSession
@@ -79,6 +82,7 @@ import kmpl.fnb1621.pos.presentation.stock.StockHubTab
 import kmpl.fnb1621.pos.presentation.stock.StockHubViewModel
 import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
 import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 
 private enum class CashierShellTab(val key: String, val label: String) {
@@ -104,14 +108,15 @@ fun CashierMainShell(
     val stockHubViewModel: StockHubViewModel = koinViewModel()
     val opnameViewModel: OpnameViewModel = koinViewModel()
     val wasteViewModel: WasteViewModel = koinViewModel()
+    val themeController: ThemeController = koinInject()
 
     val dashboardUiState by dashboardViewModel.uiState.collectAsState()
     val ordersUiState by ordersViewModel.uiState.collectAsState()
     val printerUiState by printerViewModel.uiState.collectAsState()
     val printerConnState by printerViewModel.connectionState.collectAsState()
+    val themeMode by themeController.themeMode.collectAsState()
 
     var selectedTabKey by rememberSaveable { mutableStateOf(CashierShellTab.DASHBOARD.key) }
-    var opnameTargetPhase by rememberSaveable { mutableStateOf(OpnamePhase.OPENING) }
     var showPrinterDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<StoredSession?>(null) }
@@ -206,13 +211,15 @@ fun CashierMainShell(
             .background(FnbColors.PageBackground),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header standar 1621 Group sesuai Gambar 1
+            // Header standar 1621 Group adaptif Terang/Gelap
             FnbGroupTopBar(
                 outletName = outletName,
                 isPrinterConnected = printerConnState is PrinterConnectionState.Connected,
                 staffName = staffName,
                 onPrinterClick = { showPrinterDialog = true },
                 onAccountClick = { showAccountDialog = true },
+                isDarkMode = FnbColors.isDark,
+                onToggleTheme = { themeController.toggleLightDark(FnbColors.isDark) },
             )
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -224,6 +231,10 @@ fun CashierMainShell(
                             showTopBar = false,
                             bottomBarClearance = bottomClearance,
                             onOutletSwitched = syncAllOutletViewModels,
+                            onOpenOrders = {
+                                selectedTabKey = CashierShellTab.PESANAN.key
+                                ordersViewModel.refresh(showFullLoading = false)
+                            },
                             onOpenPos = {
                                 posViewModel.cancelAppendOpenBill()
                                 selectedTabKey = CashierShellTab.ORDER.key
@@ -231,33 +242,27 @@ fun CashierMainShell(
                                     posViewModel.loadPosData()
                                 }
                             },
-                            onOpenHandover = {
-                                closingViewModel.selectSubTab(ClosingSubTab.PEMBUKUAN)
+                            onOpenClosing = {
+                                closingViewModel.selectSubTab(ClosingSubTab.KAS_SHIFT)
                                 selectedTabKey = CashierShellTab.CLOSING.key
                                 closingViewModel.loadWorkspace()
                             },
-                            onOpenOpname = { phase ->
-                                opnameTargetPhase = phase
-                                opnameViewModel.selectPhase(phase)
+                            onOpenStockMenu = {
+                                stockHubViewModel.selectSubTab(
+                                    tab = StockHubTab.STOK_MENU,
+                                    openWasteInsideOpname = false,
+                                )
+                                selectedTabKey = CashierShellTab.STOK.key
+                                stockHubViewModel.loadMenuStock()
+                            },
+                            onOpenOpname = {
+                                opnameViewModel.selectPhase(OpnamePhase.GENERAL)
                                 stockHubViewModel.selectSubTab(
                                     tab = StockHubTab.OPNAME,
                                     openWasteInsideOpname = false,
                                 )
                                 selectedTabKey = CashierShellTab.STOK.key
                                 opnameViewModel.loadData()
-                            },
-                            onOpenWaste = {
-                                stockHubViewModel.selectSubTab(
-                                    tab = StockHubTab.OPNAME,
-                                    openWasteInsideOpname = true,
-                                )
-                                selectedTabKey = CashierShellTab.STOK.key
-                                wasteViewModel.loadData()
-                            },
-                            onOpenClosing = {
-                                closingViewModel.selectSubTab(ClosingSubTab.KAS_SHIFT)
-                                selectedTabKey = CashierShellTab.CLOSING.key
-                                closingViewModel.loadWorkspace()
                             },
                             onLoggedOut = onLoggedOut,
                         )
@@ -316,7 +321,7 @@ fun CashierMainShell(
                             opnameViewModel = opnameViewModel,
                             wasteViewModel = wasteViewModel,
                             printerViewModel = printerViewModel,
-                            opnameInitialPhase = opnameTargetPhase,
+                            opnameInitialPhase = OpnamePhase.GENERAL,
                             onBack = { selectedTabKey = CashierShellTab.DASHBOARD.key },
                             bottomBarClearance = bottomClearance,
                         )
@@ -361,6 +366,8 @@ fun CashierMainShell(
             staffName = staffName,
             staffRoleLabel = staffRoleLabel,
             outletName = outletName,
+            themeMode = themeMode,
+            onSelectThemeMode = themeController::setThemeMode,
             onSwitchOutlet = { outletId, nextOutletName ->
                 scope.launch {
                     switchOutletUseCase(outletId, nextOutletName)
@@ -390,6 +397,8 @@ private fun AccountAndOutletDialog(
     staffName: String,
     staffRoleLabel: String,
     outletName: String,
+    themeMode: AppThemeMode,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
     onSwitchOutlet: (outletId: String, outletName: String) -> Unit,
     onOpenPrinter: () -> Unit,
     onLogout: () -> Unit,
@@ -474,6 +483,50 @@ private fun AccountAndOutletDialog(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = FnbColors.DividerSlate)
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Tampilan Aplikasi",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FnbColors.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AppThemeMode.entries.forEach { modeOption ->
+                            val selected = themeMode == modeOption
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (selected) FnbColors.SoftBlueTint else FnbColors.SurfaceMuted,
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) FnbColors.PrimaryBlue else FnbColors.BorderSlate,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSelectThemeMode(modeOption) }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = modeOption.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) FnbColors.PrimaryBlue else FnbColors.TextPrimary,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }

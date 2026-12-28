@@ -49,9 +49,12 @@ import kmpl.fnb1621.pos.core.config.AppConfig
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbMessageBanner
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
+import kmpl.fnb1621.pos.core.designsystem.FnbThemeToggleButton
+import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.resources.Res
 import kmpl.fnb1621.pos.resources.logo_1621_group_stacked
 import org.jetbrains.compose.resources.painterResource
+import org.koin.compose.koinInject
 
 /**
  * Tata letak meniru layar Login Drive (HP & Tablet terpusat dengan kartu bersih,
@@ -63,6 +66,7 @@ fun LoginScreen(
     onLoginSuccess: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val themeController: ThemeController = koinInject()
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -75,39 +79,43 @@ fun LoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FnbColors.PageBackground)
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center,
+            .background(FnbColors.PageBackground),
     ) {
-        Surface(
-            color = FnbColors.SurfaceWhite,
-            shape = RoundedCornerShape(20.dp),
-            shadowElevation = 2.dp,
+        Box(
             modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 26.dp, vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Surface(
+                color = FnbColors.SurfaceWhite,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth(),
             ) {
-                Image(
-                    painter = painterResource(Res.drawable.logo_1621_group_stacked),
-                    contentDescription = "Logo 1621 Group",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(120.dp),
-                )
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "1621F&B",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = FnbColors.DarkNavy,
+                Column(
+                    modifier = Modifier.padding(horizontal = 26.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Image(
+                        painter = painterResource(Res.drawable.logo_1621_group_stacked),
+                        contentDescription = "Logo 1621 Group",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(120.dp),
                     )
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "1621F&B",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = FnbColors.TextPrimary,
+                        )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Masuk menggunakan akun staf terdaftar",
@@ -141,8 +149,8 @@ fun LoginScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = FnbColors.PrimaryBlue,
                         unfocusedBorderColor = FnbColors.BorderSlate,
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White,
+                        focusedContainerColor = FnbColors.SurfaceMuted,
+                        unfocusedContainerColor = FnbColors.SurfaceMuted,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -188,8 +196,8 @@ fun LoginScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = FnbColors.PrimaryBlue,
                         unfocusedBorderColor = FnbColors.BorderSlate,
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White,
+                        focusedContainerColor = FnbColors.SurfaceMuted,
+                        unfocusedContainerColor = FnbColors.SurfaceMuted,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -211,5 +219,14 @@ fun LoginScreen(
                 )
             }
         }
+        }
+
+        FnbThemeToggleButton(
+            isDarkMode = FnbColors.isDark,
+            onToggle = { themeController.toggleLightDark(FnbColors.isDark) },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp),
+        )
     }
 }

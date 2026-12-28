@@ -1,5 +1,6 @@
 package kmpl.fnb1621.pos.core.storage
 
+import kmpl.fnb1621.pos.core.designsystem.AppThemeMode
 import kmpl.fnb1621.pos.domain.model.SavedThermalPrinter
 import kmpl.fnb1621.pos.domain.model.StoredSession
 
@@ -12,4 +13,7 @@ interface SessionStorage {
     suspend fun readSavedPrinter(): SavedThermalPrinter?
     suspend fun savePrinter(printer: SavedThermalPrinter)
     suspend fun clearSavedPrinter()
+
+    suspend fun readThemeMode(): AppThemeMode
+    suspend fun saveThemeMode(mode: AppThemeMode)
 }

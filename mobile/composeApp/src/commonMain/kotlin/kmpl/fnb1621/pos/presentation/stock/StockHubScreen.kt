@@ -542,10 +542,11 @@ private fun MenuStockRowCard(
     val isEmpty = !item.isAvailable || item.alertLevel == MenuStockAlertLevel.EMPTY
     val isLow = !isEmpty && item.alertLevel == MenuStockAlertLevel.LOW
 
-    // Highlight merah tegas untuk stok menipis & habis agar mudah dilihat
+    // Highlight merah tegas untuk stok menipis & habis agar mudah dilihat di Light & Dark Mode
+    val isDark = FnbColors.isDark
     val cardColor = when {
-        isLow -> Color(0xFFFFF1F2)
-        isEmpty -> Color(0xFFFEF2F2)
+        isLow -> if (isDark) Color(0xFF3B151D) else Color(0xFFFFF1F2)
+        isEmpty -> if (isDark) Color(0xFF2B141A) else Color(0xFFFEF2F2)
         else -> FnbColors.SurfaceWhite
     }
     val cardBorder = when {

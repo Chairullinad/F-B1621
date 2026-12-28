@@ -1146,7 +1146,7 @@ private fun OrdersQueueListContent(
                                 text = "${ord.tableName} • #${ord.orderNo}",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = FnbColors.DarkNavy,
+                                color = FnbColors.TextPrimary,
                             )
                             Text(
                                 text = formatRupiah(ord.total),

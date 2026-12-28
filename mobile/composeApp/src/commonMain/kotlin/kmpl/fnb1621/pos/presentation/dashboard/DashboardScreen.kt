@@ -23,18 +23,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -72,7 +71,6 @@ import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.core.util.formatYmdToDisplayId
 import kmpl.fnb1621.pos.core.util.todayWibYmd
-import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OutletOption
 import kmpl.fnb1621.pos.presentation.printer.PrinterSettingsDialog
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
@@ -103,11 +101,11 @@ private data class DashboardMenuAction(
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     printerViewModel: PrinterViewModel,
+    onOpenOrders: () -> Unit,
     onOpenPos: () -> Unit,
-    onOpenHandover: () -> Unit,
-    onOpenOpname: (OpnamePhase) -> Unit,
-    onOpenWaste: () -> Unit,
     onOpenClosing: () -> Unit,
+    onOpenStockMenu: () -> Unit,
+    onOpenOpname: () -> Unit,
     onLoggedOut: () -> Unit,
     showTopBar: Boolean = true,
     bottomBarClearance: Dp = 0.dp,
@@ -135,77 +133,57 @@ fun DashboardScreen(
             if (perms?.canPos != false) {
                 add(
                     DashboardMenuAction(
+                        id = "orders",
+                        title = "Pesanan",
+                        subtitle = "Antrean menunggu, klaim QRIS & riwayat struk",
+                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        badgeText = if (pendingOrders > 0) "$pendingOrders" else null,
+                        onClick = onOpenOrders,
+                    ),
+                )
+                add(
+                    DashboardMenuAction(
                         id = "pos",
                         title = "POS Kasir",
-                        subtitle = "Pilih menu, bayar & cetak struk",
+                        subtitle = "Pilih menu, Open Bill, bayar & cetak struk",
                         icon = Icons.Default.PointOfSale,
-                        badgeText = if (pendingOrders > 0) "$pendingOrders" else null,
                         onClick = onOpenPos,
                     ),
                 )
             }
-            if (perms?.canHandover != false) {
+            if (perms?.canClosing != false || perms?.canHandover != false) {
                 add(
                     DashboardMenuAction(
-                        id = "handover",
-                        title = "Operan Kasir",
-                        subtitle = "Modal awal & serah terima shift",
-                        icon = Icons.Default.SwapHoriz,
-                        onClick = onOpenHandover,
+                        id = "closing",
+                        title = "Closing Shift",
+                        subtitle = "Kas & shift, riwayat, pembukuan & penjualan",
+                        icon = Icons.Default.LockClock,
+                        onClick = onOpenClosing,
+                    ),
+                )
+            }
+            if (perms?.canPos != false || perms?.canOpname != false) {
+                add(
+                    DashboardMenuAction(
+                        id = "stock_menu",
+                        title = "Stok Menu & Kiriman",
+                        subtitle = "Ketersediaan menu, kiriman stok & request",
+                        icon = Icons.Outlined.Inventory2,
+                        onClick = onOpenStockMenu,
                     ),
                 )
             }
             if (perms?.canOpname != false) {
                 add(
                     DashboardMenuAction(
-                        id = "opname_opening",
-                        title = "Opname Awal",
-                        subtitle = "Hitung fisik stok awal shift",
-                        icon = Icons.Default.Inventory,
-                        onClick = { onOpenOpname(OpnamePhase.OPENING) },
-                    ),
-                )
-                add(
-                    DashboardMenuAction(
-                        id = "opname_closing",
-                        title = "Opname Akhir",
-                        subtitle = "Hitung fisik stok akhir shift",
+                        id = "stock_opname",
+                        title = "Stock Opname",
+                        subtitle = "Hitung fisik stok Blind Count & TTD digital",
                         icon = Icons.AutoMirrored.Filled.FactCheck,
-                        onClick = { onOpenOpname(OpnamePhase.CLOSING) },
+                        onClick = onOpenOpname,
                     ),
                 )
             }
-            if (perms?.canWaste != false) {
-                add(
-                    DashboardMenuAction(
-                        id = "waste",
-                        title = "Barang Rusak",
-                        subtitle = "Catat bahan rusak / expired",
-                        icon = Icons.Default.DeleteSweep,
-                        onClick = onOpenWaste,
-                    ),
-                )
-            }
-            if (perms?.canClosing != false) {
-                add(
-                    DashboardMenuAction(
-                        id = "closing",
-                        title = "Closing Shift",
-                        subtitle = "Rekap kas akhir & cetak tutup shift",
-                        icon = Icons.Default.LockClock,
-                        onClick = onOpenClosing,
-                    ),
-                )
-            }
-            add(
-                DashboardMenuAction(
-                    id = "printer",
-                    title = "Printer BT",
-                    subtitle = "Bluetooth Classic SPP thermal",
-                    icon = Icons.Default.Bluetooth,
-                    onClick = { showPrinterModal = true },
-                ),
-            )
         }
     }
 
@@ -365,9 +343,9 @@ private fun DashboardHeaderBar(
     onAccountClick: () -> Unit,
 ) {
     val headerGradient = Brush.horizontalGradient(
-        colors = listOf(FnbColors.SoftBlueTint, Color.White, FnbColors.SoftBlueTint),
+        colors = listOf(FnbColors.SoftBlueTint, FnbColors.SurfaceWhite, FnbColors.SoftBlueTint),
     )
-    Surface(shadowElevation = 2.dp, color = Color.White) {
+    Surface(shadowElevation = 2.dp, color = FnbColors.SurfaceWhite) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -391,7 +369,7 @@ private fun DashboardHeaderBar(
                     text = outletName,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = FnbColors.DarkNavy,
+                    color = FnbColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

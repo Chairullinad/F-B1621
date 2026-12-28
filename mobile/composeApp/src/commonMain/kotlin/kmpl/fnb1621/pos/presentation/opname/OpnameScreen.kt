@@ -86,7 +86,7 @@ import kmpl.fnb1621.pos.domain.model.StockOpnameRecord
 
 @Composable
 fun OpnameScreen(
-    initialPhase: OpnamePhase,
+    initialPhase: OpnamePhase = OpnamePhase.GENERAL,
     viewModel: OpnameViewModel,
     onBack: () -> Unit,
     showTopBar: Boolean = true,
@@ -125,7 +125,7 @@ fun OpnameScreen(
         if (showTopBar) {
             FnbTopAppBar(
                 title = "Stock Opname",
-                subtitle = "${uiState.activePhase.label} • Blind Count",
+                subtitle = "Mode Blind Count",
                 onBack = onBack,
                 actions = {
                     if ((pageData?.unsyncedCount ?: 0) > 0) {
@@ -149,7 +149,7 @@ fun OpnameScreen(
             )
         }
 
-        // Kontrol Fase (Opname Awal / Akhir), Input vs Riwayat, dan Pintasan Waste
+        // Kontrol tunggal Stock Opname: Hitung Fisik (Blind Count), Riwayat, & Pintasan Waste
         Surface(
             color = FnbColors.SurfaceWhite,
             border = BorderStroke(1.dp, FnbColors.BorderSlate),
@@ -163,27 +163,25 @@ fun OpnameScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf(OpnamePhase.OPENING, OpnamePhase.CLOSING).forEach { phase ->
-                    val selected = uiState.activeTab == OpnameTab.INPUT && uiState.activePhase == phase
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            viewModel.selectTab(OpnameTab.INPUT)
-                            viewModel.selectPhase(phase)
-                        },
-                        label = {
-                            Text(
-                                text = phase.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = FnbColors.PrimaryBlue,
-                            selectedLabelColor = Color.White,
-                        ),
-                    )
-                }
+                FilterChip(
+                    selected = uiState.activeTab == OpnameTab.INPUT,
+                    onClick = { viewModel.selectTab(OpnameTab.INPUT) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Inventory, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(
+                            text = "Hitung Fisik ($filledCount/$totalCount)",
+                            fontSize = 12.sp,
+                            fontWeight = if (uiState.activeTab == OpnameTab.INPUT) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = FnbColors.PrimaryBlue,
+                        selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White,
+                    ),
+                )
 
                 FilterChip(
                     selected = uiState.activeTab == OpnameTab.HISTORY,
@@ -298,6 +296,9 @@ private fun OpnameInputContent(
     ) {
         // Banner Mode Blind Count (Gambar 6)
         item {
+            val isDark = FnbColors.isDark
+            val amberTitleColor = if (isDark) Color(0xFFFDE68A) else Color(0xFF78350F)
+            val amberSubColor = if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
             Surface(
                 color = FnbColors.SoftAmberBg,
                 shape = RoundedCornerShape(14.dp),
@@ -312,7 +313,7 @@ private fun OpnameInputContent(
                     Icon(
                         imageVector = Icons.Outlined.VisibilityOff,
                         contentDescription = null,
-                        tint = Color(0xFF92400E),
+                        tint = amberTitleColor,
                         modifier = Modifier.size(22.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -320,18 +321,18 @@ private fun OpnameInputContent(
                             text = "Mode Blind Count",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF78350F),
+                            color = amberTitleColor,
                         )
                         Text(
-                            text = "Stok sistem disembunyikan (${uiState.activePhase.label})",
+                            text = "Stok sistem disembunyikan",
                             fontSize = 12.sp,
-                            color = Color(0xFF92400E),
+                            color = amberSubColor,
                         )
                     }
                     FnbStatusBadge(
                         text = "$filledCount/$totalCount",
-                        backgroundColor = Color.White,
-                        textColor = Color(0xFF92400E),
+                        backgroundColor = if (isDark) FnbColors.SurfaceMuted else Color.White,
+                        textColor = amberTitleColor,
                     )
                 }
             }
@@ -686,6 +687,9 @@ private fun DigitalSignaturePad(
 ) {
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
+    val stripeColor = FnbColors.BorderSlate.copy(alpha = 0.45f)
+    val inkColor = FnbColors.TextPrimary
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -728,7 +732,7 @@ private fun DigitalSignaturePad(
             var x = -h
             while (x < w + h) {
                 drawLine(
-                    color = Color(0xFFE2E8F0).copy(alpha = 0.45f),
+                    color = stripeColor,
                     start = Offset(x, h),
                     end = Offset(x + h, 0f),
                     strokeWidth = 6.dp.toPx(),
@@ -747,7 +751,7 @@ private fun DigitalSignaturePad(
                     }
                     drawPath(
                         path = path,
-                        color = FnbColors.DarkNavy,
+                        color = inkColor,
                         style = Stroke(
                             width = 3.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -756,7 +760,7 @@ private fun DigitalSignaturePad(
                     )
                 } else if (pts.size == 1) {
                     drawCircle(
-                        color = FnbColors.DarkNavy,
+                        color = inkColor,
                         radius = 2.dp.toPx(),
                         center = pts.first(),
                     )

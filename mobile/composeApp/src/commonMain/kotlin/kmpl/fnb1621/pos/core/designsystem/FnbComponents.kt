@@ -35,6 +35,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
@@ -295,6 +297,33 @@ fun FnbGlassBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val capsuleShape = RoundedCornerShape(28.dp)
+    val isDark = FnbColors.isDark
+    val glassBgColors = if (isDark) {
+        listOf(
+            Color(0xFF162238).copy(alpha = 0.94f),
+            Color(0xFF0F172A).copy(alpha = 0.90f),
+        )
+    } else {
+        listOf(
+            Color.White.copy(alpha = 0.92f),
+            Color(0xFFF1F7FF).copy(alpha = 0.86f),
+        )
+    }
+    val glassBorderColors = if (isDark) {
+        listOf(
+            Color.White.copy(alpha = 0.16f),
+            FnbColors.SoftBlueBorder.copy(alpha = 0.55f),
+            FnbColors.BorderSlate.copy(alpha = 0.85f),
+        )
+    } else {
+        listOf(
+            Color.White.copy(alpha = 0.96f),
+            FnbColors.SoftBlueBorder.copy(alpha = 0.70f),
+            FnbColors.BorderSlate.copy(alpha = 0.65f),
+        )
+    }
+    val specularAlpha = if (isDark) 0.20f else 0.95f
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -321,26 +350,13 @@ fun FnbGlassBottomBar(
                     elevation = 20.dp,
                     shape = capsuleShape,
                     ambientColor = FnbColors.PrimaryBlue.copy(alpha = 0.22f),
-                    spotColor = FnbColors.DarkNavy.copy(alpha = 0.16f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f),
                 )
                 .clip(capsuleShape)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.92f),
-                            Color(0xFFF1F7FF).copy(alpha = 0.86f),
-                        ),
-                    ),
-                )
+                .background(brush = Brush.verticalGradient(colors = glassBgColors))
                 .border(
                     width = 1.2.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.96f),
-                            FnbColors.SoftBlueBorder.copy(alpha = 0.70f),
-                            FnbColors.BorderSlate.copy(alpha = 0.65f),
-                        ),
-                    ),
+                    brush = Brush.verticalGradient(colors = glassBorderColors),
                     shape = capsuleShape,
                 ),
         ) {
@@ -354,7 +370,7 @@ fun FnbGlassBottomBar(
                         Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = 0.95f),
+                                Color.White.copy(alpha = specularAlpha),
                                 Color.Transparent,
                             ),
                         ),
@@ -476,8 +492,52 @@ fun FnbGlassBottomBar(
 }
 
 /**
- * Header putih gradasi biru halus ala 1621 Group (Gambar 1):
- * logo 1621 Group + nama outlet aktif, tombol Printer Bluetooth, serta tombol akun staf.
+ * Tombol ringkas pengubah tampilan Dark/Light Mode.
+ */
+@Composable
+fun FnbThemeToggleButton(
+    isDarkMode: Boolean,
+    onToggle: () -> Unit,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isDarkMode) FnbColors.SoftAmberBg else FnbColors.SurfaceMuted,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDarkMode) FnbColors.WarningAmber.copy(alpha = 0.45f) else FnbColors.BorderSlate,
+        ),
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clickable(onClick = onToggle),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 9.dp else 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = if (isDarkMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                contentDescription = if (isDarkMode) "Beralih ke Mode Terang" else "Beralih ke Mode Gelap",
+                tint = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+            if (!compact) {
+                Text(
+                    text = if (isDarkMode) "Terang" else "Gelap",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextPrimary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Header gradasi biru halus ala 1621 Group (adaptif Light & Dark Mode):
+ * logo 1621 Group + nama outlet aktif, tombol Tema, tombol Printer Bluetooth, serta tombol akun staf.
  */
 @Composable
 fun FnbGroupTopBar(
@@ -486,11 +546,13 @@ fun FnbGroupTopBar(
     staffName: String,
     onPrinterClick: () -> Unit,
     onAccountClick: () -> Unit,
+    isDarkMode: Boolean = FnbColors.isDark,
+    onToggleTheme: (() -> Unit)? = null,
 ) {
     val headerGradient = Brush.horizontalGradient(
-        colors = listOf(FnbColors.SoftBlueTint, Color.White, FnbColors.SoftBlueTint),
+        colors = listOf(FnbColors.SoftBlueTint, FnbColors.SurfaceWhite, FnbColors.SoftBlueTint),
     )
-    Surface(shadowElevation = 2.dp, color = Color.White) {
+    Surface(shadowElevation = 2.dp, color = FnbColors.SurfaceWhite) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -517,7 +579,7 @@ fun FnbGroupTopBar(
                     text = outletName,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = FnbColors.DarkNavy,
+                    color = FnbColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -527,6 +589,14 @@ fun FnbGroupTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (onToggleTheme != null) {
+                    FnbThemeToggleButton(
+                        isDarkMode = isDarkMode,
+                        onToggle = onToggleTheme,
+                        compact = true,
+                    )
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (isPrinterConnected) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,

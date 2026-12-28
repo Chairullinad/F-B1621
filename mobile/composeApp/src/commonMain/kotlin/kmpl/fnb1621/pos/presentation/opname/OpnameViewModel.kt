@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 enum class OpnameTab { INPUT, HISTORY }
 
 data class OpnameUiState(
-    val activePhase: OpnamePhase = OpnamePhase.OPENING,
+    val activePhase: OpnamePhase = OpnamePhase.GENERAL,
     val activeTab: OpnameTab = OpnameTab.INPUT,
     val pageData: StockOpnamePageData? = null,
     val physicalCountsInput: Map<String, String> = emptyMap(),

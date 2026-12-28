@@ -1,11 +1,13 @@
 package kmpl.fnb1621.pos.core.storage
 
+import kmpl.fnb1621.pos.core.designsystem.AppThemeMode
 import kmpl.fnb1621.pos.domain.model.SavedThermalPrinter
 import kmpl.fnb1621.pos.domain.model.StoredSession
 
 class IosSessionStorage : SessionStorage {
     private var cachedSession: StoredSession? = null
     private var cachedPrinter: SavedThermalPrinter? = null
+    private var cachedThemeMode: AppThemeMode = AppThemeMode.LIGHT
 
     override suspend fun readSession(): StoredSession? = cachedSession
     override suspend fun saveSession(session: StoredSession) {
@@ -24,5 +26,9 @@ class IosSessionStorage : SessionStorage {
     }
     override suspend fun clearSavedPrinter() {
         cachedPrinter = null
+    }
+    override suspend fun readThemeMode(): AppThemeMode = cachedThemeMode
+    override suspend fun saveThemeMode(mode: AppThemeMode) {
+        cachedThemeMode = mode
     }
 }

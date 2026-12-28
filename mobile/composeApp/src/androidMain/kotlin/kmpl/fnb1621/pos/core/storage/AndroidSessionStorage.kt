@@ -1,6 +1,7 @@
 package kmpl.fnb1621.pos.core.storage
 
 import android.content.Context
+import kmpl.fnb1621.pos.core.designsystem.AppThemeMode
 import kmpl.fnb1621.pos.domain.model.ModulePermissions
 import kmpl.fnb1621.pos.domain.model.OutletOption
 import kmpl.fnb1621.pos.domain.model.SavedThermalPrinter
@@ -144,8 +145,17 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
         prefs.edit().remove(KEY_PRINTER).apply()
     }
 
+    override suspend fun readThemeMode(): AppThemeMode = withContext(Dispatchers.IO) {
+        AppThemeMode.fromStorage(prefs.getString(KEY_THEME_MODE, null))
+    }
+
+    override suspend fun saveThemeMode(mode: AppThemeMode) = withContext(Dispatchers.IO) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.storageValue).apply()
+    }
+
     private companion object {
         const val KEY_SESSION = "staff_session_json"
         const val KEY_PRINTER = "saved_printer_json"
+        const val KEY_THEME_MODE = "app_theme_mode"
     }
 }
