@@ -151,14 +151,13 @@ export async function getFinancialReportData(params?: {
 
   let ordersQuery = admin
     .from("orders")
-    .select("id, source, order_type, status, total, cogs_amount, tax_amount, is_entertain, created_at")
+    .select(
+      "id, source, order_type, status, total, cogs_amount, tax_amount, is_entertain, paid_at, created_at"
+    )
     .in("status", ["paid", "ready", "served"])
     .is("deleted_at", null);
   if (selectedOutletId !== "ALL") {
     ordersQuery = ordersQuery.eq("outlet_id", selectedOutletId);
-  }
-  if (periodBounds.endIso) {
-    ordersQuery = ordersQuery.lte("created_at", periodBounds.endIso);
   }
 
   let refundsQuery = admin
@@ -287,7 +286,7 @@ export async function getFinancialReportData(params?: {
         )
       : allJournalsUpToEnd;
 
-  const allPaidOrdersUpToEnd = (ordersRes.data ?? []) as Array<{
+  const allPaidOrdersUpToEnd = ((ordersRes.data ?? []) as Array<{
     id: string;
     source: string;
     order_type: string;
@@ -296,15 +295,21 @@ export async function getFinancialReportData(params?: {
     cogs_amount: number | null;
     tax_amount: number | null;
     is_entertain?: boolean;
+    paid_at?: string | null;
     created_at: string;
-  }>;
+  }>).filter((o) => {
+    const effectiveIso = o.paid_at || o.created_at;
+    return !periodBounds.endIso || effectiveIso <= periodBounds.endIso;
+  });
   const paidOrders =
     periodBounds.startIso && periodBounds.endIso
-      ? allPaidOrdersUpToEnd.filter(
-          (o) =>
-            o.created_at >= periodBounds.startIso! &&
-            o.created_at <= periodBounds.endIso!
-        )
+      ? allPaidOrdersUpToEnd.filter((o) => {
+          const effectiveIso = o.paid_at || o.created_at;
+          return (
+            effectiveIso >= periodBounds.startIso! &&
+            effectiveIso <= periodBounds.endIso!
+          );
+        })
       : allPaidOrdersUpToEnd;
 
   const allRefundsUpToEnd = (refundsRes.data ?? []) as Array<{

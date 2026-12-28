@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -174,8 +175,14 @@ function toLocalDatetimeInputWIB(isoString: string): string {
 }
 
 function fromLocalDatetimeInputWIB(localValue: string): string {
-  if (!localValue) return new Date().toISOString();
-  return new Date(`${localValue}:00+07:00`).toISOString();
+  if (!localValue || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(localValue)) {
+    return new Date().toISOString();
+  }
+  const parsed = new Date(`${localValue.slice(0, 16)}:00+07:00`);
+  if (Number.isNaN(parsed.getTime())) {
+    return new Date().toISOString();
+  }
+  return parsed.toISOString();
 }
 
 export function ClosingShiftWorkspace({
@@ -185,6 +192,7 @@ export function ClosingShiftWorkspace({
   initialData: ShiftClosingWorkspaceData;
   activeView?: ClosingShiftView;
 }) {
+  const router = useRouter();
   const draft = initialData.activeDraft;
 
   const [shiftInCashierName, setShiftInCashierName] = React.useState(
@@ -749,6 +757,8 @@ export function ClosingShiftWorkspace({
       }
 
       if (res.draft) {
+        setShiftInCashierName(res.draft.shiftInCashierName);
+        setShiftOutCashierName(res.draft.shiftOutCashierName);
         setDraftUpdatedAt(res.draft.updatedAt);
         setDraftUpdatedBy(res.draft.updatedByName);
       }
@@ -759,6 +769,7 @@ export function ClosingShiftWorkspace({
         setIsShiftOpen(res.isShiftOpen);
       }
       setActiveReportNo("DRAFT");
+      router.refresh();
       toast.success(overrides?.successMessage ?? res.message);
       return true;
     } finally {
@@ -854,6 +865,19 @@ export function ClosingShiftWorkspace({
     setShiftEndLocal(endStr);
     setHasExplicitEndTime(explicitEnd);
     void handleRefreshMetrics(startStr, endStr);
+  }
+
+  async function handleSaveShiftStaffAndWindow() {
+    if (!shiftInCashierName.trim() || !shiftOutCashierName.trim()) {
+      toast.error("Nama Kasir Shift In dan Shift Out wajib diisi.");
+      return;
+    }
+    const ok = await persistDraftToServer({
+      successMessage: `Petugas shift (${shiftInCashierName.trim()} → ${shiftOutCashierName.trim()}) & jam shift tersimpan ke draft.`,
+    });
+    if (ok) {
+      await handleRefreshMetrics();
+    }
   }
 
   async function handleAddIncome() {
@@ -1703,27 +1727,62 @@ export function ClosingShiftWorkspace({
               transaksi outlet ini.
             </CardDescription>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isLoadingMetrics}
-            onClick={() => void handleRefreshMetrics()}
-            className="min-h-10"
-          >
-            <RefreshCw
-              className={`mr-1.5 h-3.5 w-3.5 ${isLoadingMetrics ? "animate-spin" : ""}`}
-            />
-            Muat Ulang Transaksi
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSavingDraft || isLoadingMetrics}
+              onClick={() => void handleSaveShiftStaffAndWindow()}
+              className="min-h-10 bg-[#1B5E86] text-white hover:bg-[#154B6B] font-semibold"
+            >
+              <Save className="mr-1.5 h-3.5 w-3.5" />
+              {isSavingDraft ? "Menyimpan..." : "Simpan Petugas & Jam Shift"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isLoadingMetrics}
+              onClick={() => void handleRefreshMetrics()}
+              className="min-h-10"
+            >
+              <RefreshCw
+                className={`mr-1.5 h-3.5 w-3.5 ${isLoadingMetrics ? "animate-spin" : ""}`}
+              />
+              Muat Ulang Transaksi
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Kasir Shift In (Masuk)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Kasir Shift In (Masuk)
+              </label>
+              {initialData.staffNames.length > 0 && (
+                <select
+                  aria-label="Pilih Kasir Shift In"
+                  value={
+                    initialData.staffNames.includes(shiftInCashierName)
+                      ? shiftInCashierName
+                      : ""
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) setShiftInCashierName(e.target.value);
+                  }}
+                  className="h-7 max-w-[170px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
+                >
+                  <option value="">-- Pilih Staf --</option>
+                  {initialData.staffNames.map((n) => (
+                    <option key={`in-${n}`} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <Input
               list="closing-shift-staff-list"
               value={shiftInCashierName}
@@ -1733,9 +1792,32 @@ export function ClosingShiftWorkspace({
             />
           </div>
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Kasir Shift Out (Penutup)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Kasir Shift Out (Penutup)
+              </label>
+              {initialData.staffNames.length > 0 && (
+                <select
+                  aria-label="Pilih Kasir Shift Out"
+                  value={
+                    initialData.staffNames.includes(shiftOutCashierName)
+                      ? shiftOutCashierName
+                      : ""
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) setShiftOutCashierName(e.target.value);
+                  }}
+                  className="h-7 max-w-[170px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] text-slate-700 dark:text-slate-200"
+                >
+                  <option value="">-- Pilih Staf --</option>
+                  {initialData.staffNames.map((n) => (
+                    <option key={`out-${n}`} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <Input
               list="closing-shift-staff-list"
               value={shiftOutCashierName}
@@ -3855,7 +3937,8 @@ export function ClosingShiftWorkspace({
               {formatRupiah(metrics.cashRevenue)}
             </CardTitle>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              QRIS (Non-Laci): {formatRupiah(metrics.qrisRevenue)}
+              QRIS (Non-Laci): {formatRupiah(metrics.qrisRevenue)} &bull; Omzet:{" "}
+              {formatRupiah(metrics.netSales)}
             </p>
           </CardHeader>
         </Card>

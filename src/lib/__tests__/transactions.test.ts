@@ -84,6 +84,8 @@ describe("src/lib/transactions.ts", () => {
       netSales: 443000,
       cashGrossSales: 283000,
       qrisGrossSales: 210000,
+      cashNetSales: 233000,
+      qrisNetSales: 210000,
     });
 
     const kasir1Rows = filterTransactionsByAccount(SAMPLE_TRANSACTIONS, "kasir-1");
@@ -105,7 +107,42 @@ describe("src/lib/transactions.ts", () => {
       netSales: 353000,
       cashGrossSales: 283000,
       qrisGrossSales: 120000,
+      cashNetSales: 233000,
+      qrisNetSales: 120000,
     });
+  });
+
+  it("mengecualikan bill QRIS yang sudah divoid dari qrisNetSales (cocokan EDC)", () => {
+    const qrisVoidSummary = summarizeTransactionsSummary(
+      [
+        {
+          id: "qris-void-308",
+          status: "cancelled",
+          total: 308000,
+          discount: 0,
+          cashierId: "kasir-1",
+          paymentMethod: "qris",
+          paidAt: "2026-12-28T01:00:00.000Z",
+          refund: { amount: 308000 },
+        },
+        {
+          id: "qris-valid-244",
+          status: "paid",
+          total: 244000,
+          discount: 0,
+          cashierId: "kasir-1",
+          paymentMethod: "qris",
+          paidAt: "2026-12-28T01:05:00.000Z",
+          refund: null,
+        },
+      ],
+      "Hari Ini (WIB)"
+    );
+    assert.equal(qrisVoidSummary.grossSales, 552000);
+    assert.equal(qrisVoidSummary.totalRefund, 308000);
+    assert.equal(qrisVoidSummary.netSales, 244000);
+    assert.equal(qrisVoidSummary.qrisNetSales, 244000);
+    assert.equal(qrisVoidSummary.cashNetSales, 0);
   });
 
   it("memisahkan order Entertain (Non-Kas) dan menghitung refund per item tanpa double deduction", () => {

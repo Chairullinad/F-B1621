@@ -167,6 +167,82 @@ describe("src/lib/shift-closing.ts", () => {
     assert.equal(closing.expectedClosingCash, 1927000);
   });
 
+  it("mengecualikan bill QRIS yang di-void dari hitung QRIS (EDC) dan tidak memotong kas laci tunai", () => {
+    const metrics = summarizeShiftOrderFinancials([
+      {
+        status: "cancelled",
+        source: "cashier",
+        paidAt: "2026-12-28T01:00:00.000Z",
+        hasRecordedPayment: true,
+        paymentMethod: "qris",
+        subtotal: 308000,
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 308000,
+        refundAmount: 308000,
+      },
+      {
+        status: "paid",
+        source: "cashier",
+        paidAt: "2026-12-28T01:10:00.000Z",
+        hasRecordedPayment: true,
+        paymentMethod: "qris",
+        subtotal: 244000,
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 244000,
+        refundAmount: 0,
+      },
+      {
+        status: "paid",
+        source: "customer_qr",
+        paidAt: "2026-12-28T01:15:00.000Z",
+        hasRecordedPayment: true,
+        paymentMethod: "qris",
+        subtotal: 75000, // awal 100rb, void 1 item 25rb
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 75000,
+        refundAmount: 25000,
+      },
+      {
+        status: "cancelled",
+        source: "cashier",
+        paidAt: "2026-12-28T01:20:00.000Z",
+        hasRecordedPayment: true,
+        paymentMethod: "split",
+        splitCashAmount: 50000,
+        splitQrisAmount: 100000,
+        subtotal: 150000,
+        discount: 0,
+        serviceAmount: 0,
+        taxAmount: 0,
+        total: 150000,
+        refundAmount: 150000,
+      },
+    ]);
+
+    // Bill void 308rb & porsi QRIS split void 100rb TIDAK boleh masuk hitungan QRIS -> 244rb + 75rb = 319rb (2 order)
+    assert.equal(metrics.qrisRevenue, 319000);
+    assert.equal(metrics.qrisOrderCount, 2);
+    // Hanya porsi tunai split void (50rb) yang masuk & direfund di laci (neto 0), void QRIS tidak memotong kas laci
+    assert.equal(metrics.cashRevenue, 50000);
+    assert.equal(metrics.cashRefundTotal, 50000);
+    assert.equal(metrics.netSales, 319000);
+
+    const closing = calculateShiftCashSummary({
+      openingCash: 500000,
+      cashRevenue: metrics.cashRevenue,
+      cashRefundTotal: metrics.cashRefundTotal,
+      incomes: [],
+      expenses: [],
+    });
+    assert.equal(closing.expectedClosingCash, 500000);
+  });
+
   it("memetakan kategori pembukuan transfer ke accounting_journals dengan aman dan memformat deskripsi", () => {
     const salaryMap = mapShiftExpenseCategoryToAccounting("Gaji Staff");
     assert.deepEqual(salaryMap, {

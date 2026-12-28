@@ -513,12 +513,12 @@ export async function computeShiftTransactionMetrics(params: {
     fetchAllPaginated<Record<string, unknown>>(async (from, to) => {
       const baseCols =
         "id, order_no, status, source, order_type, table_id, subtotal, discount, service_amount, tax_amount, total, payment_choice, created_at, paid_at, cancelled_at, cancel_reason";
+      const shiftTimeOrFilter = `and(paid_at.gte.${params.shiftStartIso},paid_at.lte.${params.shiftEndIso}),and(paid_at.is.null,created_at.gte.${params.shiftStartIso},created_at.lte.${params.shiftEndIso})`;
       const res = await admin
         .from("orders")
         .select(`${baseCols}, customer_name, is_entertain`)
         .eq("outlet_id", params.outletId)
-        .gte("created_at", params.shiftStartIso)
-        .lte("created_at", params.shiftEndIso)
+        .or(shiftTimeOrFilter)
         .is("deleted_at", null)
         .order("created_at", { ascending: true })
         .range(from, to);
@@ -532,8 +532,7 @@ export async function computeShiftTransactionMetrics(params: {
           .from("orders")
           .select(baseCols)
           .eq("outlet_id", params.outletId)
-          .gte("created_at", params.shiftStartIso)
-          .lte("created_at", params.shiftEndIso)
+          .or(shiftTimeOrFilter)
           .is("deleted_at", null)
           .order("created_at", { ascending: true })
           .range(from, to);

@@ -11,6 +11,8 @@ export interface TransactionSummaryInput {
   discount: number;
   cashierId: string | null;
   paymentMethod: string | null;
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   paidAt: string | null;
   isEntertain?: boolean;
   refund: { amount: number } | null;
@@ -29,6 +31,8 @@ export interface TransactionsSummary {
   netSales: number;
   cashGrossSales: number;
   qrisGrossSales: number;
+  cashNetSales: number;
+  qrisNetSales: number;
 }
 
 export interface OutletProfileCandidate<TRole extends string = string> {
@@ -71,6 +75,8 @@ export function summarizeTransactionsSummary(
   let totalRefund = 0;
   let cashGrossSales = 0;
   let qrisGrossSales = 0;
+  let cashNetSales = 0;
+  let qrisNetSales = 0;
 
   for (const tx of transactions) {
     if (tx.status === "cancelled") {
@@ -83,20 +89,42 @@ export function summarizeTransactionsSummary(
       }
       continue;
     }
+    const isCancelledOrExpired =
+      tx.status === "cancelled" || tx.status === "expired";
+    const hasSplitAmounts =
+      tx.paymentMethod === "split" &&
+      typeof tx.splitCashAmount === "number" &&
+      typeof tx.splitQrisAmount === "number";
+
     // Order yang pernah dibayar (memiliki paidAt atau paymentMethod) masuk Penjualan Kotor
     if (tx.paidAt !== null || tx.paymentMethod !== null) {
       paidOrdersCount += 1;
       const refundAmt = tx.refund?.amount ?? 0;
-      const collectedGross =
-        tx.status === "cancelled" || tx.status === "expired"
-          ? Math.max(tx.total, refundAmt)
-          : tx.total + refundAmt;
+      const collectedGross = isCancelledOrExpired
+        ? Math.max(tx.total, refundAmt)
+        : tx.total + refundAmt;
       grossSales += collectedGross;
       totalDiscount += tx.discount;
-      if (tx.paymentMethod === "qris") {
+
+      if (hasSplitAmounts) {
+        cashGrossSales += tx.splitCashAmount ?? 0;
+        qrisGrossSales += tx.splitQrisAmount ?? 0;
+      } else if (tx.paymentMethod === "qris") {
         qrisGrossSales += collectedGross;
       } else {
         cashGrossSales += collectedGross;
+      }
+
+      // Penjualan bersih per metode hanya menghitung order aktif (void/cancelled terkeluarkan)
+      if (!isCancelledOrExpired) {
+        if (hasSplitAmounts) {
+          cashNetSales += tx.splitCashAmount ?? 0;
+          qrisNetSales += tx.splitQrisAmount ?? 0;
+        } else if (tx.paymentMethod === "qris") {
+          qrisNetSales += tx.total;
+        } else {
+          cashNetSales += tx.total;
+        }
       }
     }
     if (tx.refund) {
@@ -117,6 +145,8 @@ export function summarizeTransactionsSummary(
     netSales: grossSales - totalRefund,
     cashGrossSales,
     qrisGrossSales,
+    cashNetSales,
+    qrisNetSales,
   };
 }
 

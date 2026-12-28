@@ -395,7 +395,13 @@ export function TransactionsHistoryView({
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs font-medium text-emerald-900 dark:text-emerald-200">
-            Penjualan Kotor dikurangi Total Refund
+            <div>
+              Tunai Bersih: {formatRupiah(summary.cashNetSales)} • QRIS Bersih
+              (EDC): {formatRupiah(summary.qrisNetSales)}
+            </div>
+            <div className="mt-0.5 text-[11px] opacity-80">
+              Bill berstatus void/dibatalkan tidak masuk QRIS Bersih
+            </div>
           </CardContent>
         </Card>
       </div>

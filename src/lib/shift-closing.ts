@@ -344,23 +344,46 @@ export function summarizeShiftOrderFinancials(
       totalDiscount += ord.discount;
       totalService += ord.serviceAmount;
       totalTax += ord.taxAmount;
-      netSales += collectedAmount;
 
       if (
         ord.paymentMethod === "split" &&
         typeof ord.splitCashAmount === "number" &&
         typeof ord.splitQrisAmount === "number"
       ) {
-        cashRevenue += ord.splitCashAmount;
-        qrisRevenue += ord.splitQrisAmount;
-        cashOrderCount += 1;
-        qrisOrderCount += 1;
+        if (isActivePaid) {
+          cashRevenue += ord.splitCashAmount;
+          qrisRevenue += ord.splitQrisAmount;
+          cashOrderCount += 1;
+          qrisOrderCount += 1;
+          netSales += ord.total;
+          if (ord.refundAmount > 0) {
+            // Partial void pada split hanya mengurangi laci maksimal sebesar porsi tunai
+            cashRefundTotal += Math.min(ord.refundAmount, ord.splitCashAmount);
+          }
+        } else if (ord.splitCashAmount > 0) {
+          // Order split di-void penuh: hanya porsi tunai yang dicatat masuk/refund laci (net 0); porsi QRIS tidak masuk hitungan EDC
+          cashRevenue += ord.splitCashAmount;
+          cashOrderCount += 1;
+          cashRefundTotal +=
+            ord.refundAmount > 0
+              ? Math.min(ord.refundAmount, ord.splitCashAmount)
+              : 0;
+        }
       } else if (ord.paymentMethod === "cash") {
+        netSales += collectedAmount;
         cashRevenue += collectedAmount;
         cashOrderCount += 1;
+        if (ord.refundAmount > 0) {
+          cashRefundTotal += ord.refundAmount;
+          netSales -= ord.refundAmount;
+        }
       } else {
-        qrisRevenue += collectedAmount;
-        qrisOrderCount += 1;
+        // Order QRIS yang sudah divoid/dibatalkan tidak boleh masuk hitungan QRIS (EDC) maupun memotong kas tunai laci
+        if (isActivePaid) {
+          qrisRevenue += ord.total;
+          qrisOrderCount += 1;
+          netSales += ord.total;
+        }
       }
     }
 
@@ -388,11 +411,6 @@ export function summarizeShiftOrderFinancials(
         manualOrderQrisTotal += qrisPortion;
         manualOrderCashTotal += cashPortion;
       }
-    }
-
-    if (wasPaid && ord.refundAmount > 0) {
-      cashRefundTotal += ord.refundAmount;
-      netSales -= ord.refundAmount;
     }
   }
 

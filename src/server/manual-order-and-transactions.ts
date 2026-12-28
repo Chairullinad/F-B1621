@@ -198,6 +198,8 @@ export interface TransactionRowView {
   cashierId: string | null;
   cashierName: string;
   paymentMethod: PaymentMethod | null;
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   amountReceived: number | null;
   changeAmount: number | null;
   createdAt: string;
@@ -2169,7 +2171,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
     })
     .map((o) => String(o.id));
 
-  const [itemRows, paymentRows, refundRows, qrisAuditRows] =
+  const [itemRows, paymentRows, splitRows, refundRows, qrisAuditRows] =
     await Promise.all([
       fetchOrderRelatedChunks<OrderItemRow>(orderIds, (chunk, from, to) =>
         admin
@@ -2187,6 +2189,16 @@ export async function getTransactionsDashboardData(rawFilters?: {
             .select("order_id, method, amount_received, change_amount")
             .in("order_id", chunk)
             .range(from, to)
+      ),
+      fetchOrderRelatedChunks<Record<string, unknown>>(
+        settledOrderIds,
+        (chunk, from, to) =>
+          admin
+            .from("payment_splits")
+            .select("order_id, method, amount")
+            .in("order_id", chunk)
+            .range(from, to),
+        () => "ignore"
       ),
       fetchOrderRelatedChunks<Record<string, unknown>>(
         settledOrderIds,
@@ -2261,6 +2273,22 @@ export async function getTransactionsDashboardData(rawFilters?: {
     });
   }
 
+  const splitByOrder = new Map<
+    string,
+    { cashAmount: number; qrisAmount: number }
+  >();
+  for (const sr of splitRows) {
+    const ordId = String(sr.order_id ?? "");
+    if (!ordId) continue;
+    const prev = splitByOrder.get(ordId) ?? { cashAmount: 0, qrisAmount: 0 };
+    if (String(sr.method) === "cash") {
+      prev.cashAmount += Number(sr.amount ?? 0);
+    } else if (String(sr.method) === "qris") {
+      prev.qrisAmount += Number(sr.amount ?? 0);
+    }
+    splitByOrder.set(ordId, prev);
+  }
+
   const refundByOrder = new Map<
     string,
     TransactionRowView["refund"]
@@ -2283,6 +2311,7 @@ export async function getTransactionsDashboardData(rawFilters?: {
     const cancelledBy = (raw.cancelled_by as string | null) ?? null;
     const actorId = paidBy ?? cancelledBy;
     const pay = paymentByOrder.get(id) ?? null;
+    const splitInfo = splitByOrder.get(id);
     const ref = refundByOrder.get(id) ?? null;
 
     const rowOutletId = String(raw.outlet_id ?? "");
@@ -2327,6 +2356,8 @@ export async function getTransactionsDashboardData(rawFilters?: {
         ? profileMap.get(actorId)?.fullName ?? "Staf Kasir"
         : "-",
       paymentMethod: pay?.method ?? null,
+      splitCashAmount: splitInfo?.cashAmount,
+      splitQrisAmount: splitInfo?.qrisAmount,
       amountReceived: pay?.amountReceived ?? null,
       changeAmount: pay?.changeAmount ?? null,
       createdAt: String(raw.created_at),

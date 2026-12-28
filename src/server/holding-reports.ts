@@ -538,7 +538,8 @@ export async function buildDailyHoldingZipAndSummary(params: {
     let orderCogsSum = 0;
 
     for (const ord of oOrders) {
-      if (ord.status === "cancelled") {
+      const isCancelled = ord.status === "cancelled";
+      if (isCancelled) {
         cancelledOrdersCount += 1;
       } else if (ord.status === "pending") {
         pendingOrdersCount += 1;
@@ -554,10 +555,12 @@ export async function buildDailyHoldingZipAndSummary(params: {
         totalService += Number(ord.service_amount ?? 0);
         totalTax += Number(ord.tax_amount ?? 0);
         orderCogsSum += Number(ord.cogs_amount ?? 0);
-        if (ord.payment_choice === "qris") {
-          qrisSales += tot;
-        } else {
-          cashSales += tot;
+        if (!isCancelled) {
+          if (ord.payment_choice === "qris") {
+            qrisSales += tot;
+          } else {
+            cashSales += tot;
+          }
         }
       }
     }
