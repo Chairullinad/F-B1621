@@ -2,6 +2,7 @@ package kmpl.fnb1621.pos.core.network
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
@@ -110,6 +111,22 @@ class MobileApiClient(
                 header("X-Outlet-Id", activeOutletId)
             }
             setBody(json.encodeToString(body))
+        }
+    }
+
+    suspend inline fun <reified Res> delete(
+        path: String,
+        authorized: Boolean = true,
+        noinline builder: HttpRequestBuilder.() -> Unit = {},
+    ): ApiResult<Res> = executeWithRetry(authorized) { accessToken, activeOutletId ->
+        httpClient.delete(buildUrl(path)) {
+            if (authorized && accessToken != null) {
+                header(HttpHeaders.Authorization, "Bearer $accessToken")
+            }
+            if (authorized && activeOutletId != null) {
+                header("X-Outlet-Id", activeOutletId)
+            }
+            builder()
         }
     }
 

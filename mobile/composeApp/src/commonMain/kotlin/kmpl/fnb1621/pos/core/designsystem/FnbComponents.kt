@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,7 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
@@ -54,12 +57,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kmpl.fnb1621.pos.resources.Res
+import kmpl.fnb1621.pos.resources.logo_1621_group
+import org.jetbrains.compose.resources.painterResource
 
 @Composable
 fun FnbTopAppBar(
@@ -301,7 +308,10 @@ fun FnbGlassBottomBar(
                 ),
             )
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(
+                horizontal = if (items.size >= 5) 10.dp else 14.dp,
+                vertical = 10.dp,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -354,8 +364,8 @@ fun FnbGlassBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEach { item ->
@@ -402,7 +412,7 @@ fun FnbGlassBottomBar(
                                 interactionSource = interactionSource,
                                 indication = null,
                             ) { onSelect(item.key) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -442,7 +452,7 @@ fun FnbGlassBottomBar(
                             }
                             Text(
                                 text = item.label,
-                                fontSize = 11.sp,
+                                fontSize = if (items.size >= 5) 10.5.sp else 11.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = contentColor,
                                 maxLines = 1,
@@ -466,172 +476,114 @@ fun FnbGlassBottomBar(
 }
 
 /**
- * Header biru standar aplikasi Kasir sesuai mockup:
- * badge outlet + nama outlet + pill status shift, pill status printer station,
- * serta info nama/role staf dan tombol aksi akun/logout.
+ * Header putih gradasi biru halus ala 1621 Group (Gambar 1):
+ * logo 1621 Group + nama outlet aktif, tombol Printer Bluetooth, serta tombol akun staf.
  */
 @Composable
-fun FnbCashierTopBar(
+fun FnbGroupTopBar(
     outletName: String,
-    isShiftOpen: Boolean,
-    stationLabel: String,
     isPrinterConnected: Boolean,
     staffName: String,
-    staffRoleLabel: String,
-    onShiftClick: () -> Unit,
     onPrinterClick: () -> Unit,
     onAccountClick: () -> Unit,
-    outletMonogram: String = "16",
-    onOutletClick: (() -> Unit)? = null,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(FnbColors.PrimaryBlue, FnbColors.PrimaryBlueDark),
-                ),
-            )
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
+    val headerGradient = Brush.horizontalGradient(
+        colors = listOf(FnbColors.SoftBlueTint, Color.White, FnbColors.SoftBlueTint),
+    )
+    Surface(shadowElevation = 2.dp, color = Color.White) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(headerGradient)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Outlet monogram & nama outlet + status shift
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(
-                        if (onOutletClick != null) {
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onOutletClick)
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Image(
+                    painter = painterResource(Res.drawable.logo_1621_group),
+                    contentDescription = "1621 Group",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .height(34.dp)
+                        .width(92.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = outletName,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = FnbColors.DarkNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isPrinterConnected) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPrinterConnected) {
+                            FnbColors.SuccessGreen.copy(alpha = 0.4f)
                         } else {
-                            Modifier
+                            FnbColors.SoftBlueBorder
                         },
                     ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.clickable(onClick = onPrinterClick),
                 ) {
-                    Text(
-                        text = outletMonogram,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = outletName.uppercase(),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .clickable(onClick = onShiftClick)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isShiftOpen) Color(0xFF4ADE80) else Color(0xFFF87171),
-                                ),
+                        Icon(
+                            imageVector = if (isPrinterConnected) {
+                                Icons.Default.BluetoothConnected
+                            } else {
+                                Icons.Default.Bluetooth
+                            },
+                            contentDescription = "Printer",
+                            tint = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
+                            modifier = Modifier.size(16.dp),
                         )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (isShiftOpen) "SHIFT BUKA" else "SHIFT TUTUP",
-                            fontSize = 9.5.sp,
+                            text = if (isPrinterConnected) "BT Siap" else "Printer",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
+                            color = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
                         )
                     }
                 }
-            }
 
-            // Pill status station / printer
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 34.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    .clickable(onClick = onPrinterClick)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isPrinterConnected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
-                        ),
-                )
-                Text(
-                    text = stationLabel,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                )
-            }
-
-            // Info staf & tombol akun/keluar
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = staffName,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = staffRoleLabel,
-                        fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.85f),
-                        maxLines = 1,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.18f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onAccountClick),
-                    contentAlignment = Alignment.Center,
+                OutlinedButton(
+                    onClick = onAccountClick,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, FnbColors.PrimaryBlue),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 36.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = "Menu Akun & Keluar",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        imageVector = Icons.Default.Person,
+                        contentDescription = null,
+                        tint = FnbColors.PrimaryBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = staffName.split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "Akun",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = FnbColors.PrimaryBlue,
+                        maxLines = 1,
                     )
                 }
             }

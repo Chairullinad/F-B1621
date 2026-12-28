@@ -89,12 +89,16 @@ class DashboardViewModel(
         }
     }
 
-    fun selectOutlet(outlet: OutletOption) {
+    fun selectOutlet(
+        outlet: OutletOption,
+        onSwitched: (() -> Unit)? = null,
+    ) {
         viewModelScope.launch {
             switchOutletUseCase(outlet.id, outlet.name)
             val refreshedSession = restoreSessionUseCase()
             _uiState.update { it.copy(session = refreshedSession) }
             refreshSummary()
+            onSwitched?.invoke()
         }
     }
 

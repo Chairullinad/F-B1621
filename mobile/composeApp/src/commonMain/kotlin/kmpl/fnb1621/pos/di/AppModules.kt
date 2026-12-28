@@ -20,29 +20,39 @@ import kmpl.fnb1621.pos.domain.repository.ShiftRepository
 import kmpl.fnb1621.pos.domain.usecase.AppendOpenBillUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateShiftCashPreviewUseCase
+import kmpl.fnb1621.pos.domain.usecase.CreateBookkeepingEntryUseCase
+import kmpl.fnb1621.pos.domain.usecase.DeleteBookkeepingEntryUseCase
 import kmpl.fnb1621.pos.domain.usecase.FinalizeShiftClosingUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetDashboardSummaryUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetMenuStockUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetOrdersWorkspaceUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosCatalogUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetPosOrdersUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetPrinterStationsUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetReceiptDetailUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetShiftClosingUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetShiftHandoverUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetStockOpnameUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetStockRequestsUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetWarehouseTransfersUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetWasteDataUseCase
 import kmpl.fnb1621.pos.domain.usecase.LoginUseCase
 import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.PayPendingOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.RecordWasteUseCase
 import kmpl.fnb1621.pos.domain.usecase.ReprintReceiptUseCase
+import kmpl.fnb1621.pos.domain.usecase.RespondWarehouseTransferUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.ReviewStockOpnameUseCase
 import kmpl.fnb1621.pos.domain.usecase.RevisePendingOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.SaveShiftHandoverUseCase
+import kmpl.fnb1621.pos.domain.usecase.SendIngredientStockRequestUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitPosOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitStockOpnameUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
+import kmpl.fnb1621.pos.domain.usecase.ToggleMenuAvailabilityUseCase
+import kmpl.fnb1621.pos.domain.usecase.UpdatePrinterStationUseCase
 import kmpl.fnb1621.pos.domain.usecase.VoidOrderUseCase
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
 import kmpl.fnb1621.pos.presentation.dashboard.DashboardViewModel
@@ -52,6 +62,7 @@ import kmpl.fnb1621.pos.presentation.opname.OpnameViewModel
 import kmpl.fnb1621.pos.presentation.orders.OrdersViewModel
 import kmpl.fnb1621.pos.presentation.pos.PosViewModel
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
+import kmpl.fnb1621.pos.presentation.stock.StockHubViewModel
 import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
 import org.koin.core.module.Module
 import org.koin.core.module.dsl.viewModel
@@ -100,12 +111,22 @@ val domainModule = module {
     factory { SaveShiftHandoverUseCase(get()) }
     factory { GetShiftClosingUseCase(get()) }
     factory { FinalizeShiftClosingUseCase(get()) }
+    factory { CreateBookkeepingEntryUseCase(get()) }
+    factory { DeleteBookkeepingEntryUseCase(get()) }
 
     factory { GetStockOpnameUseCase(get()) }
     factory { SubmitStockOpnameUseCase(get()) }
     factory { ReviewStockOpnameUseCase(get()) }
     factory { GetWasteDataUseCase(get()) }
     factory { RecordWasteUseCase(get()) }
+    factory { GetMenuStockUseCase(get()) }
+    factory { ToggleMenuAvailabilityUseCase(get()) }
+    factory { GetWarehouseTransfersUseCase(get()) }
+    factory { RespondWarehouseTransferUseCase(get()) }
+    factory { GetStockRequestsUseCase(get()) }
+    factory { SendIngredientStockRequestUseCase(get()) }
+    factory { GetPrinterStationsUseCase(get()) }
+    factory { UpdatePrinterStationUseCase(get()) }
 }
 
 val presentationModule = module {
@@ -117,7 +138,8 @@ val presentationModule = module {
     viewModel { HandoverViewModel(get(), get(), get()) }
     viewModel { OpnameViewModel(get(), get(), get(), get()) }
     viewModel { WasteViewModel(get(), get()) }
-    viewModel { ClosingViewModel(get(), get(), get(), get(), get()) }
+    viewModel { ClosingViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { StockHubViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
 }
 
 fun appModules(): List<Module> = listOf(

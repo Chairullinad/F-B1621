@@ -13,24 +13,32 @@ import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
 import kmpl.fnb1621.pos.data.remote.api.PosApiService
 import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.CreateBookkeepingRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderItemRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.FinalizeClosingRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.LoginRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.OpnameCountPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.PayPendingOrderRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.QuickStockRequestBodyDto
 import kmpl.fnb1621.pos.data.remote.dto.RecordWasteRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.RespondTransferRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderItemPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.ToggleMenuStockRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.UpdatePrinterStationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderItemPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderRequestDto
+import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
+import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
+import kmpl.fnb1621.pos.domain.model.MenuStockPageData
 import kmpl.fnb1621.pos.domain.model.OpnameCountInput
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OrderType
@@ -38,7 +46,9 @@ import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
+import kmpl.fnb1621.pos.domain.model.PrinterStationsPageData
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
+import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
@@ -46,8 +56,10 @@ import kmpl.fnb1621.pos.domain.model.ShiftClosingWorkspace
 import kmpl.fnb1621.pos.domain.model.ShiftDraft
 import kmpl.fnb1621.pos.domain.model.ShiftHandoverWorkspace
 import kmpl.fnb1621.pos.domain.model.StockOpnamePageData
+import kmpl.fnb1621.pos.domain.model.StockRequestsPageData
 import kmpl.fnb1621.pos.domain.model.StoredSession
 import kmpl.fnb1621.pos.domain.model.SubmitOrderOutcome
+import kmpl.fnb1621.pos.domain.model.WarehouseTransfersPageData
 import kmpl.fnb1621.pos.domain.model.WastePageData
 import kmpl.fnb1621.pos.domain.model.WasteReason
 import kmpl.fnb1621.pos.domain.repository.AuthRepository
@@ -414,8 +426,54 @@ class ShiftRepositoryImpl(
     override suspend fun getClosingWorkspace(
         shiftStartIso: String?,
         shiftEndIso: String?,
+        historyStartDate: String?,
+        historyEndDate: String?,
     ): ApiResult<ShiftClosingWorkspace> =
-        shiftApi.getClosing(shiftStartIso, shiftEndIso).map { it.toDomain() }
+        shiftApi.getClosing(shiftStartIso, shiftEndIso, historyStartDate, historyEndDate).map {
+            it.toDomain()
+        }
+
+    override suspend fun createBookkeepingEntry(
+        entryDate: String?,
+        direction: BookkeepingDirection,
+        method: BookkeepingMethod,
+        category: String,
+        description: String,
+        amount: Long,
+    ): ApiResult<ShiftBookkeepingEntry> {
+        val req = CreateBookkeepingRequestDto(
+            entryDate = entryDate,
+            direction = direction.apiValue,
+            method = method.apiValue,
+            category = category,
+            description = description,
+            amount = amount,
+        )
+        return when (val res = shiftApi.createBookkeepingEntry(req)) {
+            is ApiResult.Success -> {
+                val mapped = res.data.entry?.toDomain()
+                if (!res.data.ok || mapped == null) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal menyimpan entri pembukuan." })
+                } else {
+                    ApiResult.Success(mapped)
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun deleteBookkeepingEntry(entryId: String): ApiResult<String> {
+        return when (val res = shiftApi.deleteBookkeepingEntry(entryId)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal menghapus entri pembukuan." })
+                } else {
+                    ApiResult.Success(res.data.message.ifBlank { "Entri pembukuan dihapus." })
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
 
     override suspend fun finalizeClosing(
         shiftInCashierName: String,
@@ -523,6 +581,113 @@ class InventoryRepositoryImpl(
             notes = notes,
         )
         return when (val res = inventoryApi.recordWaste(req)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getMenuStock(): ApiResult<MenuStockPageData> =
+        inventoryApi.getMenuStock().map { it.toDomain() }
+
+    override suspend fun toggleMenuAvailability(
+        productId: String,
+        isAvailable: Boolean,
+    ): ApiResult<String> {
+        return when (
+            val res = inventoryApi.toggleMenuStock(
+                ToggleMenuStockRequestDto(id = productId, isAvailable = isAvailable),
+            )
+        ) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getWarehouseTransfers(): ApiResult<WarehouseTransfersPageData> =
+        inventoryApi.getTransfers().map { it.toDomain() }
+
+    override suspend fun respondWarehouseTransfer(
+        transferId: String,
+        decision: String,
+        rejectionReason: String?,
+    ): ApiResult<String> {
+        return when (
+            val res = inventoryApi.respondTransfer(
+                RespondTransferRequestDto(
+                    transferId = transferId,
+                    decision = decision,
+                    rejectionReason = rejectionReason,
+                ),
+            )
+        ) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getStockRequests(): ApiResult<StockRequestsPageData> =
+        inventoryApi.getRequests().map { it.toDomain() }
+
+    override suspend fun sendQuickStockRequest(
+        outletIngredientId: String,
+        qtyRequested: Double,
+        priority: String,
+        notes: String?,
+    ): ApiResult<String> {
+        return when (
+            val res = inventoryApi.submitQuickRequest(
+                QuickStockRequestBodyDto(
+                    outletIngredientId = outletIngredientId,
+                    qtyRequested = qtyRequested,
+                    priority = priority,
+                    notes = notes,
+                ),
+            )
+        ) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun getPrinterStations(): ApiResult<PrinterStationsPageData> =
+        inventoryApi.getPrinterStations().map { it.toDomain() }
+
+    override suspend fun updatePrinterStation(
+        id: String,
+        stationName: String,
+        stationRole: String,
+        paperSize: String,
+        printTemplate: String,
+        btDeviceId: String?,
+        btDeviceName: String?,
+        isActive: Boolean,
+    ): ApiResult<String> {
+        return when (
+            val res = inventoryApi.updatePrinterStation(
+                UpdatePrinterStationRequestDto(
+                    id = id,
+                    stationName = stationName,
+                    stationRole = stationRole,
+                    paperSize = paperSize,
+                    printTemplate = printTemplate,
+                    btDeviceId = btDeviceId,
+                    btDeviceName = btDeviceName,
+                    isActive = isActive,
+                ),
+            )
+        ) {
             is ApiResult.Success -> {
                 if (!res.data.ok) ApiResult.Error(res.data.message)
                 else ApiResult.Success(res.data.message)

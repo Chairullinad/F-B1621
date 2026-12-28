@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
+  buildMobileIncomeCategories,
+  shiftHistoryRangeSchema,
+} from "@/lib/mobile-shift-api";
+import { summarizeShiftBookkeepingEntries } from "@/lib/shift-closing";
+import {
+  getShiftClosingHistoryByRangeAction,
   getShiftClosingPreviewAction,
   getShiftClosingWorkspaceData,
   saveShiftClosingReportAction,
@@ -40,9 +46,14 @@ export async function GET(request: NextRequest) {
     async () => {
       const startIso = request.nextUrl.searchParams.get("shiftStartIso");
       const endIso = request.nextUrl.searchParams.get("shiftEndIso");
+      const historyStartDate = request.nextUrl.searchParams.get("historyStartDate");
+      const historyEndDate = request.nextUrl.searchParams.get("historyEndDate");
 
       const workspace = await getShiftClosingWorkspaceData();
       let metrics = workspace.currentMetrics;
+      let shiftBookkeepingEntries = workspace.shiftBookkeepingEntries;
+      let recentReports = workspace.recentReports;
+      let recentReportsRange = workspace.recentReportsRange;
 
       if (startIso && endIso) {
         const previewRes = await getShiftClosingPreviewAction({
@@ -51,8 +62,32 @@ export async function GET(request: NextRequest) {
         });
         if (previewRes.ok && previewRes.metrics) {
           metrics = previewRes.metrics;
+          if (previewRes.shiftBookkeepingEntries) {
+            shiftBookkeepingEntries = previewRes.shiftBookkeepingEntries;
+          }
         }
       }
+
+      if (historyStartDate && historyEndDate) {
+        const parsedRange = shiftHistoryRangeSchema.safeParse({
+          historyStartDate,
+          historyEndDate,
+        });
+        if (parsedRange.success) {
+          const histRes = await getShiftClosingHistoryByRangeAction({
+            startDate: parsedRange.data.historyStartDate,
+            endDate: parsedRange.data.historyEndDate,
+          });
+          if (histRes.ok && histRes.reports) {
+            recentReports = histRes.reports;
+            if (histRes.range) {
+              recentReportsRange = histRes.range;
+            }
+          }
+        }
+      }
+
+      const bkBreakdown = summarizeShiftBookkeepingEntries(shiftBookkeepingEntries);
 
       return NextResponse.json({
         ok: true,
@@ -60,8 +95,14 @@ export async function GET(request: NextRequest) {
         staffNames: workspace.staffNames,
         activeDraft: workspace.activeDraft,
         currentMetrics: metrics,
-        recentReports: workspace.recentReports,
+        recentReports,
+        recentReportsRange,
+        shiftBookkeepingEntries,
+        bookkeepingEntries: workspace.bookkeepingEntries,
+        totalBookkeepingCashIn: bkBreakdown.totalCashIncome,
+        totalBookkeepingCashOut: bkBreakdown.totalCashExpense,
         expenseCategories: workspace.expenseCategories,
+        incomeCategories: buildMobileIncomeCategories(),
       });
     }
   );

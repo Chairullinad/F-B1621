@@ -158,9 +158,6 @@ fun AppNavGraph(
                 restoreSessionUseCase = restoreSession,
                 switchOutletUseCase = switchOutlet,
                 logoutUseCase = logout,
-                onOpenOwnerDashboard = {
-                    navController.navigate(FnbRoutes.DASHBOARD)
-                },
                 onLoggedOut = {
                     navController.navigate(FnbRoutes.LOGIN) {
                         popUpTo(FnbRoutes.CASHIER_SHELL) { inclusive = true }

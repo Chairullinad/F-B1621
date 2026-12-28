@@ -1,9 +1,12 @@
 package kmpl.fnb1621.pos.domain.repository
 
 import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
+import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
 import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.DiscountType
+import kmpl.fnb1621.pos.domain.model.MenuStockPageData
 import kmpl.fnb1621.pos.domain.model.OpnameCountInput
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OrderType
@@ -11,7 +14,9 @@ import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
+import kmpl.fnb1621.pos.domain.model.PrinterStationsPageData
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
+import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
@@ -19,8 +24,10 @@ import kmpl.fnb1621.pos.domain.model.ShiftClosingWorkspace
 import kmpl.fnb1621.pos.domain.model.ShiftDraft
 import kmpl.fnb1621.pos.domain.model.ShiftHandoverWorkspace
 import kmpl.fnb1621.pos.domain.model.StockOpnamePageData
+import kmpl.fnb1621.pos.domain.model.StockRequestsPageData
 import kmpl.fnb1621.pos.domain.model.StoredSession
 import kmpl.fnb1621.pos.domain.model.SubmitOrderOutcome
+import kmpl.fnb1621.pos.domain.model.WarehouseTransfersPageData
 import kmpl.fnb1621.pos.domain.model.WastePageData
 import kmpl.fnb1621.pos.domain.model.WasteReason
 
@@ -140,7 +147,20 @@ interface ShiftRepository {
     suspend fun getClosingWorkspace(
         shiftStartIso: String? = null,
         shiftEndIso: String? = null,
+        historyStartDate: String? = null,
+        historyEndDate: String? = null,
     ): ApiResult<ShiftClosingWorkspace>
+
+    suspend fun createBookkeepingEntry(
+        entryDate: String? = null,
+        direction: BookkeepingDirection,
+        method: BookkeepingMethod,
+        category: String,
+        description: String,
+        amount: Long,
+    ): ApiResult<ShiftBookkeepingEntry>
+
+    suspend fun deleteBookkeepingEntry(entryId: String): ApiResult<String>
 
     suspend fun finalizeClosing(
         shiftInCashierName: String,
@@ -176,5 +196,35 @@ interface InventoryRepository {
         qty: Double,
         reason: WasteReason,
         notes: String?,
+    ): ApiResult<String>
+
+    suspend fun getMenuStock(): ApiResult<MenuStockPageData>
+    suspend fun toggleMenuAvailability(productId: String, isAvailable: Boolean): ApiResult<String>
+
+    suspend fun getWarehouseTransfers(): ApiResult<WarehouseTransfersPageData>
+    suspend fun respondWarehouseTransfer(
+        transferId: String,
+        decision: String, // "receive" | "reject"
+        rejectionReason: String? = null,
+    ): ApiResult<String>
+
+    suspend fun getStockRequests(): ApiResult<StockRequestsPageData>
+    suspend fun sendQuickStockRequest(
+        outletIngredientId: String,
+        qtyRequested: Double,
+        priority: String = "normal",
+        notes: String? = null,
+    ): ApiResult<String>
+
+    suspend fun getPrinterStations(): ApiResult<PrinterStationsPageData>
+    suspend fun updatePrinterStation(
+        id: String,
+        stationName: String,
+        stationRole: String,
+        paperSize: String,
+        printTemplate: String,
+        btDeviceId: String?,
+        btDeviceName: String?,
+        isActive: Boolean,
     ): ApiResult<String>
 }

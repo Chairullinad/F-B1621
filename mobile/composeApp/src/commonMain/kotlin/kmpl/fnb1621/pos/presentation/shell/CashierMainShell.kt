@@ -18,11 +18,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material3.HorizontalDivider
@@ -47,10 +49,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import kmpl.fnb1621.pos.core.designsystem.FnbCashierTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbGlassBottomBar
 import kmpl.fnb1621.pos.core.designsystem.FnbGlassNavItem
+import kmpl.fnb1621.pos.core.designsystem.FnbGroupTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
@@ -60,10 +62,11 @@ import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.presentation.closing.ClosingScreen
+import kmpl.fnb1621.pos.presentation.closing.ClosingSubTab
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
-import kmpl.fnb1621.pos.presentation.handover.HandoverScreen
-import kmpl.fnb1621.pos.presentation.handover.HandoverViewModel
-import kmpl.fnb1621.pos.presentation.opname.OpnameScreen
+import kmpl.fnb1621.pos.presentation.dashboard.DashboardEvent
+import kmpl.fnb1621.pos.presentation.dashboard.DashboardScreen
+import kmpl.fnb1621.pos.presentation.dashboard.DashboardViewModel
 import kmpl.fnb1621.pos.presentation.opname.OpnameViewModel
 import kmpl.fnb1621.pos.presentation.orders.OrdersScreen
 import kmpl.fnb1621.pos.presentation.orders.OrdersViewModel
@@ -71,26 +74,19 @@ import kmpl.fnb1621.pos.presentation.pos.PosScreen
 import kmpl.fnb1621.pos.presentation.pos.PosViewModel
 import kmpl.fnb1621.pos.presentation.printer.PrinterSettingsDialog
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
-import kmpl.fnb1621.pos.presentation.waste.WasteScreen
+import kmpl.fnb1621.pos.presentation.stock.StockHubScreen
+import kmpl.fnb1621.pos.presentation.stock.StockHubTab
+import kmpl.fnb1621.pos.presentation.stock.StockHubViewModel
 import kmpl.fnb1621.pos.presentation.waste.WasteViewModel
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
 private enum class CashierShellTab(val key: String, val label: String) {
+    DASHBOARD("dashboard", "Dashboard"),
     PESANAN("pesanan", "Pesanan"),
     ORDER("order", "Order"),
     CLOSING("closing", "Closing"),
     STOK("stok", "Stok"),
-}
-
-private enum class ClosingSubTab(val label: String) {
-    CLOSING("Closing Shift"),
-    HANDOVER("Operan / Arus Kas"),
-}
-
-private enum class StockSubTab(val label: String) {
-    OPNAME("Stock Opname"),
-    WASTE("Barang Rusak (Waste)"),
 }
 
 @Composable
@@ -99,41 +95,63 @@ fun CashierMainShell(
     restoreSessionUseCase: RestoreSessionUseCase,
     switchOutletUseCase: SwitchOutletUseCase,
     logoutUseCase: LogoutUseCase,
-    onOpenOwnerDashboard: () -> Unit,
     onLoggedOut: () -> Unit,
 ) {
+    val dashboardViewModel: DashboardViewModel = koinViewModel()
     val ordersViewModel: OrdersViewModel = koinViewModel()
     val posViewModel: PosViewModel = koinViewModel()
     val closingViewModel: ClosingViewModel = koinViewModel()
-    val handoverViewModel: HandoverViewModel = koinViewModel()
+    val stockHubViewModel: StockHubViewModel = koinViewModel()
     val opnameViewModel: OpnameViewModel = koinViewModel()
     val wasteViewModel: WasteViewModel = koinViewModel()
 
+    val dashboardUiState by dashboardViewModel.uiState.collectAsState()
     val ordersUiState by ordersViewModel.uiState.collectAsState()
     val printerUiState by printerViewModel.uiState.collectAsState()
     val printerConnState by printerViewModel.connectionState.collectAsState()
 
-    var selectedTabKey by rememberSaveable { mutableStateOf(CashierShellTab.PESANAN.key) }
-    var closingSubTab by rememberSaveable { mutableStateOf(ClosingSubTab.CLOSING) }
-    var stockSubTab by rememberSaveable { mutableStateOf(StockSubTab.OPNAME) }
+    var selectedTabKey by rememberSaveable { mutableStateOf(CashierShellTab.DASHBOARD.key) }
+    var opnameTargetPhase by rememberSaveable { mutableStateOf(OpnamePhase.OPENING) }
     var showPrinterDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<StoredSession?>(null) }
 
     val scope = rememberCoroutineScope()
 
+    val syncAllOutletViewModels: () -> Unit = {
+        scope.launch {
+            session = restoreSessionUseCase()
+            dashboardViewModel.loadInitial()
+            ordersViewModel.loadInitial()
+            posViewModel.loadPosData()
+            closingViewModel.loadWorkspace()
+            stockHubViewModel.loadAll()
+            opnameViewModel.loadData()
+            wasteViewModel.loadData()
+        }
+    }
+
     LaunchedEffect(Unit) {
         session = restoreSessionUseCase()
+        session?.user?.role?.let(closingViewModel::setStaffRole)
+    }
+
+    LaunchedEffect(dashboardViewModel) {
+        dashboardViewModel.events.collect { ev ->
+            when (ev) {
+                DashboardEvent.LoggedOut -> onLoggedOut()
+            }
+        }
     }
 
     val activeTab = CashierShellTab.entries.firstOrNull { it.key == selectedTabKey }
-        ?: CashierShellTab.PESANAN
+        ?: CashierShellTab.DASHBOARD
 
-    val outletName = ordersUiState.outletName.ifBlank {
-        session?.activeOutletName ?: "f&b1621"
-    }
+    val outletName = dashboardUiState.summary?.activeOutletName
+        ?: dashboardUiState.session?.activeOutletName
+        ?: ordersUiState.outletName.ifBlank { session?.activeOutletName ?: "1621 GROUP" }
     val staffName = session?.user?.fullName?.ifBlank { ordersUiState.staffName }
-        ?: ordersUiState.staffName.ifBlank { "Kasir" }
+        ?: ordersUiState.staffName.ifBlank { "Staf" }
     val staffRoleRaw = session?.user?.role ?: ordersUiState.staffRole
     val staffRoleLabel = when (staffRoleRaw.lowercase()) {
         "owner" -> "Owner"
@@ -146,6 +164,12 @@ fun CashierMainShell(
 
     val navItems = remember(ordersUiState.pendingOrders.size) {
         listOf(
+            FnbGlassNavItem(
+                key = CashierShellTab.DASHBOARD.key,
+                label = CashierShellTab.DASHBOARD.label,
+                icon = Icons.Outlined.Dashboard,
+                selectedIcon = Icons.Rounded.Dashboard,
+            ),
             FnbGlassNavItem(
                 key = CashierShellTab.PESANAN.key,
                 label = CashierShellTab.PESANAN.label,
@@ -182,32 +206,63 @@ fun CashierMainShell(
             .background(FnbColors.PageBackground),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            FnbCashierTopBar(
+            // Header standar 1621 Group sesuai Gambar 1
+            FnbGroupTopBar(
                 outletName = outletName,
-                isShiftOpen = ordersUiState.isShiftOpen,
-                stationLabel = "${ordersUiState.printerStationsCount} Station",
                 isPrinterConnected = printerConnState is PrinterConnectionState.Connected,
                 staffName = staffName,
-                staffRoleLabel = staffRoleLabel,
-                onShiftClick = {
-                    if (!ordersUiState.isShiftOpen) {
-                        selectedTabKey = CashierShellTab.PESANAN.key
-                        ordersViewModel.openShiftDialog()
-                    } else {
-                        selectedTabKey = CashierShellTab.CLOSING.key
-                    }
-                },
                 onPrinterClick = { showPrinterDialog = true },
                 onAccountClick = { showAccountDialog = true },
-                onOutletClick = if ((session?.outlets?.size ?: 0) > 1 || session?.permissions?.canDashboardSummary == true) {
-                    { showAccountDialog = true }
-                } else {
-                    null
-                },
             )
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
+                    CashierShellTab.DASHBOARD -> {
+                        DashboardScreen(
+                            viewModel = dashboardViewModel,
+                            printerViewModel = printerViewModel,
+                            showTopBar = false,
+                            bottomBarClearance = bottomClearance,
+                            onOutletSwitched = syncAllOutletViewModels,
+                            onOpenPos = {
+                                posViewModel.cancelAppendOpenBill()
+                                selectedTabKey = CashierShellTab.ORDER.key
+                                if (posViewModel.uiState.value.catalog == null) {
+                                    posViewModel.loadPosData()
+                                }
+                            },
+                            onOpenHandover = {
+                                closingViewModel.selectSubTab(ClosingSubTab.PEMBUKUAN)
+                                selectedTabKey = CashierShellTab.CLOSING.key
+                                closingViewModel.loadWorkspace()
+                            },
+                            onOpenOpname = { phase ->
+                                opnameTargetPhase = phase
+                                opnameViewModel.selectPhase(phase)
+                                stockHubViewModel.selectSubTab(
+                                    tab = StockHubTab.OPNAME,
+                                    openWasteInsideOpname = false,
+                                )
+                                selectedTabKey = CashierShellTab.STOK.key
+                                opnameViewModel.loadData()
+                            },
+                            onOpenWaste = {
+                                stockHubViewModel.selectSubTab(
+                                    tab = StockHubTab.OPNAME,
+                                    openWasteInsideOpname = true,
+                                )
+                                selectedTabKey = CashierShellTab.STOK.key
+                                wasteViewModel.loadData()
+                            },
+                            onOpenClosing = {
+                                closingViewModel.selectSubTab(ClosingSubTab.KAS_SHIFT)
+                                selectedTabKey = CashierShellTab.CLOSING.key
+                                closingViewModel.loadWorkspace()
+                            },
+                            onLoggedOut = onLoggedOut,
+                        )
+                    }
+
                     CashierShellTab.PESANAN -> {
                         OrdersScreen(
                             viewModel = ordersViewModel,
@@ -226,103 +281,63 @@ fun CashierMainShell(
                         PosScreen(
                             viewModel = posViewModel,
                             printerViewModel = printerViewModel,
-                            onBack = { selectedTabKey = CashierShellTab.PESANAN.key },
+                            onBack = { selectedTabKey = CashierShellTab.DASHBOARD.key },
                             showTopBar = false,
                             bottomBarClearance = bottomClearance,
                             onOpenBillAppended = {
                                 ordersViewModel.refresh(showFullLoading = false)
+                                dashboardViewModel.refreshSummary()
                                 selectedTabKey = CashierShellTab.PESANAN.key
                             },
                             onOrderCompleted = {
                                 ordersViewModel.refresh(showFullLoading = false)
+                                dashboardViewModel.refreshSummary()
                             },
                         )
                     }
 
                     CashierShellTab.CLOSING -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            ShellSubTabHeader(
-                                leftLabel = ClosingSubTab.CLOSING.label,
-                                rightLabel = ClosingSubTab.HANDOVER.label,
-                                isLeftSelected = closingSubTab == ClosingSubTab.CLOSING,
-                                onSelectLeft = { closingSubTab = ClosingSubTab.CLOSING },
-                                onSelectRight = { closingSubTab = ClosingSubTab.HANDOVER },
-                            )
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                when (closingSubTab) {
-                                    ClosingSubTab.CLOSING -> {
-                                        ClosingScreen(
-                                            viewModel = closingViewModel,
-                                            printerViewModel = printerViewModel,
-                                            onBack = { selectedTabKey = CashierShellTab.PESANAN.key },
-                                            showTopBar = false,
-                                            bottomBarClearance = bottomClearance,
-                                        )
-                                    }
-                                    ClosingSubTab.HANDOVER -> {
-                                        HandoverScreen(
-                                            viewModel = handoverViewModel,
-                                            onBack = { selectedTabKey = CashierShellTab.PESANAN.key },
-                                            onGoToClosing = { closingSubTab = ClosingSubTab.CLOSING },
-                                            showTopBar = false,
-                                            bottomBarClearance = bottomClearance,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        ClosingScreen(
+                            viewModel = closingViewModel,
+                            printerViewModel = printerViewModel,
+                            onBack = { selectedTabKey = CashierShellTab.DASHBOARD.key },
+                            showTopBar = false,
+                            bottomBarClearance = bottomClearance,
+                            onShiftStatusUpdated = {
+                                ordersViewModel.refresh(showFullLoading = false)
+                                dashboardViewModel.refreshSummary()
+                            },
+                        )
                     }
 
                     CashierShellTab.STOK -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            ShellSubTabHeader(
-                                leftLabel = StockSubTab.OPNAME.label,
-                                rightLabel = StockSubTab.WASTE.label,
-                                isLeftSelected = stockSubTab == StockSubTab.OPNAME,
-                                onSelectLeft = { stockSubTab = StockSubTab.OPNAME },
-                                onSelectRight = { stockSubTab = StockSubTab.WASTE },
-                            )
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                when (stockSubTab) {
-                                    StockSubTab.OPNAME -> {
-                                        OpnameScreen(
-                                            initialPhase = OpnamePhase.OPENING,
-                                            viewModel = opnameViewModel,
-                                            onBack = { selectedTabKey = CashierShellTab.PESANAN.key },
-                                            showTopBar = false,
-                                            bottomBarClearance = bottomClearance,
-                                        )
-                                    }
-                                    StockSubTab.WASTE -> {
-                                        WasteScreen(
-                                            viewModel = wasteViewModel,
-                                            onBack = { selectedTabKey = CashierShellTab.PESANAN.key },
-                                            showTopBar = false,
-                                            bottomBarClearance = bottomClearance,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        StockHubScreen(
+                            viewModel = stockHubViewModel,
+                            opnameViewModel = opnameViewModel,
+                            wasteViewModel = wasteViewModel,
+                            printerViewModel = printerViewModel,
+                            opnameInitialPhase = opnameTargetPhase,
+                            onBack = { selectedTabKey = CashierShellTab.DASHBOARD.key },
+                            bottomBarClearance = bottomClearance,
+                        )
                     }
                 }
             }
         }
 
-        // Modern Floating Glassbar Bottom Navigation
+        // Modern Floating Glassbar Bottom Navigation (5 Tab)
         FnbGlassBottomBar(
             items = navItems,
             selectedKey = activeTab.key,
             onSelect = { nextKey ->
                 selectedTabKey = nextKey
                 when (nextKey) {
+                    CashierShellTab.DASHBOARD.key -> dashboardViewModel.refreshSummary()
                     CashierShellTab.PESANAN.key -> ordersViewModel.refresh(showFullLoading = false)
                     CashierShellTab.ORDER.key -> if (posViewModel.uiState.value.catalog == null) posViewModel.loadPosData()
-                    CashierShellTab.CLOSING.key -> {
-                        closingViewModel.loadWorkspace()
-                        handoverViewModel.loadWorkspace()
-                    }
+                    CashierShellTab.CLOSING.key -> closingViewModel.loadWorkspace(preserveInputs = true)
                     CashierShellTab.STOK.key -> {
+                        stockHubViewModel.refreshActiveTab()
                         opnameViewModel.loadData()
                         wasteViewModel.loadData()
                     }
@@ -349,23 +364,13 @@ fun CashierMainShell(
             onSwitchOutlet = { outletId, nextOutletName ->
                 scope.launch {
                     switchOutletUseCase(outletId, nextOutletName)
-                    session = restoreSessionUseCase()
-                    ordersViewModel.loadInitial()
-                    posViewModel.loadPosData()
-                    closingViewModel.loadWorkspace()
-                    handoverViewModel.loadWorkspace()
-                    opnameViewModel.loadData()
-                    wasteViewModel.loadData()
+                    syncAllOutletViewModels()
                     showAccountDialog = false
                 }
             },
             onOpenPrinter = {
                 showAccountDialog = false
                 showPrinterDialog = true
-            },
-            onOpenOwnerDashboard = {
-                showAccountDialog = false
-                onOpenOwnerDashboard()
             },
             onLogout = {
                 scope.launch {
@@ -380,52 +385,6 @@ fun CashierMainShell(
 }
 
 @Composable
-private fun ShellSubTabHeader(
-    leftLabel: String,
-    rightLabel: String,
-    isLeftSelected: Boolean,
-    onSelectLeft: () -> Unit,
-    onSelectRight: () -> Unit,
-) {
-    Surface(
-        color = FnbColors.SurfaceWhite,
-        shadowElevation = 1.dp,
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(true to leftLabel, false to rightLabel).forEach { (isLeft, label) ->
-                    val selected = if (isLeft) isLeftSelected else !isLeftSelected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) FnbColors.PrimaryBlue else Color.Transparent)
-                            .clickable { if (isLeft) onSelectLeft() else onSelectRight() }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) Color.White else FnbColors.TextPrimary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = FnbColors.DividerSlate)
-        }
-    }
-}
-
-@Composable
 private fun AccountAndOutletDialog(
     session: StoredSession?,
     staffName: String,
@@ -433,12 +392,10 @@ private fun AccountAndOutletDialog(
     outletName: String,
     onSwitchOutlet: (outletId: String, outletName: String) -> Unit,
     onOpenPrinter: () -> Unit,
-    onOpenOwnerDashboard: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val outlets = session?.outlets.orEmpty()
-    val canOwnerDash = session?.permissions?.canDashboardSummary == true
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -529,14 +486,6 @@ private fun AccountAndOutletDialog(
                     onClick = onOpenPrinter,
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                if (canOwnerDash) {
-                    FnbOutlinedButton(
-                        text = "Buka Dashboard Owner",
-                        onClick = onOpenOwnerDashboard,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
 
                 Spacer(modifier = Modifier.size(2.dp))
 

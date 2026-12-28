@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -108,6 +109,9 @@ fun DashboardScreen(
     onOpenWaste: () -> Unit,
     onOpenClosing: () -> Unit,
     onLoggedOut: () -> Unit,
+    showTopBar: Boolean = true,
+    bottomBarClearance: Dp = 0.dp,
+    onOutletSwitched: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val printerConnState by printerViewModel.connectionState.collectAsState()
@@ -210,14 +214,16 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        // Header Ala Drive (Soft Blue Gradient Header + Logo 1621 Group + Printer + Akun)
-        DashboardHeaderBar(
-            outletName = outletName,
-            printerState = printerConnState,
-            staffName = uiState.session?.user?.fullName ?: "Staf",
-            onPrinterClick = { showPrinterModal = true },
-            onAccountClick = { viewModel.setShowAccountDialog(true) },
-        )
+        if (showTopBar) {
+            // Header Ala Drive (Soft Blue Gradient Header + Logo 1621 Group + Printer + Akun)
+            DashboardHeaderBar(
+                outletName = outletName,
+                printerState = printerConnState,
+                staffName = uiState.session?.user?.fullName ?: "Staf",
+                onPrinterClick = { showPrinterModal = true },
+                onAccountClick = { viewModel.setShowAccountDialog(true) },
+            )
+        }
 
         uiState.errorMessage?.let { err ->
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -233,19 +239,22 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Column(
                         modifier = Modifier
                             .weight(0.37f)
                             .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 16.dp, bottom = 16.dp + bottomBarClearance),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         SalesSummaryCard(
                             uiState = uiState,
-                            onSelectOutlet = viewModel::selectOutlet,
+                            onSelectOutlet = { outlet ->
+                                viewModel.selectOutlet(outlet, onOutletSwitched)
+                            },
                             onOpenDatePicker = { viewModel.setShowDateFilterDialog(true) },
                             onRefresh = viewModel::refreshSummary,
                         )
@@ -256,7 +265,8 @@ fun DashboardScreen(
                         modifier = Modifier
                             .weight(0.63f)
                             .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 16.dp, bottom = 16.dp + bottomBarClearance),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Surface(
@@ -294,12 +304,19 @@ fun DashboardScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 16.dp,
+                            bottom = 16.dp + bottomBarClearance,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     SalesSummaryCard(
                         uiState = uiState,
-                        onSelectOutlet = viewModel::selectOutlet,
+                        onSelectOutlet = { outlet ->
+                            viewModel.selectOutlet(outlet, onOutletSwitched)
+                        },
                         onOpenDatePicker = { viewModel.setShowDateFilterDialog(true) },
                         onRefresh = viewModel::refreshSummary,
                     )

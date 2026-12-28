@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { hasUserPermission } from "@/lib/auth";
 import {
   getStockOpnamePageDataForStaff,
   submitBlindStockOpnameForStaff,
@@ -29,10 +30,20 @@ export async function GET(request: NextRequest) {
   return withMobileApiStaff(
     request,
     {
-      allowedRoles: ["owner", "warehouse"],
-      requiredPermission: "opname_waste",
+      allowedRoles: ["owner", "warehouse", "cashier"],
     },
     async (staff) => {
+      const canOpname =
+        staff.role === "owner" ||
+        hasUserPermission(staff.role, staff.customPermissions, "inventory_opname") ||
+        hasUserPermission(staff.role, staff.customPermissions, "opname_waste");
+      if (!canOpname) {
+        return NextResponse.json(
+          { ok: false, message: "Anda tidak memiliki izin Stock Opname." },
+          { status: 403 }
+        );
+      }
+
       const data = await getStockOpnamePageDataForStaff(staff);
       const phaseFilter = request.nextUrl.searchParams.get("phase");
 
@@ -60,10 +71,20 @@ export async function POST(request: NextRequest) {
   return withMobileApiStaff(
     request,
     {
-      allowedRoles: ["owner", "warehouse"],
-      requiredPermission: "opname_waste",
+      allowedRoles: ["owner", "warehouse", "cashier"],
     },
     async (staff) => {
+      const canOpname =
+        staff.role === "owner" ||
+        hasUserPermission(staff.role, staff.customPermissions, "inventory_opname") ||
+        hasUserPermission(staff.role, staff.customPermissions, "opname_waste");
+      if (!canOpname) {
+        return NextResponse.json(
+          { ok: false, message: "Anda tidak memiliki izin mengirim Stock Opname." },
+          { status: 403 }
+        );
+      }
+
       let rawBody: unknown;
       try {
         rawBody = await request.json();

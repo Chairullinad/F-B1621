@@ -1,6 +1,9 @@
 package kmpl.fnb1621.pos.domain.usecase
 
 import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
+import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
+import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
@@ -15,6 +18,9 @@ data class ShiftCashPreviewResult(
     val expectedClosingCash: Long,
     val actualClosingCash: Long,
     val cashDifference: Long,
+    val bookkeepingCashInTotal: Long = 0L,
+    val bookkeepingCashOutTotal: Long = 0L,
+    val arusKasLaci: Long = 0L,
 )
 
 class CalculateShiftCashPreviewUseCase {
@@ -25,10 +31,15 @@ class CalculateShiftCashPreviewUseCase {
         incomes: List<ShiftCashIncome>,
         expenses: List<ShiftCashExpense>,
         actualClosingCash: Long?,
+        bookkeepingCashInTotal: Long = 0L,
+        bookkeepingCashOutTotal: Long = 0L,
     ): ShiftCashPreviewResult {
         val totalIncomes = incomes.sumOf { it.amount }
         val totalExpenses = expenses.sumOf { it.amount }
-        val expectedClosing = openingCash + cashRevenue + totalIncomes - cashRefundTotal - totalExpenses
+        val safeBkIn = bookkeepingCashInTotal.coerceAtLeast(0L)
+        val safeBkOut = bookkeepingCashOutTotal.coerceAtLeast(0L)
+        val arusKasLaci = (totalIncomes + safeBkIn) - (totalExpenses + safeBkOut + cashRefundTotal)
+        val expectedClosing = openingCash + cashRevenue + arusKasLaci
         val actual = actualClosingCash ?: expectedClosing
         return ShiftCashPreviewResult(
             totalIncomes = totalIncomes,
@@ -36,6 +47,9 @@ class CalculateShiftCashPreviewUseCase {
             expectedClosingCash = expectedClosing,
             actualClosingCash = actual,
             cashDifference = actual - expectedClosing,
+            bookkeepingCashInTotal = safeBkIn,
+            bookkeepingCashOutTotal = safeBkOut,
+            arusKasLaci = arusKasLaci,
         )
     }
 }
@@ -80,8 +94,53 @@ class GetShiftClosingUseCase(private val shiftRepository: ShiftRepository) {
     suspend operator fun invoke(
         shiftStartIso: String? = null,
         shiftEndIso: String? = null,
+        historyStartDate: String? = null,
+        historyEndDate: String? = null,
     ): ApiResult<ShiftClosingWorkspace> =
-        shiftRepository.getClosingWorkspace(shiftStartIso, shiftEndIso)
+        shiftRepository.getClosingWorkspace(
+            shiftStartIso = shiftStartIso,
+            shiftEndIso = shiftEndIso,
+            historyStartDate = historyStartDate,
+            historyEndDate = historyEndDate,
+        )
+}
+
+class CreateBookkeepingEntryUseCase(private val shiftRepository: ShiftRepository) {
+    suspend operator fun invoke(
+        entryDate: String?,
+        direction: BookkeepingDirection,
+        method: BookkeepingMethod,
+        category: String,
+        description: String,
+        amount: Long,
+    ): ApiResult<ShiftBookkeepingEntry> {
+        if (category.trim().isEmpty()) {
+            return ApiResult.Error("Pilih kategori transaksi terlebih dahulu.")
+        }
+        if (description.trim().length < 2) {
+            return ApiResult.Error("Keterangan minimal 2 karakter.")
+        }
+        if (amount <= 0L) {
+            return ApiResult.Error("Nominal transaksi harus lebih dari Rp 0.")
+        }
+        return shiftRepository.createBookkeepingEntry(
+            entryDate = entryDate?.trim()?.takeIf { it.isNotEmpty() },
+            direction = direction,
+            method = method,
+            category = category.trim(),
+            description = description.trim(),
+            amount = amount,
+        )
+    }
+}
+
+class DeleteBookkeepingEntryUseCase(private val shiftRepository: ShiftRepository) {
+    suspend operator fun invoke(entryId: String): ApiResult<String> {
+        if (entryId.isBlank()) {
+            return ApiResult.Error("ID entri tidak valid.")
+        }
+        return shiftRepository.deleteBookkeepingEntry(entryId)
+    }
 }
 
 class FinalizeShiftClosingUseCase(private val shiftRepository: ShiftRepository) {

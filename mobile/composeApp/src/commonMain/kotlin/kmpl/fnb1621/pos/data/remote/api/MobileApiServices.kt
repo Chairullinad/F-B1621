@@ -5,6 +5,8 @@ import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.network.MobileApiClient
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.BookkeepingActionResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.CreateBookkeepingRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.DashboardSummaryResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.FinalizeClosingRequestDto
@@ -13,12 +15,16 @@ import kmpl.fnb1621.pos.data.remote.dto.GenericActionResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.LoginRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.LoginResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.MeResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.MenuStockResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PayPendingOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.PayPendingOrderResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PosCatalogResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PosOrdersResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.PrinterStationsResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.QuickStockRequestBodyDto
 import kmpl.fnb1621.pos.data.remote.dto.ReceiptDetailResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.RecordWasteRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.RespondTransferRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
@@ -26,9 +32,13 @@ import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftClosingWorkspaceResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftHandoverResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.StockOpnameResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.StockRequestsResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOrderResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.ToggleMenuStockRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.UpdatePrinterStationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.WarehouseTransfersResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.WastePageResponseDto
 
 class AuthApiService(private val client: MobileApiClient) {
@@ -108,13 +118,27 @@ class ShiftApiService(private val client: MobileApiClient) {
     suspend fun getClosing(
         shiftStartIso: String? = null,
         shiftEndIso: String? = null,
+        historyStartDate: String? = null,
+        historyEndDate: String? = null,
     ): ApiResult<ShiftClosingWorkspaceResponseDto> = client.get("/api/mobile/shift/closing") {
         if (!shiftStartIso.isNullOrBlank()) parameter("shiftStartIso", shiftStartIso)
         if (!shiftEndIso.isNullOrBlank()) parameter("shiftEndIso", shiftEndIso)
+        if (!historyStartDate.isNullOrBlank()) parameter("historyStartDate", historyStartDate)
+        if (!historyEndDate.isNullOrBlank()) parameter("historyEndDate", historyEndDate)
     }
 
     suspend fun finalizeClosing(request: FinalizeClosingRequestDto): ApiResult<FinalizeClosingResponseDto> =
         client.post("/api/mobile/shift/closing", request)
+
+    suspend fun createBookkeepingEntry(
+        request: CreateBookkeepingRequestDto,
+    ): ApiResult<BookkeepingActionResponseDto> =
+        client.post("/api/mobile/shift/bookkeeping", request)
+
+    suspend fun deleteBookkeepingEntry(entryId: String): ApiResult<BookkeepingActionResponseDto> =
+        client.delete("/api/mobile/shift/bookkeeping") {
+            parameter("entryId", entryId)
+        }
 }
 
 class InventoryApiService(private val client: MobileApiClient) {
@@ -137,4 +161,36 @@ class InventoryApiService(private val client: MobileApiClient) {
 
     suspend fun recordWaste(request: RecordWasteRequestDto): ApiResult<GenericActionResponseDto> =
         client.post("/api/mobile/inventory/waste", request)
+
+    suspend fun getMenuStock(): ApiResult<MenuStockResponseDto> =
+        client.get("/api/mobile/inventory/menu-stock")
+
+    suspend fun toggleMenuStock(
+        request: ToggleMenuStockRequestDto,
+    ): ApiResult<GenericActionResponseDto> =
+        client.patch("/api/mobile/inventory/menu-stock", request)
+
+    suspend fun getTransfers(): ApiResult<WarehouseTransfersResponseDto> =
+        client.get("/api/mobile/inventory/transfers")
+
+    suspend fun respondTransfer(
+        request: RespondTransferRequestDto,
+    ): ApiResult<GenericActionResponseDto> =
+        client.post("/api/mobile/inventory/transfers", request)
+
+    suspend fun getRequests(): ApiResult<StockRequestsResponseDto> =
+        client.get("/api/mobile/inventory/requests")
+
+    suspend fun submitQuickRequest(
+        request: QuickStockRequestBodyDto,
+    ): ApiResult<GenericActionResponseDto> =
+        client.post("/api/mobile/inventory/requests", request)
+
+    suspend fun getPrinterStations(): ApiResult<PrinterStationsResponseDto> =
+        client.get("/api/mobile/printers")
+
+    suspend fun updatePrinterStation(
+        request: UpdatePrinterStationRequestDto,
+    ): ApiResult<GenericActionResponseDto> =
+        client.patch("/api/mobile/printers", request)
 }

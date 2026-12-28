@@ -40,6 +40,49 @@ data class ShiftOrderSummaryStubDto(
 )
 
 @Serializable
+data class ShiftSoldProductDto(
+    val productName: String = "",
+    val categoryName: String? = null,
+    val totalQty: Int = 0,
+    val totalAmount: Long = 0L,
+    val avgUnitPrice: Long = 0L,
+)
+
+@Serializable
+data class ShiftCancelledOrderDto(
+    val id: String = "",
+    val orderNo: String = "",
+    val createdAt: String = "",
+    val cancelledAt: String? = null,
+    val tableName: String = "-",
+    val source: String = "customer_qr",
+    val status: String = "cancelled",
+    val total: Long = 0L,
+    val cancelReason: String = "",
+    val refundAmount: Long = 0L,
+)
+
+@Serializable
+data class ShiftBookkeepingEntryDto(
+    val id: String = "",
+    val journalNo: String = "",
+    val entryDate: String = "",
+    val direction: String = "expense",
+    val method: String = "cash",
+    val category: String = "",
+    val description: String = "",
+    val amount: Long = 0L,
+    val createdAt: String = "",
+    val actorName: String = "",
+)
+
+@Serializable
+data class RecentReportsRangeDto(
+    val startDate: String = "",
+    val endDate: String = "",
+)
+
+@Serializable
 data class ShiftTransactionMetricsDto(
     val shiftStartIso: String = "",
     val shiftEndIso: String = "",
@@ -56,6 +99,8 @@ data class ShiftTransactionMetricsDto(
     val entertainCount: Int = 0,
     val entertainTotal: Long = 0L,
     val paidOrders: List<ShiftOrderSummaryStubDto> = emptyList(),
+    val soldItemsSummary: List<ShiftSoldProductDto> = emptyList(),
+    val cancelledOrders: List<ShiftCancelledOrderDto> = emptyList(),
 )
 
 @Serializable
@@ -84,6 +129,8 @@ data class ShiftClosingReportDto(
     val cashRefundTotal: Long = 0L,
     val totalIncomes: Long = 0L,
     val totalExpenses: Long = 0L,
+    val totalBookkeepingCashIn: Long = 0L,
+    val totalBookkeepingCashOut: Long = 0L,
     val expectedClosingCash: Long = 0L,
     val actualClosingCash: Long = 0L,
     val cashDifference: Long = 0L,
@@ -134,7 +181,30 @@ data class ShiftClosingWorkspaceResponseDto(
     val activeDraft: ShiftDraftDto = ShiftDraftDto(),
     val currentMetrics: ShiftTransactionMetricsDto = ShiftTransactionMetricsDto(),
     val recentReports: List<ShiftClosingReportDto> = emptyList(),
+    val recentReportsRange: RecentReportsRangeDto = RecentReportsRangeDto(),
+    val shiftBookkeepingEntries: List<ShiftBookkeepingEntryDto> = emptyList(),
+    val bookkeepingEntries: List<ShiftBookkeepingEntryDto> = emptyList(),
+    val totalBookkeepingCashIn: Long = 0L,
+    val totalBookkeepingCashOut: Long = 0L,
     val expenseCategories: List<ShiftExpenseCategoryOptionDto> = emptyList(),
+    val incomeCategories: List<String> = emptyList(),
+)
+
+@Serializable
+data class CreateBookkeepingRequestDto(
+    val entryDate: String? = null,
+    val direction: String,
+    val method: String,
+    val category: String,
+    val description: String,
+    val amount: Long,
+)
+
+@Serializable
+data class BookkeepingActionResponseDto(
+    val ok: Boolean = false,
+    val message: String = "",
+    val entry: ShiftBookkeepingEntryDto? = null,
 )
 
 @Serializable
@@ -249,4 +319,157 @@ data class RecordWasteRequestDto(
 data class GenericActionResponseDto(
     val ok: Boolean = false,
     val message: String = "",
+)
+
+@Serializable
+data class MenuStockItemDto(
+    val id: String,
+    val name: String,
+    val categoryId: String = "",
+    val categoryName: String = "Menu",
+    val isActive: Boolean = true,
+    val isAvailable: Boolean = true,
+    val alertLevel: String = "normal",
+    val stockCount: Int = 0,
+    val limitingIngredientLabel: String? = null,
+    val statusLabel: String = "Aman",
+)
+
+@Serializable
+data class MenuStockResponseDto(
+    val ok: Boolean = false,
+    val outletId: String = "",
+    val outletName: String = "Outlet",
+    val canToggleMenu: Boolean = true,
+    val items: List<MenuStockItemDto> = emptyList(),
+)
+
+@Serializable
+data class ToggleMenuStockRequestDto(
+    val id: String,
+    val isAvailable: Boolean,
+)
+
+@Serializable
+data class WarehouseTransferItemDto(
+    val id: String,
+    val itemName: String,
+    val unit: String = "pcs",
+    val qty: Double = 0.0,
+    val subtotal: Long = 0L,
+)
+
+@Serializable
+data class WarehouseTransferDto(
+    val id: String,
+    val transferNo: String = "",
+    val transferDate: String = "",
+    val sourceLabel: String = "Gudang Pusat",
+    val targetLabel: String = "",
+    val status: String = "pending_receipt",
+    val totalValue: Long = 0L,
+    val notes: String? = null,
+    val rejectionReason: String? = null,
+    val createdAt: String = "",
+    val items: List<WarehouseTransferItemDto> = emptyList(),
+)
+
+@Serializable
+data class WarehouseTransfersResponseDto(
+    val ok: Boolean = false,
+    val canManageTransfers: Boolean = false,
+    val schemaReady: Boolean = true,
+    val message: String = "",
+    val pendingTransfers: List<WarehouseTransferDto> = emptyList(),
+    val historyTransfers: List<WarehouseTransferDto> = emptyList(),
+)
+
+@Serializable
+data class RespondTransferRequestDto(
+    val transferId: String,
+    val decision: String, // "receive" | "reject"
+    val rejectionReason: String? = null,
+)
+
+@Serializable
+data class OutletIngredientStockDto(
+    val id: String,
+    val name: String,
+    val category: String = "",
+    val unit: String = "pcs",
+    val currentStock: Double = 0.0,
+    val minStock: Double = 0.0,
+)
+
+@Serializable
+data class OutletStockRequestItemDto(
+    val id: String,
+    val itemName: String,
+    val unit: String = "pcs",
+    val qtyRequested: Double = 0.0,
+    val qtyApproved: Double? = null,
+)
+
+@Serializable
+data class OutletStockRequestDto(
+    val id: String,
+    val requestNo: String = "",
+    val status: String = "pending",
+    val priority: String = "normal",
+    val notes: String? = null,
+    val rejectionReason: String? = null,
+    val createdAt: String = "",
+    val items: List<OutletStockRequestItemDto> = emptyList(),
+)
+
+@Serializable
+data class StockRequestsResponseDto(
+    val ok: Boolean = false,
+    val canCreateRequests: Boolean = false,
+    val schemaReady: Boolean = true,
+    val message: String = "",
+    val ingredients: List<OutletIngredientStockDto> = emptyList(),
+    val requests: List<OutletStockRequestDto> = emptyList(),
+)
+
+@Serializable
+data class QuickStockRequestBodyDto(
+    val outletIngredientId: String,
+    val qtyRequested: Double,
+    val priority: String = "normal",
+    val notes: String? = null,
+)
+
+@Serializable
+data class PrinterStationDto(
+    val id: String,
+    val outletId: String = "",
+    val outletName: String = "",
+    val stationName: String = "Printer",
+    val stationRole: String = "cashier",
+    val printTemplate: String = "standard",
+    val paperSize: String = "58mm",
+    val btDeviceId: String? = null,
+    val btDeviceName: String? = null,
+    val isActive: Boolean = true,
+)
+
+@Serializable
+data class PrinterStationsResponseDto(
+    val ok: Boolean = false,
+    val canManageStations: Boolean = false,
+    val migrationMissing: Boolean = false,
+    val stations: List<PrinterStationDto> = emptyList(),
+)
+
+@Serializable
+data class UpdatePrinterStationRequestDto(
+    val id: String,
+    val stationName: String,
+    val stationRole: String,
+    val paperSize: String,
+    val printTemplate: String,
+    val btDeviceId: String? = null,
+    val btDeviceName: String? = null,
+    val isActive: Boolean,
 )

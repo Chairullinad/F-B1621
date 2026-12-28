@@ -7,21 +7,35 @@ import kmpl.fnb1621.pos.data.remote.dto.DashboardSummaryResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.IngredientItemDto
 import kmpl.fnb1621.pos.data.remote.dto.LoginResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.MeResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.MenuStockItemDto
+import kmpl.fnb1621.pos.data.remote.dto.MenuStockResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ModulePermissionsDto
+import kmpl.fnb1621.pos.data.remote.dto.OutletIngredientStockDto
 import kmpl.fnb1621.pos.data.remote.dto.OutletOptionDto
+import kmpl.fnb1621.pos.data.remote.dto.OutletStockRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.OutletStockRequestItemDto
 import kmpl.fnb1621.pos.data.remote.dto.PosCatalogResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PosOrdersResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.PosOutletDto
+import kmpl.fnb1621.pos.data.remote.dto.PrinterStationDto
+import kmpl.fnb1621.pos.data.remote.dto.PrinterStationsResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ReceiptDetailDto
+import kmpl.fnb1621.pos.data.remote.dto.ShiftBookkeepingEntryDto
+import kmpl.fnb1621.pos.data.remote.dto.ShiftCancelledOrderDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftClosingReportDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftClosingWorkspaceResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftDraftDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftHandoverResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.ShiftSoldProductDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftTransactionMetricsDto
 import kmpl.fnb1621.pos.data.remote.dto.StaffUserDto
 import kmpl.fnb1621.pos.data.remote.dto.StockOpnameRecordDto
 import kmpl.fnb1621.pos.data.remote.dto.StockOpnameResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.StockRequestsResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.WarehouseTransferDto
+import kmpl.fnb1621.pos.data.remote.dto.WarehouseTransferItemDto
+import kmpl.fnb1621.pos.data.remote.dto.WarehouseTransfersResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.WasteLogDto
 import kmpl.fnb1621.pos.data.remote.dto.WastePageResponseDto
 import kmpl.fnb1621.pos.domain.model.ActiveShiftBrief
@@ -30,6 +44,9 @@ import kmpl.fnb1621.pos.domain.model.DiningTable
 import kmpl.fnb1621.pos.domain.model.IngredientItem
 import kmpl.fnb1621.pos.domain.model.MenuCategory
 import kmpl.fnb1621.pos.domain.model.MenuProduct
+import kmpl.fnb1621.pos.domain.model.MenuStockAlertLevel
+import kmpl.fnb1621.pos.domain.model.MenuStockEntry
+import kmpl.fnb1621.pos.domain.model.MenuStockPageData
 import kmpl.fnb1621.pos.domain.model.ModulePermissions
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.OrderPaymentInfo
@@ -37,16 +54,25 @@ import kmpl.fnb1621.pos.domain.model.OrderPaymentSplit
 import kmpl.fnb1621.pos.domain.model.OrderRefundInfo
 import kmpl.fnb1621.pos.domain.model.OrderType
 import kmpl.fnb1621.pos.domain.model.OrdersWorkspacePayload
+import kmpl.fnb1621.pos.domain.model.OutletIngredientStockItem
 import kmpl.fnb1621.pos.domain.model.OutletOption
+import kmpl.fnb1621.pos.domain.model.OutletStockRequestEntry
+import kmpl.fnb1621.pos.domain.model.OutletStockRequestItemEntry
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
 import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PendingOrderItem
 import kmpl.fnb1621.pos.domain.model.PosCatalog
 import kmpl.fnb1621.pos.domain.model.PosOutletConfig
+import kmpl.fnb1621.pos.domain.model.PrinterStationConfig
+import kmpl.fnb1621.pos.domain.model.PrinterStationsPageData
 import kmpl.fnb1621.pos.domain.model.ProductAddonGroup
 import kmpl.fnb1621.pos.domain.model.ProductAddonOption
+import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
+import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
 import kmpl.fnb1621.pos.domain.model.ReceiptItem
+import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
+import kmpl.fnb1621.pos.domain.model.ShiftCancelledOrderItem
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
 import kmpl.fnb1621.pos.domain.model.ShiftClosingReport
@@ -54,12 +80,17 @@ import kmpl.fnb1621.pos.domain.model.ShiftClosingWorkspace
 import kmpl.fnb1621.pos.domain.model.ShiftDraft
 import kmpl.fnb1621.pos.domain.model.ShiftExpenseCategoryOption
 import kmpl.fnb1621.pos.domain.model.ShiftHandoverWorkspace
+import kmpl.fnb1621.pos.domain.model.ShiftSoldProductSummary
 import kmpl.fnb1621.pos.domain.model.ShiftTransactionMetrics
 import kmpl.fnb1621.pos.domain.model.StaffUser
 import kmpl.fnb1621.pos.domain.model.StockOpnamePageData
 import kmpl.fnb1621.pos.domain.model.StockOpnameRecord
+import kmpl.fnb1621.pos.domain.model.StockRequestsPageData
 import kmpl.fnb1621.pos.domain.model.StoredSession
 import kmpl.fnb1621.pos.domain.model.TaxAndServiceConfig
+import kmpl.fnb1621.pos.domain.model.WarehouseTransferEntry
+import kmpl.fnb1621.pos.domain.model.WarehouseTransferItemEntry
+import kmpl.fnb1621.pos.domain.model.WarehouseTransfersPageData
 import kmpl.fnb1621.pos.domain.model.WasteLogRecord
 import kmpl.fnb1621.pos.domain.model.WastePageData
 
@@ -338,6 +369,40 @@ fun ShiftDraftDto.toDomain() = ShiftDraft(
     updatedByName = updatedByName,
 )
 
+fun ShiftSoldProductDto.toDomain() = ShiftSoldProductSummary(
+    productName = productName,
+    categoryName = categoryName,
+    totalQty = totalQty,
+    totalAmount = totalAmount,
+    avgUnitPrice = avgUnitPrice,
+)
+
+fun ShiftCancelledOrderDto.toDomain() = ShiftCancelledOrderItem(
+    id = id,
+    orderNo = orderNo,
+    createdAt = createdAt,
+    cancelledAt = cancelledAt,
+    tableName = tableName,
+    source = source,
+    status = status,
+    total = total,
+    cancelReason = cancelReason,
+    refundAmount = refundAmount,
+)
+
+fun ShiftBookkeepingEntryDto.toDomain() = ShiftBookkeepingEntry(
+    id = id,
+    journalNo = journalNo,
+    entryDate = entryDate,
+    direction = BookkeepingDirection.fromApi(direction),
+    method = BookkeepingMethod.fromApi(method),
+    category = category,
+    description = description,
+    amount = amount,
+    createdAt = createdAt,
+    actorName = actorName,
+)
+
 fun ShiftTransactionMetricsDto.toDomain() = ShiftTransactionMetrics(
     shiftStartIso = shiftStartIso,
     shiftEndIso = shiftEndIso,
@@ -352,6 +417,8 @@ fun ShiftTransactionMetricsDto.toDomain() = ShiftTransactionMetrics(
     entertainCount = entertainCount,
     entertainTotal = entertainTotal,
     netSales = netSales,
+    soldItemsSummary = soldItemsSummary.map { it.toDomain() },
+    cancelledOrders = cancelledOrders.map { it.toDomain() },
 )
 
 fun ShiftClosingReportDto.toDomain() = ShiftClosingReport(
@@ -371,6 +438,8 @@ fun ShiftClosingReportDto.toDomain() = ShiftClosingReport(
     cashRefundTotal = cashRefundTotal,
     totalIncomes = totalIncomes,
     totalExpenses = totalExpenses,
+    totalBookkeepingCashIn = totalBookkeepingCashIn,
+    totalBookkeepingCashOut = totalBookkeepingCashOut,
     expectedClosingCash = expectedClosingCash,
     actualClosingCash = actualClosingCash,
     cashDifference = cashDifference,
@@ -397,13 +466,21 @@ fun ShiftClosingWorkspaceResponseDto.toDomain() = ShiftClosingWorkspace(
     outletId = outlet.id,
     outletName = outlet.name,
     outletAddress = outlet.address,
+    isShiftOpen = outlet.isShiftOpen,
     staffNames = staffNames,
     activeDraft = activeDraft.toDomain(),
     currentMetrics = currentMetrics.toDomain(),
     recentReports = recentReports.map { it.toDomain() },
+    recentReportsStartDate = recentReportsRange.startDate,
+    recentReportsEndDate = recentReportsRange.endDate,
+    shiftBookkeepingEntries = shiftBookkeepingEntries.map { it.toDomain() },
+    bookkeepingEntries = bookkeepingEntries.map { it.toDomain() },
+    totalBookkeepingCashIn = totalBookkeepingCashIn,
+    totalBookkeepingCashOut = totalBookkeepingCashOut,
     expenseCategories = expenseCategories.map {
         ShiftExpenseCategoryOption(name = it.name, isDefault = it.isDefault)
     },
+    incomeCategories = incomeCategories,
 )
 
 fun IngredientItemDto.toDomain() = IngredientItem(
@@ -456,4 +533,109 @@ fun WasteLogDto.toDomain() = WasteLogRecord(
 fun WastePageResponseDto.toDomain() = WastePageData(
     ingredients = ingredients.map { it.toDomain() },
     wasteLogs = wasteLogs.map { it.toDomain() },
+)
+
+fun MenuStockItemDto.toDomain() = MenuStockEntry(
+    id = id,
+    name = name,
+    categoryId = categoryId,
+    categoryName = categoryName,
+    isActive = isActive,
+    isAvailable = isAvailable,
+    alertLevel = MenuStockAlertLevel.fromApi(alertLevel),
+    stockCount = stockCount,
+    limitingIngredientLabel = limitingIngredientLabel,
+    statusLabel = statusLabel,
+)
+
+fun MenuStockResponseDto.toDomain() = MenuStockPageData(
+    outletId = outletId,
+    outletName = outletName,
+    canToggleMenu = canToggleMenu,
+    items = items.map { it.toDomain() },
+)
+
+fun WarehouseTransferItemDto.toDomain() = WarehouseTransferItemEntry(
+    id = id,
+    itemName = itemName,
+    unit = unit,
+    qty = qty,
+    subtotal = subtotal,
+)
+
+fun WarehouseTransferDto.toDomain() = WarehouseTransferEntry(
+    id = id,
+    transferNo = transferNo,
+    transferDate = transferDate,
+    sourceLabel = sourceLabel,
+    targetLabel = targetLabel,
+    status = status,
+    totalValue = totalValue,
+    notes = notes,
+    rejectionReason = rejectionReason,
+    createdAt = createdAt,
+    items = items.map { it.toDomain() },
+)
+
+fun WarehouseTransfersResponseDto.toDomain() = WarehouseTransfersPageData(
+    canManageTransfers = canManageTransfers,
+    schemaReady = schemaReady,
+    message = message,
+    pendingTransfers = pendingTransfers.map { it.toDomain() },
+    historyTransfers = historyTransfers.map { it.toDomain() },
+)
+
+fun OutletIngredientStockDto.toDomain() = OutletIngredientStockItem(
+    id = id,
+    name = name,
+    category = category,
+    unit = unit,
+    currentStock = currentStock,
+    minStock = minStock,
+)
+
+fun OutletStockRequestItemDto.toDomain() = OutletStockRequestItemEntry(
+    id = id,
+    itemName = itemName,
+    unit = unit,
+    qtyRequested = qtyRequested,
+    qtyApproved = qtyApproved,
+)
+
+fun OutletStockRequestDto.toDomain() = OutletStockRequestEntry(
+    id = id,
+    requestNo = requestNo,
+    status = status,
+    priority = priority,
+    notes = notes,
+    rejectionReason = rejectionReason,
+    createdAt = createdAt,
+    items = items.map { it.toDomain() },
+)
+
+fun StockRequestsResponseDto.toDomain() = StockRequestsPageData(
+    canCreateRequests = canCreateRequests,
+    schemaReady = schemaReady,
+    message = message,
+    ingredients = ingredients.map { it.toDomain() },
+    requests = requests.map { it.toDomain() },
+)
+
+fun PrinterStationDto.toDomain() = PrinterStationConfig(
+    id = id,
+    outletId = outletId,
+    outletName = outletName,
+    stationName = stationName,
+    stationRole = stationRole,
+    printTemplate = printTemplate,
+    paperSize = paperSize,
+    btDeviceId = btDeviceId,
+    btDeviceName = btDeviceName,
+    isActive = isActive,
+)
+
+fun PrinterStationsResponseDto.toDomain() = PrinterStationsPageData(
+    canManageStations = canManageStations,
+    migrationMissing = migrationMissing,
+    stations = stations.map { it.toDomain() },
 )
