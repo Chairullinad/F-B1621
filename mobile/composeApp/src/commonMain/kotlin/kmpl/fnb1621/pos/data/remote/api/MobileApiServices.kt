@@ -5,6 +5,10 @@ import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.network.MobileApiClient
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceClockRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceClockResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceLocationMutationResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceWorkspaceResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.BookkeepingActionResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateBookkeepingRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
@@ -29,12 +33,14 @@ import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.SaveAttendanceLocationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftClosingWorkspaceResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftHandoverResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.StockOpnameResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.StockRequestsResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOrderResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.ToggleAttendanceLocationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ToggleMenuStockRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.UpdatePrinterStationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderRequestDto
@@ -193,4 +199,47 @@ class InventoryApiService(private val client: MobileApiClient) {
         request: UpdatePrinterStationRequestDto,
     ): ApiResult<GenericActionResponseDto> =
         client.patch("/api/mobile/printers", request)
+}
+
+class AttendanceApiService(private val client: MobileApiClient) {
+    suspend fun getWorkspace(
+        startDateWib: String? = null,
+        endDateWib: String? = null,
+        outletId: String? = null,
+    ): ApiResult<AttendanceWorkspaceResponseDto> =
+        client.get("/api/mobile/attendance") {
+            if (!startDateWib.isNullOrBlank()) parameter("startDate", startDateWib)
+            if (!endDateWib.isNullOrBlank()) parameter("endDate", endDateWib)
+            if (!outletId.isNullOrBlank()) parameter("outletId", outletId)
+        }
+
+    suspend fun clockIn(
+        request: AttendanceClockRequestDto,
+    ): ApiResult<AttendanceClockResponseDto> =
+        client.post("/api/mobile/attendance/clock-in", request)
+
+    suspend fun clockOut(
+        request: AttendanceClockRequestDto,
+    ): ApiResult<AttendanceClockResponseDto> =
+        client.post("/api/mobile/attendance/clock-out", request)
+
+    suspend fun createLocation(
+        request: SaveAttendanceLocationRequestDto,
+    ): ApiResult<AttendanceLocationMutationResponseDto> =
+        client.post("/api/mobile/attendance/locations", request)
+
+    suspend fun updateLocation(
+        request: SaveAttendanceLocationRequestDto,
+    ): ApiResult<AttendanceLocationMutationResponseDto> =
+        client.patch("/api/mobile/attendance/locations", request)
+
+    suspend fun toggleLocation(
+        request: ToggleAttendanceLocationRequestDto,
+    ): ApiResult<AttendanceLocationMutationResponseDto> =
+        client.patch("/api/mobile/attendance/locations", request)
+
+    suspend fun deleteLocation(id: String): ApiResult<GenericActionResponseDto> =
+        client.delete("/api/mobile/attendance/locations") {
+            parameter("id", id)
+        }
 }

@@ -1,5 +1,6 @@
 package kmpl.fnb1621.pos.data.repository
 
+import kmpl.fnb1621.pos.core.location.LocationResult
 import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.network.map
 import kmpl.fnb1621.pos.core.storage.SessionStorage
@@ -7,12 +8,14 @@ import kmpl.fnb1621.pos.data.mapper.mergeIntoSession
 import kmpl.fnb1621.pos.data.mapper.toDomain
 import kmpl.fnb1621.pos.data.mapper.toStoredSession
 import kmpl.fnb1621.pos.data.mapper.toWorkspacePayload
+import kmpl.fnb1621.pos.data.remote.api.AttendanceApiService
 import kmpl.fnb1621.pos.data.remote.api.AuthApiService
 import kmpl.fnb1621.pos.data.remote.api.DashboardApiService
 import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
 import kmpl.fnb1621.pos.data.remote.api.PosApiService
 import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
 import kmpl.fnb1621.pos.data.remote.dto.AppendOpenBillRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceClockRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateBookkeepingRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderItemRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.CreateOrderRequestDto
@@ -26,13 +29,18 @@ import kmpl.fnb1621.pos.data.remote.dto.RespondTransferRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviewOpnameRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderItemPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.ReviseOrderRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.SaveAttendanceLocationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.SaveHandoverRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ShiftCashAdjustmentDto
 import kmpl.fnb1621.pos.data.remote.dto.SubmitOpnameRequestDto
+import kmpl.fnb1621.pos.data.remote.dto.ToggleAttendanceLocationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.ToggleMenuStockRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.UpdatePrinterStationRequestDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderItemPayloadDto
 import kmpl.fnb1621.pos.data.remote.dto.VoidOrderRequestDto
+import kmpl.fnb1621.pos.domain.model.AttendanceClockOutcome
+import kmpl.fnb1621.pos.domain.model.AttendanceLocationMutationOutcome
+import kmpl.fnb1621.pos.domain.model.AttendanceWorkspaceData
 import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
 import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
@@ -48,6 +56,7 @@ import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
 import kmpl.fnb1621.pos.domain.model.PrinterStationsPageData
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
+import kmpl.fnb1621.pos.domain.model.SaveAttendanceLocationInput
 import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
@@ -62,6 +71,7 @@ import kmpl.fnb1621.pos.domain.model.SubmitOrderOutcome
 import kmpl.fnb1621.pos.domain.model.WarehouseTransfersPageData
 import kmpl.fnb1621.pos.domain.model.WastePageData
 import kmpl.fnb1621.pos.domain.model.WasteReason
+import kmpl.fnb1621.pos.domain.repository.AttendanceRepository
 import kmpl.fnb1621.pos.domain.repository.AuthRepository
 import kmpl.fnb1621.pos.domain.repository.DashboardRepository
 import kmpl.fnb1621.pos.domain.repository.InventoryRepository
@@ -695,4 +705,153 @@ class InventoryRepositoryImpl(
             is ApiResult.Error -> res
         }
     }
+}
+
+class AttendanceRepositoryImpl(
+    private val attendanceApi: AttendanceApiService,
+) : AttendanceRepository {
+    override suspend fun getWorkspace(
+        startDateWib: String?,
+        endDateWib: String?,
+        outletId: String?,
+    ): ApiResult<AttendanceWorkspaceData> =
+        attendanceApi.getWorkspace(startDateWib, endDateWib, outletId).map { it.toDomain() }
+
+    override suspend fun clockIn(
+        location: LocationResult,
+        notes: String?,
+    ): ApiResult<AttendanceClockOutcome> =
+        when (val res = attendanceApi.clockIn(buildClockRequest(location, notes))) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(
+                        message = res.data.message.ifBlank { "Absen masuk gagal." },
+                        statusCode = if (res.data.isSecurityBlocked) 403 else 400,
+                    )
+                } else {
+                    ApiResult.Success(
+                        AttendanceClockOutcome(
+                            message = res.data.message,
+                            isSecurityBlocked = res.data.isSecurityBlocked,
+                            record = res.data.record?.toDomain(),
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+
+    override suspend fun clockOut(
+        location: LocationResult,
+        notes: String?,
+    ): ApiResult<AttendanceClockOutcome> =
+        when (val res = attendanceApi.clockOut(buildClockRequest(location, notes))) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(
+                        message = res.data.message.ifBlank { "Absen pulang gagal." },
+                        statusCode = if (res.data.isSecurityBlocked) 403 else 400,
+                    )
+                } else {
+                    ApiResult.Success(
+                        AttendanceClockOutcome(
+                            message = res.data.message,
+                            isSecurityBlocked = res.data.isSecurityBlocked,
+                            record = res.data.record?.toDomain(),
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+
+    override suspend fun saveLocation(
+        input: SaveAttendanceLocationInput,
+    ): ApiResult<AttendanceLocationMutationOutcome> {
+        val dto = SaveAttendanceLocationRequestDto(
+            id = input.id,
+            outletId = input.outletId,
+            code = input.code.trim().ifBlank { null },
+            name = input.name.trim(),
+            address = input.address?.trim()?.ifBlank { null },
+            latitude = input.latitude,
+            longitude = input.longitude,
+            radiusMeters = input.radiusMeters,
+            isActive = input.isActive,
+        )
+        val res = if (input.id.isNullOrBlank()) {
+            attendanceApi.createLocation(dto)
+        } else {
+            attendanceApi.updateLocation(dto)
+        }
+        return when (res) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal menyimpan lokasi absensi." })
+                } else {
+                    ApiResult.Success(
+                        AttendanceLocationMutationOutcome(
+                            message = res.data.message,
+                            location = res.data.location?.toDomain(),
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun toggleLocationActive(
+        id: String,
+        isActive: Boolean,
+    ): ApiResult<AttendanceLocationMutationOutcome> {
+        return when (
+            val res = attendanceApi.toggleLocation(
+                ToggleAttendanceLocationRequestDto(id = id, isActive = isActive),
+            )
+        ) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) {
+                    ApiResult.Error(res.data.message.ifBlank { "Gagal mengubah status lokasi." })
+                } else {
+                    ApiResult.Success(
+                        AttendanceLocationMutationOutcome(
+                            message = res.data.message,
+                            location = res.data.location?.toDomain(),
+                        ),
+                    )
+                }
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    override suspend fun deleteLocation(id: String): ApiResult<String> {
+        return when (val res = attendanceApi.deleteLocation(id)) {
+            is ApiResult.Success -> {
+                if (!res.data.ok) ApiResult.Error(res.data.message)
+                else ApiResult.Success(res.data.message)
+            }
+            is ApiResult.Error -> res
+        }
+    }
+
+    private fun buildClockRequest(
+        location: LocationResult,
+        notes: String?,
+    ): AttendanceClockRequestDto = AttendanceClockRequestDto(
+        latitude = location.latitude,
+        longitude = location.longitude,
+        isMockLocation = location.isMock || location.isFromMockProvider,
+        locationAccuracy = if (location.accuracy > 0f && location.accuracy.isFinite()) {
+            location.accuracy.toDouble()
+        } else {
+            null
+        },
+        locationProvider = location.provider.ifBlank { null },
+        gpsNetworkDriftMeters = location.gpsNetworkDriftMeters?.takeIf { it.isFinite() },
+        altitudeMeters = location.altitude.takeIf { it.isFinite() && it != 0.0 },
+        notes = notes?.trim()?.ifBlank { null },
+        sourceChannel = "mobile",
+    )
 }

@@ -3,16 +3,19 @@ package kmpl.fnb1621.pos.di
 import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.network.HttpClientFactory
 import kmpl.fnb1621.pos.core.network.MobileApiClient
+import kmpl.fnb1621.pos.data.remote.api.AttendanceApiService
 import kmpl.fnb1621.pos.data.remote.api.AuthApiService
 import kmpl.fnb1621.pos.data.remote.api.DashboardApiService
 import kmpl.fnb1621.pos.data.remote.api.InventoryApiService
 import kmpl.fnb1621.pos.data.remote.api.PosApiService
 import kmpl.fnb1621.pos.data.remote.api.ShiftApiService
+import kmpl.fnb1621.pos.data.repository.AttendanceRepositoryImpl
 import kmpl.fnb1621.pos.data.repository.AuthRepositoryImpl
 import kmpl.fnb1621.pos.data.repository.DashboardRepositoryImpl
 import kmpl.fnb1621.pos.data.repository.InventoryRepositoryImpl
 import kmpl.fnb1621.pos.data.repository.PosRepositoryImpl
 import kmpl.fnb1621.pos.data.repository.ShiftRepositoryImpl
+import kmpl.fnb1621.pos.domain.repository.AttendanceRepository
 import kmpl.fnb1621.pos.domain.repository.AuthRepository
 import kmpl.fnb1621.pos.domain.repository.DashboardRepository
 import kmpl.fnb1621.pos.domain.repository.InventoryRepository
@@ -21,9 +24,13 @@ import kmpl.fnb1621.pos.domain.repository.ShiftRepository
 import kmpl.fnb1621.pos.domain.usecase.AppendOpenBillUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateCartTotalsUseCase
 import kmpl.fnb1621.pos.domain.usecase.CalculateShiftCashPreviewUseCase
+import kmpl.fnb1621.pos.domain.usecase.ClockInAttendanceUseCase
+import kmpl.fnb1621.pos.domain.usecase.ClockOutAttendanceUseCase
 import kmpl.fnb1621.pos.domain.usecase.CreateBookkeepingEntryUseCase
+import kmpl.fnb1621.pos.domain.usecase.DeleteAttendanceLocationUseCase
 import kmpl.fnb1621.pos.domain.usecase.DeleteBookkeepingEntryUseCase
 import kmpl.fnb1621.pos.domain.usecase.FinalizeShiftClosingUseCase
+import kmpl.fnb1621.pos.domain.usecase.GetAttendanceWorkspaceUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetDashboardSummaryUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetMenuStockUseCase
 import kmpl.fnb1621.pos.domain.usecase.GetOrdersWorkspaceUseCase
@@ -46,15 +53,18 @@ import kmpl.fnb1621.pos.domain.usecase.RespondWarehouseTransferUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.ReviewStockOpnameUseCase
 import kmpl.fnb1621.pos.domain.usecase.RevisePendingOrderUseCase
+import kmpl.fnb1621.pos.domain.usecase.SaveAttendanceLocationUseCase
 import kmpl.fnb1621.pos.domain.usecase.SaveShiftHandoverUseCase
 import kmpl.fnb1621.pos.domain.usecase.SendIngredientStockRequestUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitPosOrderUseCase
 import kmpl.fnb1621.pos.domain.usecase.SubmitStockOpnameUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
+import kmpl.fnb1621.pos.domain.usecase.ToggleAttendanceLocationUseCase
 import kmpl.fnb1621.pos.domain.usecase.ToggleMenuAvailabilityUseCase
 import kmpl.fnb1621.pos.domain.usecase.UpdatePrinterStationUseCase
 import kmpl.fnb1621.pos.domain.usecase.VoidOrderUseCase
+import kmpl.fnb1621.pos.presentation.attendance.AttendanceViewModel
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
 import kmpl.fnb1621.pos.presentation.dashboard.DashboardViewModel
 import kmpl.fnb1621.pos.presentation.handover.HandoverViewModel
@@ -79,12 +89,14 @@ val networkAndDataModule = module {
     single { PosApiService(get()) }
     single { ShiftApiService(get()) }
     single { InventoryApiService(get()) }
+    single { AttendanceApiService(get()) }
 
     single<AuthRepository> { AuthRepositoryImpl(get(), get()) }
     single<DashboardRepository> { DashboardRepositoryImpl(get()) }
     single<PosRepository> { PosRepositoryImpl(get()) }
     single<ShiftRepository> { ShiftRepositoryImpl(get()) }
     single<InventoryRepository> { InventoryRepositoryImpl(get()) }
+    single<AttendanceRepository> { AttendanceRepositoryImpl(get()) }
 }
 
 val domainModule = module {
@@ -129,6 +141,13 @@ val domainModule = module {
     factory { SendIngredientStockRequestUseCase(get()) }
     factory { GetPrinterStationsUseCase(get()) }
     factory { UpdatePrinterStationUseCase(get()) }
+
+    factory { GetAttendanceWorkspaceUseCase(get()) }
+    factory { ClockInAttendanceUseCase(get()) }
+    factory { ClockOutAttendanceUseCase(get()) }
+    factory { SaveAttendanceLocationUseCase(get()) }
+    factory { ToggleAttendanceLocationUseCase(get()) }
+    factory { DeleteAttendanceLocationUseCase(get()) }
 }
 
 val presentationModule = module {
@@ -142,6 +161,7 @@ val presentationModule = module {
     viewModel { WasteViewModel(get(), get()) }
     viewModel { ClosingViewModel(get(), get(), get(), get(), get(), get(), get()) }
     viewModel { StockHubViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { AttendanceViewModel(get(), get(), get(), get(), get(), get(), get()) }
 }
 
 fun appModules(): List<Module> = listOf(

@@ -33,6 +33,8 @@ private data class SerializedSession(
     val canOpnameApprove: Boolean,
     val canWaste: Boolean,
     val canClosing: Boolean,
+    val canAttendance: Boolean = true,
+    val canManageAttendanceLocations: Boolean = false,
 )
 
 @Serializable
@@ -81,6 +83,8 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
                     canOpnameApprove = dto.canOpnameApprove,
                     canWaste = dto.canWaste,
                     canClosing = dto.canClosing,
+                    canAttendance = dto.canAttendance,
+                    canManageAttendanceLocations = dto.canManageAttendanceLocations,
                 ),
             )
         } catch (_: Throwable) {
@@ -108,6 +112,8 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
             canOpnameApprove = session.permissions.canOpnameApprove,
             canWaste = session.permissions.canWaste,
             canClosing = session.permissions.canClosing,
+            canAttendance = session.permissions.canAttendance,
+            canManageAttendanceLocations = session.permissions.canManageAttendanceLocations,
         )
         prefs.edit().putString(KEY_SESSION, json.encodeToString(serialized)).apply()
     }

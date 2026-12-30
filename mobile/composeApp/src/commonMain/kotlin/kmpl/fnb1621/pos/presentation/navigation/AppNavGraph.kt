@@ -30,6 +30,8 @@ import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
 import kmpl.fnb1621.pos.domain.usecase.SyncSessionUseCase
+import kmpl.fnb1621.pos.presentation.attendance.AttendanceScreen
+import kmpl.fnb1621.pos.presentation.attendance.AttendanceViewModel
 import kmpl.fnb1621.pos.presentation.closing.ClosingScreen
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
 import kmpl.fnb1621.pos.presentation.dashboard.DashboardScreen
@@ -63,6 +65,7 @@ object FnbRoutes {
     const val OPNAME = "opname/{$OPNAME_ARG_PHASE}"
     const val WASTE = "waste"
     const val CLOSING = "closing"
+    const val ATTENDANCE = "attendance"
 
     fun opname(phase: OpnamePhase): String = "opname/${phase.apiValue}"
 }
@@ -176,6 +179,7 @@ fun AppNavGraph(
                 onOpenClosing = { navController.navigate(FnbRoutes.CLOSING) },
                 onOpenStockMenu = { navController.navigate(FnbRoutes.CASHIER_SHELL) },
                 onOpenOpname = { navController.navigate(FnbRoutes.opname(OpnamePhase.GENERAL)) },
+                onOpenAttendance = { navController.navigate(FnbRoutes.ATTENDANCE) },
                 onLoggedOut = {
                     navController.navigate(FnbRoutes.LOGIN) {
                         popUpTo(0) { inclusive = true }
@@ -238,6 +242,14 @@ fun AppNavGraph(
             ClosingScreen(
                 viewModel = vm,
                 printerViewModel = printerViewModel,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(FnbRoutes.ATTENDANCE) {
+            val vm: AttendanceViewModel = koinViewModel()
+            AttendanceScreen(
+                viewModel = vm,
                 onBack = { navController.popBackStack() },
             )
         }

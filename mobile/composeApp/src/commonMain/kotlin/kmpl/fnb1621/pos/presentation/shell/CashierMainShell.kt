@@ -64,6 +64,8 @@ import kmpl.fnb1621.pos.domain.model.StoredSession
 import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
 import kmpl.fnb1621.pos.domain.usecase.RestoreSessionUseCase
 import kmpl.fnb1621.pos.domain.usecase.SwitchOutletUseCase
+import kmpl.fnb1621.pos.presentation.attendance.AttendanceScreen
+import kmpl.fnb1621.pos.presentation.attendance.AttendanceViewModel
 import kmpl.fnb1621.pos.presentation.closing.ClosingScreen
 import kmpl.fnb1621.pos.presentation.closing.ClosingSubTab
 import kmpl.fnb1621.pos.presentation.closing.ClosingViewModel
@@ -108,6 +110,7 @@ fun CashierMainShell(
     val stockHubViewModel: StockHubViewModel = koinViewModel()
     val opnameViewModel: OpnameViewModel = koinViewModel()
     val wasteViewModel: WasteViewModel = koinViewModel()
+    val attendanceViewModel: AttendanceViewModel = koinViewModel()
     val themeController: ThemeController = koinInject()
 
     val dashboardUiState by dashboardViewModel.uiState.collectAsState()
@@ -117,6 +120,7 @@ fun CashierMainShell(
     val themeMode by themeController.themeMode.collectAsState()
 
     var selectedTabKey by rememberSaveable { mutableStateOf(CashierShellTab.DASHBOARD.key) }
+    var showAttendancePanel by rememberSaveable { mutableStateOf(false) }
     var showPrinterDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<StoredSession?>(null) }
@@ -133,6 +137,7 @@ fun CashierMainShell(
             stockHubViewModel.loadAll()
             opnameViewModel.loadData()
             wasteViewModel.loadData()
+            attendanceViewModel.loadWorkspace()
         }
     }
 
@@ -233,47 +238,63 @@ fun CashierMainShell(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
                     CashierShellTab.DASHBOARD -> {
-                        DashboardScreen(
-                            viewModel = dashboardViewModel,
-                            printerViewModel = printerViewModel,
-                            showTopBar = false,
-                            bottomBarClearance = bottomClearance,
-                            onOutletSwitched = syncAllOutletViewModels,
-                            onOpenOrders = {
-                                selectedTabKey = CashierShellTab.PESANAN.key
-                                ordersViewModel.refresh(showFullLoading = false)
-                            },
-                            onOpenPos = {
-                                posViewModel.cancelAppendOpenBill()
-                                selectedTabKey = CashierShellTab.ORDER.key
-                                if (posViewModel.uiState.value.catalog == null) {
-                                    posViewModel.loadPosData()
-                                }
-                            },
-                            onOpenClosing = {
-                                closingViewModel.selectSubTab(ClosingSubTab.KAS_SHIFT)
-                                selectedTabKey = CashierShellTab.CLOSING.key
-                                closingViewModel.loadWorkspace()
-                            },
-                            onOpenStockMenu = {
-                                stockHubViewModel.selectSubTab(
-                                    tab = StockHubTab.STOK_MENU,
-                                    openWasteInsideOpname = false,
-                                )
-                                selectedTabKey = CashierShellTab.STOK.key
-                                stockHubViewModel.loadMenuStock()
-                            },
-                            onOpenOpname = {
-                                opnameViewModel.selectPhase(OpnamePhase.GENERAL)
-                                stockHubViewModel.selectSubTab(
-                                    tab = StockHubTab.OPNAME,
-                                    openWasteInsideOpname = false,
-                                )
-                                selectedTabKey = CashierShellTab.STOK.key
-                                opnameViewModel.loadData()
-                            },
-                            onLoggedOut = onLoggedOut,
-                        )
+                        if (showAttendancePanel) {
+                            AttendanceScreen(
+                                viewModel = attendanceViewModel,
+                                onBack = { showAttendancePanel = false },
+                                showTopBar = false,
+                                bottomBarClearance = bottomClearance,
+                            )
+                        } else {
+                            DashboardScreen(
+                                viewModel = dashboardViewModel,
+                                printerViewModel = printerViewModel,
+                                showTopBar = false,
+                                bottomBarClearance = bottomClearance,
+                                onOutletSwitched = syncAllOutletViewModels,
+                                onOpenOrders = {
+                                    selectedTabKey = CashierShellTab.PESANAN.key
+                                    ordersViewModel.refresh(showFullLoading = false)
+                                },
+                                onOpenPos = {
+                                    posViewModel.cancelAppendOpenBill()
+                                    selectedTabKey = CashierShellTab.ORDER.key
+                                    if (posViewModel.uiState.value.catalog == null) {
+                                        posViewModel.loadPosData()
+                                    }
+                                },
+                                onOpenClosing = {
+                                    closingViewModel.selectSubTab(ClosingSubTab.KAS_SHIFT)
+                                    selectedTabKey = CashierShellTab.CLOSING.key
+                                    closingViewModel.loadWorkspace()
+                                },
+                                onOpenStockMenu = {
+                                    stockHubViewModel.selectSubTab(
+                                        tab = StockHubTab.STOK_MENU,
+                                        openWasteInsideOpname = false,
+                                    )
+                                    selectedTabKey = CashierShellTab.STOK.key
+                                    stockHubViewModel.loadMenuStock()
+                                },
+                                onOpenOpname = {
+                                    opnameViewModel.selectPhase(OpnamePhase.GENERAL)
+                                    stockHubViewModel.selectSubTab(
+                                        tab = StockHubTab.OPNAME,
+                                        openWasteInsideOpname = false,
+                                    )
+                                    selectedTabKey = CashierShellTab.STOK.key
+                                    opnameViewModel.loadData()
+                                },
+                                onOpenAttendance = {
+                                    showAttendancePanel = true
+                                    attendanceViewModel.loadWorkspace()
+                                    if (attendanceViewModel.uiState.value.hasLocationPermission) {
+                                        attendanceViewModel.refreshGpsLocation()
+                                    }
+                                },
+                                onLoggedOut = onLoggedOut,
+                            )
+                        }
                     }
 
                     CashierShellTab.PESANAN -> {
@@ -343,6 +364,7 @@ fun CashierMainShell(
             items = navItems,
             selectedKey = activeTab.key,
             onSelect = { nextKey ->
+                showAttendancePanel = false
                 selectedTabKey = nextKey
                 when (nextKey) {
                     CashierShellTab.DASHBOARD.key -> dashboardViewModel.refreshSummary()

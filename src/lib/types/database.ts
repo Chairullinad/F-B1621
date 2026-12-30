@@ -23,6 +23,8 @@ export type RefundReasonCategory = "outlet_fault" | "other";
 export type PermissionKey =
   | "dashboard"
   | "stok_menu"
+  | "absensi"
+  | "absensi_lokasi"
   | "keuangan"
   | "transaksi"
   | "kasir"
@@ -850,4 +852,51 @@ export interface CentralStockMovementRow {
   created_by: string | null;
   created_by_name: string;
   created_at: string;
+}
+
+export interface AttendanceLocationRow {
+  id: string;
+  outlet_id: string | null;
+  code: string;
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  radius_meters: number;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export interface AttendanceRecordRow {
+  id: string;
+  outlet_id: string | null;
+  user_id: string;
+  employee_name: string;
+  employee_role: string;
+  attendance_date: string;
+  clock_in_at: string;
+  clock_in_location_id: string | null;
+  clock_in_location_name: string;
+  clock_in_lat: number;
+  clock_in_lng: number;
+  clock_in_distance_meters: number;
+  clock_in_accuracy_meters: number | null;
+  clock_in_provider: string | null;
+  clock_in_notes: string | null;
+  clock_out_at: string | null;
+  clock_out_location_id: string | null;
+  clock_out_location_name: string | null;
+  clock_out_lat: number | null;
+  clock_out_lng: number | null;
+  clock_out_distance_meters: number | null;
+  clock_out_accuracy_meters: number | null;
+  clock_out_provider: string | null;
+  clock_out_notes: string | null;
+  source_channel: "mobile" | "web";
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }

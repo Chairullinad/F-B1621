@@ -23,6 +23,7 @@ import {
   KeyRound,
   BellRing,
   Warehouse,
+  MapPin,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
@@ -338,6 +339,17 @@ export function StaffSidebarShell({
         ],
       },
       {
+        id: "absensi",
+        label: "Absensi GPS",
+        icon: <MapPin className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+        items: [
+          { href: "/absensi", label: "Presensi GPS Karyawan" },
+          { href: "/absensi?tab=lokasi", label: "Lokasi & Radius Absen" },
+          { href: "/absensi?tab=rekap", label: "Rekap & Log Fake GPS" },
+        ],
+      },
+      {
         id: "operasional",
         label: "Kasir & Pesanan",
         icon: <Smartphone className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
@@ -484,6 +496,7 @@ export function StaffSidebarShell({
         roles: ["owner"],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/absensi?tab=lokasi", label: "Lokasi & Radius Absensi GPS" },
           { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },
@@ -504,6 +517,17 @@ export function StaffSidebarShell({
           roles: ["owner"],
           items: [
             { href: "/dashboard", label: "Dashboard" },
+          ],
+        },
+        {
+          id: "holding-absensi",
+          label: "Absensi GPS",
+          icon: <MapPin className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+          roles: ["owner"],
+          items: [
+            { href: "/absensi", label: "Presensi GPS" },
+            { href: "/absensi?tab=lokasi", label: "Atur Lokasi & Radius" },
+            { href: "/absensi?tab=rekap", label: "Rekap & Keamanan GPS" },
           ],
         },
         {
@@ -587,6 +611,15 @@ export function StaffSidebarShell({
           { href: "/dashboard", label: "Dashboard" },
           { href: "/dashboard/stok-menu", label: "Stok Menu" },
           { href: "/dashboard/keuangan?tab=aruskas", label: "Pembukuan" },
+        ],
+      },
+      {
+        id: "absensi",
+        label: "Absensi GPS",
+        icon: <MapPin className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />,
+        roles: [staff.role],
+        items: [
+          { href: "/absensi", label: "Presensi GPS Saya" },
         ],
       },
       {
@@ -727,6 +760,7 @@ export function StaffSidebarShell({
         roles: [staff.role],
         items: [
           { href: "/dashboard/cabang", label: "Pengaturan Cabang / Kedai" },
+          { href: "/absensi?tab=lokasi", label: "Lokasi & Radius Absensi GPS" },
           { href: "/dashboard/printer", label: "Pengaturan Printer" },
           { href: "/dashboard/landing-page", label: "Landing Page / Banner" },
           { href: "/dashboard/meja", label: "QR Code Meja" },

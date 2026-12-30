@@ -35,6 +35,18 @@ export const PERMISSION_DEFINITIONS: ReadonlyArray<PermissionDefinition> = [
     description: "Melihat status stok ketersediaan menu kedai harian.",
   },
   {
+    key: "absensi",
+    module: "Absensi GPS",
+    label: "Absen Masuk & Pulang Berbasis GPS",
+    description: "Melakukan absensi masuk dan pulang memakai GPS tervalidasi di web maupun mobile.",
+  },
+  {
+    key: "absensi_lokasi",
+    module: "Absensi GPS",
+    label: "Kelola Lokasi, Radius & Rekap Absensi",
+    description: "Menambah titik lokasi GPS cabang, mengatur radius absen, memantau rekap & log keamanan GPS.",
+  },
+  {
     key: "keuangan",
     module: "Laporan & Akuntansi",
     label: "Pembukuan, Arus Kas, Laba Rugi & Pajak",
@@ -196,6 +208,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   owner: {
     dashboard: true,
     stok_menu: true,
+    absensi: true,
+    absensi_lokasi: true,
     keuangan: true,
     transaksi: true,
     kasir: true,
@@ -227,6 +241,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   cashier: {
     dashboard: false,
     stok_menu: true,
+    absensi: true,
+    absensi_lokasi: false,
     keuangan: false,
     transaksi: true,
     kasir: true,
@@ -258,6 +274,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   warehouse: {
     dashboard: false,
     stok_menu: false,
+    absensi: true,
+    absensi_lokasi: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
@@ -289,6 +307,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   kitchen: {
     dashboard: false,
     stok_menu: false,
+    absensi: true,
+    absensi_lokasi: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
@@ -320,6 +340,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<
   waiter: {
     dashboard: false,
     stok_menu: false,
+    absensi: true,
+    absensi_lokasi: false,
     keuangan: false,
     transaksi: false,
     kasir: false,
@@ -427,6 +449,9 @@ export function getRequiredPermissionForPathname(
   const normalized =
     pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
 
+  if (normalized === "/absensi" || normalized.startsWith("/absensi/")) {
+    return "absensi";
+  }
   if (
     normalized === "/kasir" ||
     normalized.startsWith("/kasir/") ||
@@ -640,6 +665,12 @@ export const STAFF_NAV_ITEMS: ReadonlyArray<StaffNavItem> = [
     allowedRoles: ["owner"],
   },
   {
+    href: "/absensi",
+    label: "Absensi GPS",
+    icon: "📍",
+    allowedRoles: ["owner", "cashier", "warehouse", "kitchen", "waiter"],
+  },
+  {
     href: "/dashboard/transaksi",
     label: "Laporan Penjualan & Struk",
     icon: "🧾",
@@ -781,6 +812,8 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
     pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   return (
     normalized === "/dashboard" ||
+    normalized === "/absensi" ||
+    normalized.startsWith("/absensi/") ||
     normalized === "/dashboard/keuangan" ||
     normalized.startsWith("/dashboard/keuangan/") ||
     normalized === "/dashboard/transaksi" ||
@@ -804,6 +837,8 @@ export function canOwnerAccessWithoutOutlet(pathname: string): boolean {
 
 export function isStaffProtectedPathname(pathname: string): boolean {
   return (
+    pathname === "/absensi" ||
+    pathname.startsWith("/absensi/") ||
     pathname === "/kasir" ||
     pathname.startsWith("/kasir/") ||
     pathname === "/order-manual" ||

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Inventory2
@@ -109,6 +110,7 @@ fun DashboardScreen(
     showTopBar: Boolean = true,
     bottomBarClearance: Dp = 0.dp,
     onOutletSwitched: (() -> Unit)? = null,
+    onOpenAttendance: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val printerConnState by printerViewModel.connectionState.collectAsState()
@@ -174,6 +176,17 @@ fun DashboardScreen(
                         subtitle = "Blind count & TTD digital",
                         icon = Icons.AutoMirrored.Outlined.FactCheck,
                         onClick = onOpenOpname,
+                    ),
+                )
+            }
+            if (perms?.canAttendance != false) {
+                add(
+                    BentoModuleItem(
+                        id = "attendance_gps",
+                        title = "ABSENSI GPS",
+                        subtitle = "Check-in & pulang anti-fake GPS",
+                        icon = Icons.Outlined.LocationOn,
+                        onClick = onOpenAttendance,
                     ),
                 )
             }

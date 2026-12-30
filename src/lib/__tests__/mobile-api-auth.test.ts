@@ -16,6 +16,8 @@ describe("src/lib/mobile-permissions.ts", () => {
       canOpnameApprove: true,
       canWaste: true,
       canClosing: true,
+      canAttendance: true,
+      canManageAttendanceLocations: true,
     });
   });
 
@@ -32,6 +34,8 @@ describe("src/lib/mobile-permissions.ts", () => {
       canOpnameApprove: false,
       canWaste: false,
       canClosing: true,
+      canAttendance: true,
+      canManageAttendanceLocations: false,
     });
   });
 
@@ -48,6 +52,8 @@ describe("src/lib/mobile-permissions.ts", () => {
       canOpnameApprove: false,
       canWaste: true,
       canClosing: false,
+      canAttendance: true,
+      canManageAttendanceLocations: false,
     });
   });
 
@@ -66,5 +72,7 @@ describe("src/lib/mobile-permissions.ts", () => {
     });
     assert.equal(kitchenOnly.canPos, false);
     assert.equal(kitchenOnly.canClosing, false);
+    assert.equal(kitchenOnly.canAttendance, true);
+    assert.equal(kitchenOnly.canManageAttendanceLocations, false);
   });
 });

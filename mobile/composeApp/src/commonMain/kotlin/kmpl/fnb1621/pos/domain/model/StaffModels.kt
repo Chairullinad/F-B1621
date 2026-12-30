@@ -21,6 +21,8 @@ data class ModulePermissions(
     val canOpnameApprove: Boolean,
     val canWaste: Boolean,
     val canClosing: Boolean,
+    val canAttendance: Boolean = true,
+    val canManageAttendanceLocations: Boolean = false,
 )
 
 data class StoredSession(

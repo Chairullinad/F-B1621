@@ -9,6 +9,8 @@ export interface MobileModulePermissions {
   canOpnameApprove: boolean;
   canWaste: boolean;
   canClosing: boolean;
+  canAttendance: boolean;
+  canManageAttendanceLocations: boolean;
 }
 
 export function buildMobileModulePermissions(staff: {
@@ -37,6 +39,16 @@ export function buildMobileModulePermissions(staff: {
     hasUserPermission(staff.role, staff.customPermissions, "dashboard") ||
     hasUserPermission(staff.role, staff.customPermissions, "transaksi");
 
+  const canAttendance = hasUserPermission(
+    staff.role,
+    staff.customPermissions,
+    "absensi"
+  );
+
+  const canManageAttendanceLocations =
+    staff.role === "owner" ||
+    hasUserPermission(staff.role, staff.customPermissions, "absensi_lokasi");
+
   return {
     canDashboardSummary,
     canPos,
@@ -45,5 +57,7 @@ export function buildMobileModulePermissions(staff: {
     canOpnameApprove: staff.role === "owner",
     canWaste: canOpnameWaste,
     canClosing: canShift,
+    canAttendance,
+    canManageAttendanceLocations,
   };
 }

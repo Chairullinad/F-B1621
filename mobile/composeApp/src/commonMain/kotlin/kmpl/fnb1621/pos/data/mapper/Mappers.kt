@@ -2,8 +2,13 @@ package kmpl.fnb1621.pos.data.mapper
 
 import kmpl.fnb1621.pos.data.remote.dto.ActiveShiftBriefDto
 import kmpl.fnb1621.pos.data.remote.dto.AddonGroupDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceCurrentUserDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceLocationDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceRecordDto
+import kmpl.fnb1621.pos.data.remote.dto.AttendanceWorkspaceResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.CashierOrderCardDto
 import kmpl.fnb1621.pos.data.remote.dto.DashboardSummaryResponseDto
+import kmpl.fnb1621.pos.data.remote.dto.FakeGpsSecurityLogDto
 import kmpl.fnb1621.pos.data.remote.dto.IngredientItemDto
 import kmpl.fnb1621.pos.data.remote.dto.LoginResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.MeResponseDto
@@ -39,8 +44,13 @@ import kmpl.fnb1621.pos.data.remote.dto.WarehouseTransfersResponseDto
 import kmpl.fnb1621.pos.data.remote.dto.WasteLogDto
 import kmpl.fnb1621.pos.data.remote.dto.WastePageResponseDto
 import kmpl.fnb1621.pos.domain.model.ActiveShiftBrief
+import kmpl.fnb1621.pos.domain.model.AttendanceCurrentUser
+import kmpl.fnb1621.pos.domain.model.AttendanceLocation
+import kmpl.fnb1621.pos.domain.model.AttendanceRecord
+import kmpl.fnb1621.pos.domain.model.AttendanceWorkspaceData
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
 import kmpl.fnb1621.pos.domain.model.DiningTable
+import kmpl.fnb1621.pos.domain.model.FakeGpsSecurityLog
 import kmpl.fnb1621.pos.domain.model.IngredientItem
 import kmpl.fnb1621.pos.domain.model.MenuCategory
 import kmpl.fnb1621.pos.domain.model.MenuProduct
@@ -112,6 +122,8 @@ fun ModulePermissionsDto.toDomain() = ModulePermissions(
     canOpnameApprove = canOpnameApprove,
     canWaste = canWaste,
     canClosing = canClosing,
+    canAttendance = canAttendance,
+    canManageAttendanceLocations = canManageAttendanceLocations,
 )
 
 fun LoginResponseDto.toStoredSession(): StoredSession? {
@@ -638,4 +650,88 @@ fun PrinterStationsResponseDto.toDomain() = PrinterStationsPageData(
     canManageStations = canManageStations,
     migrationMissing = migrationMissing,
     stations = stations.map { it.toDomain() },
+)
+
+fun AttendanceCurrentUserDto.toDomain() = AttendanceCurrentUser(
+    userId = userId,
+    fullName = fullName,
+    role = role,
+    activeOutletId = activeOutletId,
+)
+
+fun AttendanceLocationDto.toDomain() = AttendanceLocation(
+    id = id,
+    outletId = outletId,
+    outletName = outletName,
+    code = code,
+    name = name,
+    address = address,
+    latitude = latitude,
+    longitude = longitude,
+    radiusMeters = radiusMeters,
+    isActive = isActive,
+    createdAt = createdAt,
+)
+
+fun AttendanceRecordDto.toDomain() = AttendanceRecord(
+    id = id,
+    outletId = outletId,
+    outletName = outletName,
+    userId = userId,
+    employeeName = employeeName,
+    employeeRole = employeeRole,
+    attendanceDate = attendanceDate,
+    clockInAt = clockInAt,
+    clockInLocationName = clockInLocationName,
+    clockInLat = clockInLat,
+    clockInLng = clockInLng,
+    clockInDistanceMeters = clockInDistanceMeters,
+    clockInAccuracyMeters = clockInAccuracyMeters,
+    clockInProvider = clockInProvider,
+    clockInNotes = clockInNotes,
+    clockOutAt = clockOutAt,
+    clockOutLocationName = clockOutLocationName,
+    clockOutLat = clockOutLat,
+    clockOutLng = clockOutLng,
+    clockOutDistanceMeters = clockOutDistanceMeters,
+    clockOutAccuracyMeters = clockOutAccuracyMeters,
+    clockOutProvider = clockOutProvider,
+    clockOutNotes = clockOutNotes,
+    sourceChannel = sourceChannel,
+    durationLabel = durationLabel,
+)
+
+fun FakeGpsSecurityLogDto.toDomain() = FakeGpsSecurityLog(
+    id = id,
+    createdAt = createdAt,
+    userId = userId,
+    role = role,
+    device = device,
+    ip = ip,
+    reason = reason,
+    employeeName = employeeName,
+    latitude = latitude,
+    longitude = longitude,
+    driftMeters = driftMeters,
+    accuracyMeters = accuracyMeters,
+    provider = provider,
+)
+
+fun AttendanceWorkspaceResponseDto.toDomain() = AttendanceWorkspaceData(
+    schemaMissing = schemaMissing,
+    schemaMessage = schemaMessage,
+    todayWibDate = todayWibDate,
+    currentUser = currentUser.toDomain(),
+    canClockAttendance = canClockAttendance,
+    canManageLocations = canManageLocations,
+    outlets = outlets.map { it.toDomain() },
+    activeLocations = activeLocations.map { it.toDomain() },
+    allLocations = allLocations.map { it.toDomain() },
+    activeOpenSession = activeOpenSession?.toDomain(),
+    todayCompletedSession = todayCompletedSession?.toDomain(),
+    myRecords = myRecords.map { it.toDomain() },
+    teamRecords = teamRecords.map { it.toDomain() },
+    securityLogs = securityLogs.map { it.toDomain() },
+    startDateYmd = startDateYmd,
+    endDateYmd = endDateYmd,
 )

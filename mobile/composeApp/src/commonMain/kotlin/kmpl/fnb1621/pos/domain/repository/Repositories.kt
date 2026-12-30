@@ -1,6 +1,10 @@
 package kmpl.fnb1621.pos.domain.repository
 
+import kmpl.fnb1621.pos.core.location.LocationResult
 import kmpl.fnb1621.pos.core.network.ApiResult
+import kmpl.fnb1621.pos.domain.model.AttendanceClockOutcome
+import kmpl.fnb1621.pos.domain.model.AttendanceLocationMutationOutcome
+import kmpl.fnb1621.pos.domain.model.AttendanceWorkspaceData
 import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
 import kmpl.fnb1621.pos.domain.model.BookkeepingMethod
 import kmpl.fnb1621.pos.domain.model.DashboardSummary
@@ -16,6 +20,7 @@ import kmpl.fnb1621.pos.domain.model.PendingOrder
 import kmpl.fnb1621.pos.domain.model.PosCatalog
 import kmpl.fnb1621.pos.domain.model.PrinterStationsPageData
 import kmpl.fnb1621.pos.domain.model.ReceiptDetail
+import kmpl.fnb1621.pos.domain.model.SaveAttendanceLocationInput
 import kmpl.fnb1621.pos.domain.model.ShiftBookkeepingEntry
 import kmpl.fnb1621.pos.domain.model.ShiftCashExpense
 import kmpl.fnb1621.pos.domain.model.ShiftCashIncome
@@ -227,4 +232,33 @@ interface InventoryRepository {
         btDeviceName: String?,
         isActive: Boolean,
     ): ApiResult<String>
+}
+
+interface AttendanceRepository {
+    suspend fun getWorkspace(
+        startDateWib: String? = null,
+        endDateWib: String? = null,
+        outletId: String? = null,
+    ): ApiResult<AttendanceWorkspaceData>
+
+    suspend fun clockIn(
+        location: LocationResult,
+        notes: String? = null,
+    ): ApiResult<AttendanceClockOutcome>
+
+    suspend fun clockOut(
+        location: LocationResult,
+        notes: String? = null,
+    ): ApiResult<AttendanceClockOutcome>
+
+    suspend fun saveLocation(
+        input: SaveAttendanceLocationInput,
+    ): ApiResult<AttendanceLocationMutationOutcome>
+
+    suspend fun toggleLocationActive(
+        id: String,
+        isActive: Boolean,
+    ): ApiResult<AttendanceLocationMutationOutcome>
+
+    suspend fun deleteLocation(id: String): ApiResult<String>
 }

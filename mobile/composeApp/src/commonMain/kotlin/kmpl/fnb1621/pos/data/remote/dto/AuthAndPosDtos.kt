@@ -33,6 +33,8 @@ data class ModulePermissionsDto(
     val canOpnameApprove: Boolean = false,
     val canWaste: Boolean = false,
     val canClosing: Boolean = false,
+    val canAttendance: Boolean = true,
+    val canManageAttendanceLocations: Boolean = false,
 )
 
 @Serializable
