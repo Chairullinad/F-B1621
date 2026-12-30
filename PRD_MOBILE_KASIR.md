@@ -6,7 +6,7 @@ Versi 1.0 | 24 Desember 2026 | Acuan Pengembangan APK Android (`mobile/` — Kot
 
 ## 1. Ringkasan Eksekutif
 
-Dokumen ini mendefinisikan spesifikasi produk (**Product Requirements Document**) untuk **Aplikasi Mobile Android (APK) Khusus Kasir f&b1621** yang terhubung langsung ke backend Next.js (`https://f-b1621.vercel.app`) dan database **Supabase PostgreSQL**.
+Dokumen ini mendefinisikan spesifikasi produk (**Product Requirements Document**) untuk **Aplikasi Mobile Android (APK) Khusus Kasir f&b1621** yang terhubung langsung ke backend Next.js (`https://1621fnb.com`) dan database **Supabase PostgreSQL**.
 
 ### Prinsip Desain Utama
 1. **Khusus Hak Akses Kasir (`role = 'cashier'`), Tanpa Dashboard:**
