@@ -21,4 +21,5 @@ data class DashboardSummary(
     val pendingOrdersCount: Int,
     val activeShift: ActiveShiftBrief,
     val permissions: ModulePermissions,
+    val activeOutletLogoUrl: String? = null,
 )

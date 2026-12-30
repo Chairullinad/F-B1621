@@ -69,6 +69,7 @@ import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
 import kmpl.fnb1621.pos.core.designsystem.FnbTopAppBar
+import kmpl.fnb1621.pos.core.designsystem.currentFnbMetrics
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.domain.model.BookkeepingDirection
@@ -299,6 +300,7 @@ private fun ClosingSubTabBar(
     activeTab: ClosingSubTab,
     onSelectTab: (ClosingSubTab) -> Unit,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
         color = FnbColors.SurfaceWhite,
         shadowElevation = 1.dp,
@@ -308,7 +310,10 @@ private fun ClosingSubTabBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = metrics.pagePadding,
+                        vertical = if (metrics.isSmallTablet) 6.dp else 10.dp,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -316,16 +321,19 @@ private fun ClosingSubTabBar(
                     val selected = activeTab == tab
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = metrics.compactControlHeight)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) FnbColors.PrimaryBlue else Color.Transparent)
                             .clickable { onSelectTab(tab) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(
+                                horizontal = if (metrics.isSmallTablet) 10.dp else 14.dp,
+                                vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = tab.label,
-                            fontSize = 13.sp,
+                            fontSize = metrics.bodySp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) Color.White else FnbColors.TextPrimary,
                             maxLines = 1,

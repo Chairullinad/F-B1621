@@ -71,6 +71,15 @@ export function AttendanceWorkspace({
 
   const [isMutatingClock, startClockTransition] = useTransition();
   const [isMutatingLocation, startLocationTransition] = useTransition();
+  const [pendingClockConfirm, setPendingClockConfirm] = useState<"in" | "out" | null>(null);
+  const [clockResultPopup, setClockResultPopup] = useState<{
+    ok: boolean;
+    title: string;
+    message: string;
+    locationName?: string;
+    distanceMeters?: number | null;
+    durationLabel?: string;
+  } | null>(null);
 
   // Modal Lokasi (Owner)
   const [locationModalOpen, setLocationModalOpen] = useState(false);
@@ -177,9 +186,14 @@ export function AttendanceWorkspace({
     Boolean(matchedLocation) &&
     !initialData.schemaMissing;
 
-  const handleClockAction = (type: "in" | "out") => {
+  const handleOpenClockVerify = (type: "in" | "out") => {
+    setGpsRetryToken((t) => t + 1);
+    setPendingClockConfirm(type);
+  };
+
+  const handleConfirmClockAction = (type: "in" | "out") => {
     if (gps.latitude === null || gps.longitude === null) {
-      toast.error("Koordinat GPS belum tersedia. Tekan Muat Ulang GPS.");
+      toast.error("Koordinat GPS belum tersedia. Tekan Segarkan GPS.");
       return;
     }
 
@@ -199,12 +213,36 @@ export function AttendanceWorkspace({
           ? await clockInWebAction(payload)
           : await clockOutWebAction(payload);
 
+      setPendingClockConfirm(null);
       if (res.ok) {
         toast.success(res.message);
         setNotes("");
+        setClockResultPopup({
+          ok: true,
+          title: type === "in" ? "Absen Masuk Berhasil" : "Absen Pulang Berhasil",
+          message: res.message,
+          locationName:
+            type === "in"
+              ? res.record?.clockInLocationName
+              : res.record?.clockOutLocationName ?? res.record?.clockInLocationName,
+          distanceMeters:
+            type === "in"
+              ? res.record?.clockInDistanceMeters ?? null
+              : res.record?.clockOutDistanceMeters ?? null,
+          durationLabel: type === "out" ? res.record?.durationLabel : undefined,
+        });
         router.refresh();
       } else {
         toast.error(res.message);
+        setClockResultPopup({
+          ok: false,
+          title: res.isSecurityBlocked
+            ? "Ditolak Sistem Anti-Fake GPS"
+            : type === "in"
+              ? "Absen Masuk Gagal"
+              : "Absen Pulang Gagal",
+          message: res.message,
+        });
         if (res.isSecurityBlocked) {
           router.refresh();
         }
@@ -445,8 +483,8 @@ export function AttendanceWorkspace({
                 {initialData.activeOpenSession ? (
                   <button
                     type="button"
-                    disabled={!canSubmitGpsClock || isMutatingClock}
-                    onClick={() => handleClockAction("out")}
+                    disabled={initialData.schemaMissing || isMutatingClock}
+                    onClick={() => handleOpenClockVerify("out")}
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-5 text-sm font-bold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isMutatingClock ? (
@@ -459,8 +497,8 @@ export function AttendanceWorkspace({
                 ) : (
                   <button
                     type="button"
-                    disabled={!canSubmitGpsClock || isMutatingClock}
-                    onClick={() => handleClockAction("in")}
+                    disabled={initialData.schemaMissing || isMutatingClock}
+                    onClick={() => handleOpenClockVerify("in")}
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isMutatingClock ? (
@@ -937,6 +975,157 @@ export function AttendanceWorkspace({
         defaultOutletId={initialData.currentUser.activeOutletId}
         onSaved={() => router.refresh()}
       />
+
+      {/* Popup Verifikasi Lokasi Sebelum Absen Masuk / Pulang */}
+      {pendingClockConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start gap-3">
+              {canSubmitGpsClock && matchedLocation ? (
+                <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" />
+              ) : (
+                <ShieldAlert className="mt-0.5 h-6 w-6 shrink-0 text-red-600" />
+              )}
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Verifikasi Lokasi{" "}
+                  {pendingClockConfirm === "out" ? "Absen Pulang" : "Absen Masuk"}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {canSubmitGpsClock && matchedLocation
+                    ? `Apakah lokasi ${pendingClockConfirm === "out" ? "Absen Pulang" : "Absen Masuk"} di bawah ini sudah betul?`
+                    : "Periksa kesesuaian lokasi GPS & radius cabang sebelum mengirim absensi."}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Status Radius
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    canSubmitGpsClock && matchedLocation
+                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                      : "bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300"
+                  }`}
+                >
+                  {canSubmitGpsClock && matchedLocation
+                    ? "LOKASI SUDAH BETUL"
+                    : gpsIntegrityWarning
+                      ? "ANOMALI GPS"
+                      : gps.error
+                        ? "GPS BELUM SIAP"
+                        : "DI LUAR RADIUS"}
+                </span>
+              </div>
+
+              {nearestLocation && (
+                <p className="text-slate-700 dark:text-slate-200">
+                  Titik Terdekat: <strong>{nearestLocation.name}</strong> ({nearestLocation.distanceMeters} m / batas{" "}
+                  {nearestLocation.radiusMeters} m)
+                </p>
+              )}
+
+              <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {gps.latitude !== null && gps.longitude !== null
+                  ? `Koordinat: ${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)} (±${Math.round(gps.accuracy ?? 0)} m)`
+                  : gps.error ?? "Mengambil koordinat GPS..."}
+              </p>
+
+              {gpsIntegrityWarning && (
+                <p className="rounded-lg bg-red-100 p-2 font-semibold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                  {gpsIntegrityWarning}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={gps.isLoading || isMutatingClock}
+                onClick={() => setGpsRetryToken((t) => t + 1)}
+                className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${gps.isLoading ? "animate-spin" : ""}`} />
+                {gps.isLoading ? "Memperbarui Sinyal GPS..." : "Cek Ulang GPS"}
+              </button>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={isMutatingClock}
+                  onClick={() => setPendingClockConfirm(null)}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSubmitGpsClock || isMutatingClock || gps.isLoading}
+                  onClick={() => handleConfirmClockAction(pendingClockConfirm)}
+                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl px-4 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50 ${
+                    pendingClockConfirm === "out"
+                      ? "bg-amber-600 hover:bg-amber-700"
+                      : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
+                >
+                  {isMutatingClock
+                    ? "Menyimpan..."
+                    : pendingClockConfirm === "out"
+                      ? "Benar, Absen Pulang"
+                      : "Benar, Absen Masuk"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Popup Hasil Setelah Absen Masuk / Pulang */}
+      {clockResultPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+              {clockResultPopup.ok ? (
+                <CheckCircle2 className="h-7 w-7 text-emerald-600" />
+              ) : (
+                <ShieldAlert className="h-7 w-7 text-red-600" />
+              )}
+            </div>
+            <h3 className="mt-3 text-base font-bold text-slate-900 dark:text-slate-100">
+              {clockResultPopup.title}
+            </h3>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              {clockResultPopup.message}
+            </p>
+            {(clockResultPopup.locationName || clockResultPopup.durationLabel) && (
+              <div className="mt-3 rounded-xl bg-slate-50 p-3 text-left text-xs text-slate-700 dark:bg-slate-800/60 dark:text-slate-200">
+                {clockResultPopup.locationName && (
+                  <p>
+                    Titik Lokasi: <strong>{clockResultPopup.locationName}</strong>
+                  </p>
+                )}
+                {clockResultPopup.distanceMeters !== null &&
+                  clockResultPopup.distanceMeters !== undefined && (
+                    <p>Jarak GPS: {clockResultPopup.distanceMeters} m</p>
+                  )}
+                {clockResultPopup.durationLabel && (
+                  <p>Durasi Shift: {clockResultPopup.durationLabel}</p>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setClockResultPopup(null)}
+              className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

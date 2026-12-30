@@ -51,11 +51,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,6 +72,7 @@ import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
 import kmpl.fnb1621.pos.core.designsystem.FnbTopAppBar
+import kmpl.fnb1621.pos.core.designsystem.currentFnbMetrics
 import kmpl.fnb1621.pos.core.location.rememberLocationPermissionRequester
 import kmpl.fnb1621.pos.core.util.formatIsoToWibDateTime
 import kmpl.fnb1621.pos.core.util.formatIsoToWibTime
@@ -87,8 +92,17 @@ fun AttendanceScreen(
     bottomBarClearance: Dp = 0.dp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var pendingClockActionAfterPermission by remember { mutableStateOf<String?>(null) }
     val requestLocationPermission = rememberLocationPermissionRequester { granted ->
         viewModel.onPermissionResult(granted)
+        val pending = pendingClockActionAfterPermission
+        pendingClockActionAfterPermission = null
+        if (granted) {
+            when (pending) {
+                "in" -> viewModel.submitClockIn()
+                "out" -> viewModel.submitClockOut()
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -327,8 +341,22 @@ fun AttendanceScreen(
                                 onRequestPermission = requestLocationPermission,
                                 onRefreshGps = viewModel::refreshGpsLocation,
                                 onNotesChanged = viewModel::onClockNotesChanged,
-                                onClockIn = viewModel::submitClockIn,
-                                onClockOut = viewModel::submitClockOut,
+                                onClockIn = {
+                                    if (!uiState.hasLocationPermission) {
+                                        pendingClockActionAfterPermission = "in"
+                                        requestLocationPermission()
+                                    } else {
+                                        viewModel.submitClockIn()
+                                    }
+                                },
+                                onClockOut = {
+                                    if (!uiState.hasLocationPermission) {
+                                        pendingClockActionAfterPermission = "out"
+                                        requestLocationPermission()
+                                    } else {
+                                        viewModel.submitClockOut()
+                                    }
+                                },
                             )
                         }
 
@@ -423,6 +451,18 @@ fun AttendanceScreen(
         }
     }
 
+    uiState.clockVerifyPrompt?.let { prompt ->
+        AttendanceLocationVerifyDialog(
+            prompt = prompt,
+            isRecheckingGps = uiState.isVerifyingPromptGps,
+            isSubmitting = uiState.isSubmittingClock,
+            hasActiveLocations = ws?.activeLocations?.isNotEmpty() == true,
+            onRecheckGps = viewModel::recheckPromptLocation,
+            onConfirm = viewModel::confirmPendingClockSubmission,
+            onDismiss = viewModel::dismissClockVerifyPrompt,
+        )
+    }
+
     uiState.feedbackPopup?.let { popup ->
         FnbActionFeedbackDialog(
             title = popup.title,
@@ -431,6 +471,181 @@ fun AttendanceScreen(
             detailLines = popup.detailLines,
             onDismiss = viewModel::dismissPopup,
         )
+    }
+}
+
+@Composable
+private fun AttendanceLocationVerifyDialog(
+    prompt: AttendanceClockVerifyPrompt,
+    isRecheckingGps: Boolean,
+    isSubmitting: Boolean,
+    hasActiveLocations: Boolean,
+    onRecheckGps: () -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val metrics = currentFnbMetrics()
+    val nearest = prompt.nearestMatch
+    val isTrusted = prompt.integrity.isTrusted
+    val isInsideRadius = isTrusted && nearest?.isWithinRadius == true
+    val actionTitle = if (prompt.isClockOut) "Absen Pulang" else "Absen Masuk"
+
+    val accent = when {
+        isInsideRadius -> FnbColors.SuccessGreen
+        !isTrusted -> FnbColors.DangerRed
+        else -> FnbColors.WarningAmber
+    }
+    val softBg = when {
+        isInsideRadius -> FnbColors.SoftGreenBg
+        !isTrusted -> FnbColors.SoftRedBg
+        else -> FnbColors.SoftAmberBg
+    }
+    val badgeText = when {
+        isInsideRadius -> "LOKASI SUDAH BETUL"
+        !isTrusted -> "GPS BELUM VALID"
+        !hasActiveLocations -> "BELUM ADA TITIK LOKASI"
+        else -> "DI LUAR RADIUS LOKASI"
+    }
+    val headlineQuestion = when {
+        isInsideRadius -> "Apakah lokasi $actionTitle Anda sudah betul?"
+        !isTrusted -> "Sinyal GPS belum terverifikasi untuk $actionTitle"
+        !hasActiveLocations -> "Owner belum menambahkan titik lokasi aktif"
+        else -> "Lokasi Anda belum berada di dalam radius $actionTitle"
+    }
+    val statusExplain = when {
+        isInsideRadius ->
+            "Anda berada di area ${nearest!!.location.name} (${formatDistanceLabelMeters(nearest.distanceMeters)} dari pusat radius, batas ${nearest.location.radiusMeters} m). Tekan tombol konfirmasi di bawah bila sudah sesuai."
+        !isTrusted ->
+            prompt.integrity.blockingReason ?: "Aktifkan GPS presisi tinggi dan coba cek ulang lokasi."
+        !hasActiveLocations ->
+            "Hubungi Owner untuk mendaftarkan lokasi & radius absensi cabang terlebih dahulu."
+        nearest != null ->
+            "Lokasi Anda saat ini berjarak ${formatDistanceLabelMeters(nearest.distanceMeters)} dari ${nearest.location.name} (maksimal ${nearest.location.radiusMeters} m). Bergeser ke area cabang lalu tekan Cek Ulang GPS."
+        else -> "Belum ada titik lokasi cabang yang cocok dengan posisi Anda."
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = FnbColors.SurfaceWhite,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(if (metrics.isSmallTablet) 16.dp else 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (metrics.isSmallTablet) 48.dp else 56.dp)
+                        .clip(CircleShape)
+                        .background(softBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isInsideRadius) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(if (metrics.isSmallTablet) 28.dp else 32.dp),
+                    )
+                }
+
+                FnbStatusBadge(
+                    text = badgeText,
+                    backgroundColor = softBg,
+                    textColor = accent,
+                )
+
+                Text(
+                    text = "Verifikasi Lokasi $actionTitle",
+                    fontSize = metrics.titleSp,
+                    fontWeight = FontWeight.Bold,
+                    color = FnbColors.TextPrimary,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = headlineQuestion,
+                    fontSize = metrics.bodySp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = FnbColors.TextPrimary,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = statusExplain,
+                    fontSize = metrics.captionSp,
+                    color = FnbColors.TextSecondary,
+                    textAlign = TextAlign.Center,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = FnbColors.SurfaceMuted,
+                    border = BorderStroke(1.dp, FnbColors.BorderSlate),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (prompt.isClockOut && !prompt.openSessionLocationName.isNullOrBlank()) {
+                            Text(
+                                text = "Sesi Masuk: ${formatIsoToWibTime(prompt.openSessionClockInAt)} di ${prompt.openSessionLocationName}",
+                                fontSize = metrics.captionSp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FnbColors.PrimaryBlue,
+                            )
+                        }
+                        if (nearest != null) {
+                            Text(
+                                text = "Titik Lokasi: ${nearest.location.name} (Jarak ${formatDistanceLabelMeters(nearest.distanceMeters)} / Radius ${nearest.location.radiusMeters} m)",
+                                fontSize = metrics.captionSp,
+                                fontWeight = FontWeight.Bold,
+                                color = FnbColors.TextPrimary,
+                            )
+                        }
+                        prompt.location?.let { loc ->
+                            Text(
+                                text = "Koordinat GPS: ${formatCoordinateSixDecimals(loc.latitude)}, ${formatCoordinateSixDecimals(loc.longitude)} (±${loc.accuracy.roundToInt()} m)",
+                                fontSize = metrics.captionSp,
+                                color = FnbColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                FnbOutlinedButton(
+                    text = if (isRecheckingGps) "Mengambil Ulang GPS..." else "Cek Ulang GPS",
+                    enabled = !isRecheckingGps && !isSubmitting,
+                    onClick = onRecheckGps,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FnbOutlinedButton(
+                        text = "Batal",
+                        enabled = !isSubmitting,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(0.9f),
+                    )
+                    FnbPrimaryButton(
+                        text = if (prompt.isClockOut) "Benar, Absen Pulang" else "Benar, Absen Masuk",
+                        onClick = onConfirm,
+                        enabled = isInsideRadius && !isRecheckingGps && !isSubmitting,
+                        loading = isSubmitting,
+                        containerColor = if (prompt.isClockOut) FnbColors.DangerRed else FnbColors.SuccessGreen,
+                        modifier = Modifier.weight(1.3f),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -918,29 +1133,31 @@ private fun ClockActionBentoCard(
 
                 if (openSession != null) {
                     FnbPrimaryButton(
-                        text = if (uiState.isSubmittingClock) {
-                            "Memverifikasi GPS..."
-                        } else {
-                            "Absen Pulang GPS"
+                        text = when {
+                            uiState.isSubmittingClock -> "Menyimpan Absen Pulang..."
+                            uiState.isVerifyingPromptGps -> "Memeriksa Lokasi GPS..."
+                            else -> "Absen Pulang GPS"
                         },
                         onClick = onClockOut,
-                        loading = uiState.isSubmittingClock,
-                        enabled = workspace.canClockAttendance && !uiState.isSubmittingClock,
+                        loading = uiState.isSubmittingClock || uiState.isVerifyingPromptGps,
+                        enabled = workspace.canClockAttendance &&
+                            !uiState.isSubmittingClock &&
+                            !uiState.isVerifyingPromptGps,
                         containerColor = FnbColors.DangerRed,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
                     FnbPrimaryButton(
-                        text = if (uiState.isSubmittingClock) {
-                            "Memverifikasi GPS..."
-                        } else {
-                            "Absen Masuk GPS"
+                        text = when {
+                            uiState.isSubmittingClock -> "Menyimpan Absen Masuk..."
+                            uiState.isVerifyingPromptGps -> "Memeriksa Lokasi GPS..."
+                            else -> "Absen Masuk GPS"
                         },
                         onClick = onClockIn,
-                        loading = uiState.isSubmittingClock,
+                        loading = uiState.isSubmittingClock || uiState.isVerifyingPromptGps,
                         enabled = workspace.canClockAttendance &&
-                            workspace.activeLocations.isNotEmpty() &&
-                            !uiState.isSubmittingClock,
+                            !uiState.isSubmittingClock &&
+                            !uiState.isVerifyingPromptGps,
                         containerColor = FnbColors.SuccessGreen,
                         modifier = Modifier.fillMaxWidth(),
                     )

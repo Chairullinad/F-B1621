@@ -112,7 +112,11 @@ fun StaffUserDto.toDomain() = StaffUser(
     assignedOutletId = assignedOutletId,
 )
 
-fun OutletOptionDto.toDomain() = OutletOption(id = id, name = name)
+fun OutletOptionDto.toDomain() = OutletOption(
+    id = id,
+    name = name,
+    logoUrl = logoUrl,
+)
 
 fun ModulePermissionsDto.toDomain() = ModulePermissions(
     canDashboardSummary = canDashboardSummary,
@@ -159,20 +163,26 @@ fun ActiveShiftBriefDto.toDomain() = ActiveShiftBrief(
     shiftOutCashierName = shiftOutCashierName,
 )
 
-fun DashboardSummaryResponseDto.toDomain() = DashboardSummary(
-    activeOutletId = activeOutletId,
-    activeOutletName = activeOutletName,
-    outlets = outlets.map { it.toDomain() },
-    startDateWib = filter.startDate,
-    endDateWib = filter.endDate,
-    periodLabel = filter.periodLabel,
-    totalSales = summary.totalSales,
-    totalTransactions = summary.totalTransactions,
-    totalProductsSold = summary.totalProductsSold,
-    pendingOrdersCount = summary.pendingOrdersCount,
-    activeShift = activeShift.toDomain(),
-    permissions = permissions.toDomain(),
-)
+fun DashboardSummaryResponseDto.toDomain(): DashboardSummary {
+    val domainOutlets = outlets.map { it.toDomain() }
+    val resolvedLogo = activeOutletLogoUrl
+        ?: domainOutlets.firstOrNull { it.id == activeOutletId }?.logoUrl
+    return DashboardSummary(
+        activeOutletId = activeOutletId,
+        activeOutletName = activeOutletName,
+        outlets = domainOutlets,
+        startDateWib = filter.startDate,
+        endDateWib = filter.endDate,
+        periodLabel = filter.periodLabel,
+        totalSales = summary.totalSales,
+        totalTransactions = summary.totalTransactions,
+        totalProductsSold = summary.totalProductsSold,
+        pendingOrdersCount = summary.pendingOrdersCount,
+        activeShift = activeShift.toDomain(),
+        permissions = permissions.toDomain(),
+        activeOutletLogoUrl = resolvedLogo,
+    )
+}
 
 fun PosOutletDto.toDomain() = PosOutletConfig(
     id = id,

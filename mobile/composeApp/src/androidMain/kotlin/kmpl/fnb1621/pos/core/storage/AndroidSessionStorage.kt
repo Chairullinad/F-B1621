@@ -41,6 +41,7 @@ private data class SerializedSession(
 private data class SerializedOutlet(
     val id: String,
     val name: String,
+    val logoUrl: String? = null,
 )
 
 @Serializable
@@ -74,7 +75,7 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
                 ),
                 activeOutletId = dto.activeOutletId,
                 activeOutletName = dto.activeOutletName,
-                outlets = dto.outlets.map { OutletOption(it.id, it.name) },
+                outlets = dto.outlets.map { OutletOption(it.id, it.name, it.logoUrl) },
                 permissions = ModulePermissions(
                     canDashboardSummary = dto.canDashboardSummary,
                     canPos = dto.canPos,
@@ -104,7 +105,7 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
             assignedOutletId = session.user.assignedOutletId,
             activeOutletId = session.activeOutletId,
             activeOutletName = session.activeOutletName,
-            outlets = session.outlets.map { SerializedOutlet(it.id, it.name) },
+            outlets = session.outlets.map { SerializedOutlet(it.id, it.name, it.logoUrl) },
             canDashboardSummary = session.permissions.canDashboardSummary,
             canPos = session.permissions.canPos,
             canHandover = session.permissions.canHandover,

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,16 +66,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import coil3.compose.SubcomposeAsyncImage
+import kmpl.fnb1621.pos.core.config.AppConfig
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbGroupTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbMessageBanner
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
+import kmpl.fnb1621.pos.core.designsystem.currentFnbMetrics
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
 import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.util.formatOutletDisplayName
 import kmpl.fnb1621.pos.core.util.formatRupiah
+import kmpl.fnb1621.pos.core.util.formatWibFullIndoDate
 import kmpl.fnb1621.pos.core.util.formatYmdToDisplayId
 import kmpl.fnb1621.pos.core.util.todayWibYmd
 import kmpl.fnb1621.pos.presentation.printer.PrinterSettingsDialog
@@ -130,6 +136,10 @@ fun DashboardScreen(
     val rawOutletName = summary?.activeOutletName ?: uiState.session?.activeOutletName ?: "1621 Group"
     val displayOutletName = remember(rawOutletName) { formatOutletDisplayName(rawOutletName) }
     val outlets = summary?.outlets ?: uiState.session?.outlets.orEmpty()
+    val activeOutletId = summary?.activeOutletId ?: uiState.session?.activeOutletId
+    val activeOutletLogoUrl = summary?.activeOutletLogoUrl
+        ?: outlets.firstOrNull { it.id == activeOutletId }?.logoUrl
+        ?: outlets.firstOrNull { it.name.equals(rawOutletName, ignoreCase = true) }?.logoUrl
     val pendingOrders = summary?.pendingOrdersCount ?: 0
 
     val bentoModules = remember(perms, pendingOrders) {
@@ -199,12 +209,26 @@ fun DashboardScreen(
             .background(FnbColors.PageBackground),
     ) {
         if (showTopBar) {
+            val todayYmd = remember { todayWibYmd() }
+            val isFiltered = uiState.startDateWib != todayYmd || uiState.endDateWib != todayYmd
+            val headerDateText = remember(uiState.startDateWib, uiState.endDateWib, todayYmd) {
+                if (!isFiltered) {
+                    formatWibFullIndoDate()
+                } else if (uiState.startDateWib == uiState.endDateWib) {
+                    formatYmdToDisplayId(uiState.startDateWib)
+                } else {
+                    "${formatYmdToDisplayId(uiState.startDateWib)} – ${formatYmdToDisplayId(uiState.endDateWib)}"
+                }
+            }
             FnbGroupTopBar(
                 outletName = rawOutletName,
                 isPrinterConnected = printerConnState is PrinterConnectionState.Connected,
                 staffName = uiState.session?.user?.fullName ?: "Staf",
                 onPrinterClick = { showPrinterModal = true },
                 onAccountClick = { viewModel.setShowAccountDialog(true) },
+                dateText = headerDateText,
+                onDateClick = { viewModel.setShowDateFilterDialog(true) },
+                isDateFiltered = isFiltered,
                 outlets = outlets,
                 onSelectOutlet = { outlet -> viewModel.selectOutlet(outlet, onOutletSwitched) },
                 isDarkMode = FnbColors.isDark,
@@ -219,54 +243,58 @@ fun DashboardScreen(
         }
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val isTablet = maxWidth >= 720.dp
+            val metrics = currentFnbMetrics()
+            val isTablet = maxWidth >= 700.dp
+            val hPad = if (isTablet) metrics.pagePadding else 14.dp
+            val blockGap = if (metrics.isSmallTablet) 10.dp else 14.dp
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = 16.dp + bottomBarClearance,
+                        start = hPad,
+                        end = hPad,
+                        top = if (metrics.isSmallTablet) 4.dp else 6.dp,
+                        bottom = 12.dp + bottomBarClearance,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (isTablet) 16.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(blockGap),
             ) {
                 // Baris KPI Atas (4 Kartu di Tablet / 2x2 di HP)
                 DashboardKpiStrip(
                     uiState = uiState,
                     isTablet = isTablet,
-                    onOpenDateFilter = { viewModel.setShowDateFilterDialog(true) },
                     onOpenShiftClosing = onOpenClosing,
                 )
 
-                // Area Bento Utama (Hero Navy + 4 Kartu Putih Modul)
+                // Area Bento Utama (Hero Navy + Kartu Putih Modul)
                 if (isTablet) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(blockGap),
                     ) {
                         HeroPosBentoCard(
                             outletName = displayOutletName,
+                            logoUrl = activeOutletLogoUrl,
                             canOpenPos = perms?.canPos != false,
                             onOpenPos = onOpenPos,
                             modifier = Modifier
-                                .weight(0.46f)
+                                .weight(if (metrics.isSmallTablet) 0.40f else 0.46f)
                                 .fillMaxHeight()
-                                .heightIn(min = 320.dp),
+                                .heightIn(min = if (metrics.isSmallTablet) 230.dp else 320.dp),
                         )
 
                         BentoModuleGrid(
                             modules = bentoModules,
-                            modifier = Modifier.weight(0.54f),
+                            modifier = Modifier.weight(if (metrics.isSmallTablet) 0.60f else 0.54f),
                         )
                     }
                 } else {
                     HeroPosBentoCard(
                         outletName = displayOutletName,
+                        logoUrl = activeOutletLogoUrl,
                         canOpenPos = perms?.canPos != false,
                         onOpenPos = onOpenPos,
                         modifier = Modifier
@@ -314,7 +342,6 @@ fun DashboardScreen(
 private fun DashboardKpiStrip(
     uiState: DashboardUiState,
     isTablet: Boolean,
-    onOpenDateFilter: () -> Unit,
     onOpenShiftClosing: () -> Unit,
 ) {
     val summary = uiState.summary
@@ -339,19 +366,16 @@ private fun DashboardKpiStrip(
             KpiMetricCard(
                 label = salesLabel,
                 value = salesValue,
-                onClick = onOpenDateFilter,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             KpiMetricCard(
                 label = "Transaksi",
                 value = txValue,
-                onClick = onOpenDateFilter,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             KpiMetricCard(
                 label = "Produk terjual",
                 value = prodValue,
-                onClick = onOpenDateFilter,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             ShiftStatusHeroStripCard(
@@ -371,13 +395,11 @@ private fun DashboardKpiStrip(
                 KpiMetricCard(
                     label = salesLabel,
                     value = salesValue,
-                    onClick = onOpenDateFilter,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 KpiMetricCard(
                     label = "Transaksi",
                     value = txValue,
-                    onClick = onOpenDateFilter,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
@@ -388,7 +410,6 @@ private fun DashboardKpiStrip(
                 KpiMetricCard(
                     label = "Produk terjual",
                     value = prodValue,
-                    onClick = onOpenDateFilter,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 ShiftStatusHeroStripCard(
@@ -407,32 +428,36 @@ private fun DashboardKpiStrip(
 private fun KpiMetricCard(
     label: String,
     value: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
         color = FnbColors.SurfaceWhite,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 14.dp else 18.dp),
         border = BorderStroke(1.dp, FnbColors.BorderSlate),
         shadowElevation = if (FnbColors.isDark) 0.dp else 1.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(if (metrics.isSmallTablet) 14.dp else 18.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(
+                horizontal = if (metrics.isSmallTablet) 11.dp else 16.dp,
+                vertical = if (metrics.isSmallTablet) 9.dp else 14.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 3.dp else 6.dp),
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = if (metrics.isSmallTablet) 10.5.sp else 12.sp,
                 color = FnbColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = value,
-                fontSize = 23.sp,
+                fontSize = if (metrics.isSmallTablet) 17.5.sp else 23.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = FnbColors.TextPrimary,
                 maxLines = 1,
@@ -450,35 +475,39 @@ private fun ShiftStatusHeroStripCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
         color = FnbColors.HeroNavy,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 14.dp else 18.dp),
         shadowElevation = 2.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(if (metrics.isSmallTablet) 14.dp else 18.dp))
             .clickable(onClick = onClick),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(
+                horizontal = if (metrics.isSmallTablet) 11.dp else 16.dp,
+                vertical = if (metrics.isSmallTablet) 9.dp else 14.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = if (hasDraft) "Draft shift aktif" else "Shift baru",
-                fontSize = 14.sp,
+                fontSize = if (metrics.isSmallTablet) 12.5.sp else 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = FnbColors.HeroNavyText,
                 maxLines = 1,
             )
             Text(
                 text = "Modal awal: ${formatRupiah(openingCash)}",
-                fontSize = 11.5.sp,
+                fontSize = if (metrics.isSmallTablet) 10.sp else 11.5.sp,
                 color = FnbColors.HeroNavyText.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "Kasir in: $cashierInName",
-                fontSize = 11.5.sp,
+                fontSize = if (metrics.isSmallTablet) 10.sp else 11.5.sp,
                 color = FnbColors.HeroNavyText.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -490,10 +519,12 @@ private fun ShiftStatusHeroStripCard(
 @Composable
 private fun HeroPosBentoCard(
     outletName: String,
+    logoUrl: String?,
     canOpenPos: Boolean,
     onOpenPos: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     val creamCircle = Color(0xFFFDF4E7)
     val navyColor = Color(0xFF081E52)
     val outletIcon = when {
@@ -501,69 +532,104 @@ private fun HeroPosBentoCard(
         outletName.contains("seiko", ignoreCase = true) -> Icons.Outlined.Restaurant
         else -> Icons.Outlined.LocalCafe
     }
+    val logoModel = remember(logoUrl) { AppConfig.resolveImageModel(logoUrl) }
 
     Surface(
         color = FnbColors.HeroNavy,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 18.dp else 24.dp),
         shadowElevation = 4.dp,
         modifier = modifier,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(if (metrics.isSmallTablet) 16.dp else 24.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Bagian Atas: Emblem Cabang + Nama Cabang + Sparkle Hias
+            // Bagian Atas: Logo Toko Cabang yang sudah diupload + Sparkle Hias
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier.size(72.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val r = size.minDimension * 0.42f
-                        drawCircle(color = creamCircle, radius = r)
-                        drawArc(
-                            color = creamCircle.copy(alpha = 0.72f),
-                            startAngle = -28f,
-                            sweepAngle = 218f,
-                            useCenter = false,
-                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                if (logoModel != null) {
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(if (metrics.isSmallTablet) 16.dp else 20.dp),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(if (metrics.isSmallTablet) 82.dp else 104.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(if (metrics.isSmallTablet) 8.dp else 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SubcomposeAsyncImage(
+                                model = logoModel,
+                                contentDescription = outletName,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                                error = {
+                                    Icon(
+                                        imageVector = outletIcon,
+                                        contentDescription = outletName,
+                                        tint = navyColor,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 12.dp else 16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier.size(if (metrics.isSmallTablet) 54.dp else 72.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val r = size.minDimension * 0.42f
+                                drawCircle(color = creamCircle, radius = r)
+                                drawArc(
+                                    color = creamCircle.copy(alpha = 0.72f),
+                                    startAngle = -28f,
+                                    sweepAngle = 218f,
+                                    useCenter = false,
+                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                            }
+                            Icon(
+                                imageVector = outletIcon,
+                                contentDescription = outletName,
+                                tint = navyColor,
+                                modifier = Modifier.size(if (metrics.isSmallTablet) 24.dp else 32.dp),
+                            )
+                        }
+                        val splitName = outletName.split(" ")
+                        val formattedDisplay = if (splitName.size >= 2) {
+                            "${splitName.first()}\n${splitName.drop(1).joinToString(" ")}"
+                        } else {
+                            outletName
+                        }
+                        Text(
+                            text = formattedDisplay,
+                            fontSize = if (metrics.isSmallTablet) 21.sp else 27.sp,
+                            lineHeight = if (metrics.isSmallTablet) 24.sp else 30.sp,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Medium,
+                            color = creamCircle,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Icon(
-                        imageVector = outletIcon,
-                        contentDescription = outletName,
-                        tint = navyColor,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    val splitName = outletName.split(" ")
-                    val formattedDisplay = if (splitName.size >= 2) {
-                        "${splitName.first()}\n${splitName.drop(1).joinToString(" ")}"
-                    } else {
-                        outletName
-                    }
-                    Text(
-                        text = formattedDisplay,
-                        fontSize = 27.sp,
-                        lineHeight = 30.sp,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Medium,
-                        color = creamCircle,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
 
                 // Bintang Sparkle 4-sudut dekoratif seperti di mockup
-                Canvas(modifier = Modifier.size(32.dp)) {
+                Canvas(modifier = Modifier.size(if (metrics.isSmallTablet) 24.dp else 32.dp)) {
                     val w = size.width
                     val h = size.height
                     val cx = w / 2f
@@ -580,13 +646,13 @@ private fun HeroPosBentoCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(if (metrics.isSmallTablet) 10.dp else 18.dp))
 
             // Bagian Bawah: Tagline + Tombol Pill Putih "Buka kasir"
-            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 10.dp else 18.dp)) {
                 Text(
                     text = "Pilih menu, open bill, bayar & cetak struk",
-                    fontSize = 14.sp,
+                    fontSize = metrics.bodySp,
                     color = FnbColors.HeroNavyText.copy(alpha = 0.88f),
                 )
 
@@ -598,18 +664,21 @@ private fun HeroPosBentoCard(
                             containerColor = creamCircle,
                             contentColor = navyColor,
                         ),
-                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = if (metrics.isSmallTablet) 16.dp else 22.dp,
+                            vertical = if (metrics.isSmallTablet) 8.dp else 12.dp,
+                        ),
+                        modifier = Modifier.heightIn(min = metrics.buttonMinHeight),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ShoppingCart,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(if (metrics.isSmallTablet) 16.dp else 18.dp),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Buka kasir",
-                            fontSize = 14.sp,
+                            fontSize = metrics.buttonFontSp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -624,17 +693,20 @@ private fun BentoModuleGrid(
     modules: List<BentoModuleItem>,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
+    val gap = if (metrics.isSmallTablet) 8.dp else 14.dp
+    val cardMinH = if (metrics.isSmallTablet) 108.dp else 152.dp
     val rows = modules.chunked(2)
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         rows.forEach { pair ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
                 pair.forEach { item ->
                     BentoModuleCard(
@@ -642,7 +714,7 @@ private fun BentoModuleGrid(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .heightIn(min = 152.dp),
+                            .heightIn(min = cardMinH),
                     )
                 }
                 if (pair.size == 1) {
@@ -658,19 +730,21 @@ private fun BentoModuleCard(
     item: BentoModuleItem,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
+    val corner = if (metrics.isSmallTablet) 16.dp else 22.dp
     Surface(
         color = FnbColors.SurfaceWhite,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(corner),
         border = BorderStroke(1.dp, FnbColors.BorderSlate),
         shadowElevation = if (FnbColors.isDark) 0.dp else 1.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(corner))
             .clickable(onClick = item.onClick),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(18.dp),
+                .padding(if (metrics.isSmallTablet) 12.dp else 18.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
@@ -680,8 +754,8 @@ private fun BentoModuleCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(if (metrics.isSmallTablet) 34.dp else 44.dp)
+                        .clip(RoundedCornerShape(if (metrics.isSmallTablet) 10.dp else 12.dp))
                         .background(FnbColors.WarmCreamTile),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -689,7 +763,7 @@ private fun BentoModuleCard(
                         imageVector = item.icon,
                         contentDescription = item.title,
                         tint = FnbColors.TextPrimary,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(if (metrics.isSmallTablet) 17.dp else 21.dp),
                     )
                 }
 
@@ -702,21 +776,21 @@ private fun BentoModuleCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(if (metrics.isSmallTablet) 8.dp else 14.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = item.title,
-                    fontSize = 14.sp,
+                    fontSize = if (metrics.isSmallTablet) 12.sp else 14.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.3.sp,
                     color = FnbColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = item.subtitle,
-                    fontSize = 12.sp,
+                    fontSize = metrics.captionSp,
                     color = FnbColors.TextSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

@@ -22,6 +22,7 @@ data class StaffUserDto(
 data class OutletOptionDto(
     val id: String,
     val name: String,
+    val logoUrl: String? = null,
 )
 
 @Serializable
@@ -47,6 +48,7 @@ data class LoginResponseDto(
     val user: StaffUserDto? = null,
     val activeOutletId: String = "",
     val activeOutletName: String = "",
+    val activeOutletLogoUrl: String? = null,
     val outlets: List<OutletOptionDto> = emptyList(),
     val permissions: ModulePermissionsDto = ModulePermissionsDto(),
 )
@@ -57,6 +59,7 @@ data class MeResponseDto(
     val user: StaffUserDto? = null,
     val activeOutletId: String = "",
     val activeOutletName: String = "",
+    val activeOutletLogoUrl: String? = null,
     val outlets: List<OutletOptionDto> = emptyList(),
     val permissions: ModulePermissionsDto = ModulePermissionsDto(),
 )
@@ -90,6 +93,7 @@ data class DashboardSummaryResponseDto(
     val ok: Boolean = false,
     val activeOutletId: String = "",
     val activeOutletName: String = "",
+    val activeOutletLogoUrl: String? = null,
     val outlets: List<OutletOptionDto> = emptyList(),
     val filter: DashboardFilterDto = DashboardFilterDto(),
     val summary: DashboardKpiDto = DashboardKpiDto(),

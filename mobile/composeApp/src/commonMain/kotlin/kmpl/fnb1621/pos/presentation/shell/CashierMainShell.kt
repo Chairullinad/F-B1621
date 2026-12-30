@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,8 +59,13 @@ import kmpl.fnb1621.pos.core.designsystem.FnbGlassNavItem
 import kmpl.fnb1621.pos.core.designsystem.FnbGroupTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
+import kmpl.fnb1621.pos.core.designsystem.LocalFnbMetrics
 import kmpl.fnb1621.pos.core.designsystem.ThemeController
+import kmpl.fnb1621.pos.core.designsystem.resolveFnbAdaptiveMetrics
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
+import kmpl.fnb1621.pos.core.util.formatWibFullIndoDate
+import kmpl.fnb1621.pos.core.util.formatYmdToDisplayId
+import kmpl.fnb1621.pos.core.util.todayWibYmd
 import kmpl.fnb1621.pos.domain.model.OpnamePhase
 import kmpl.fnb1621.pos.domain.model.StoredSession
 import kmpl.fnb1621.pos.domain.usecase.LogoutUseCase
@@ -209,14 +216,32 @@ fun CashierMainShell(
         )
     }
 
-    val bottomClearance = 104.dp
-
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(FnbColors.PageBackground),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        val adaptiveMetrics = resolveFnbAdaptiveMetrics(
+            widthDp = maxWidth.value,
+            heightDp = maxHeight.value,
+        )
+        val bottomClearance = adaptiveMetrics.bottomBarClearance
+
+        CompositionLocalProvider(LocalFnbMetrics provides adaptiveMetrics) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+            val todayWib = remember { todayWibYmd() }
+            val isDateFiltered = dashboardUiState.startDateWib != todayWib || dashboardUiState.endDateWib != todayWib
+            val headerDateText = remember(dashboardUiState.startDateWib, dashboardUiState.endDateWib, todayWib) {
+                if (!isDateFiltered) {
+                    formatWibFullIndoDate()
+                } else if (dashboardUiState.startDateWib == dashboardUiState.endDateWib) {
+                    formatYmdToDisplayId(dashboardUiState.startDateWib)
+                } else {
+                    "${formatYmdToDisplayId(dashboardUiState.startDateWib)} – ${formatYmdToDisplayId(dashboardUiState.endDateWib)}"
+                }
+            }
+            val canFilterDashboardDate = activeTab == CashierShellTab.DASHBOARD && !showAttendancePanel
             // Header Warm Cream / Dark Slate dengan logo 1621 Group, cabang, tanggal WIB & pill menu
             FnbGroupTopBar(
                 outletName = outletName,
@@ -224,6 +249,13 @@ fun CashierMainShell(
                 staffName = staffName,
                 onPrinterClick = { showPrinterDialog = true },
                 onAccountClick = { showAccountDialog = true },
+                dateText = headerDateText,
+                onDateClick = if (canFilterDashboardDate) {
+                    { dashboardViewModel.setShowDateFilterDialog(true) }
+                } else {
+                    null
+                },
+                isDateFiltered = canFilterDashboardDate && isDateFiltered,
                 outlets = outlets,
                 onSelectOutlet = { opt ->
                     scope.launch {
@@ -380,6 +412,8 @@ fun CashierMainShell(
             },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+            }
+        }
     }
 
     if (showPrinterDialog) {

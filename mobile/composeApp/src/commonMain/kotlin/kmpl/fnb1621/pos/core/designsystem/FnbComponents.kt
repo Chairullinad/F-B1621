@@ -31,12 +31,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -147,30 +151,34 @@ fun FnbPrimaryButton(
     loading: Boolean = false,
     containerColor: Color = FnbColors.PrimaryBlue,
 ) {
+    val metrics = currentFnbMetrics()
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = metrics.buttonMinHeight),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 10.dp else 12.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = Color.White,
             disabledContainerColor = FnbColors.BorderSlate,
             disabledContentColor = FnbColors.TextMuted,
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (metrics.isSmallTablet) 12.dp else 18.dp,
+            vertical = if (metrics.isSmallTablet) 8.dp else 12.dp,
+        ),
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(if (metrics.isSmallTablet) 15.dp else 18.dp),
                 strokeWidth = 2.dp,
                 color = Color.White,
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = text,
-            fontSize = 14.sp,
+            fontSize = metrics.buttonFontSp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -186,11 +194,12 @@ fun FnbOutlinedButton(
     enabled: Boolean = true,
     accentColor: Color = FnbColors.PrimaryBlue,
 ) {
+    val metrics = currentFnbMetrics()
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = metrics.buttonMinHeight),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 10.dp else 12.dp),
         border = BorderStroke(
             width = 1.dp,
             color = if (enabled) accentColor else FnbColors.BorderSlate,
@@ -199,15 +208,84 @@ fun FnbOutlinedButton(
             contentColor = accentColor,
             disabledContentColor = FnbColors.TextMuted,
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (metrics.isSmallTablet) 10.dp else 16.dp,
+            vertical = if (metrics.isSmallTablet) 8.dp else 12.dp,
+        ),
     ) {
         Text(
             text = text,
-            fontSize = 14.sp,
+            fontSize = metrics.buttonFontSp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+fun FnbCompactTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    singleLine: Boolean = true,
+) {
+    val metrics = currentFnbMetrics()
+    Surface(
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 10.dp else 12.dp),
+        color = FnbColors.SurfaceWhite,
+        border = BorderStroke(1.dp, FnbColors.BorderSlate),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = metrics.fieldMinHeight),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (metrics.isSmallTablet) 10.dp else 12.dp,
+                    vertical = if (metrics.isSmallTablet) 8.dp else 11.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = FnbColors.PrimaryBlue,
+                    modifier = Modifier.size(if (metrics.isSmallTablet) 17.dp else 20.dp),
+                )
+            }
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        fontSize = metrics.bodySp,
+                        color = FnbColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = singleLine,
+                    textStyle = TextStyle(
+                        fontSize = metrics.bodySp,
+                        color = FnbColors.TextPrimary,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    cursorBrush = SolidColor(FnbColors.PrimaryBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 
@@ -305,6 +383,7 @@ fun FnbGlassBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val capsuleShape = RoundedCornerShape(999.dp)
+    val metrics = currentFnbMetrics()
     val isDark = FnbColors.isDark
     val barBg = if (isDark) Color(0xFF13203B) else FnbColors.HeroNavy
     val activePillBg = if (isDark) Color(0xFFFDF4E7) else Color.White
@@ -325,7 +404,7 @@ fun FnbGlassBottomBar(
                 ),
             )
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = metrics.bottomBarVerticalPadding),
         contentAlignment = Alignment.Center,
     ) {
         val isWideTabletBar = maxWidth >= 560.dp
@@ -336,14 +415,20 @@ fun FnbGlassBottomBar(
             border = BorderStroke(1.dp, barBorderColor),
             shadowElevation = 14.dp,
             modifier = Modifier.then(
-                if (isWideTabletBar) Modifier.widthIn(max = 680.dp).fillMaxWidth()
-                else Modifier.fillMaxWidth(),
+                if (isWideTabletBar) {
+                    Modifier.widthIn(max = if (metrics.isSmallTablet) 600.dp else 680.dp).fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth()
+                },
             ),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isWideTabletBar) 8.dp else 6.dp, vertical = 6.dp),
+                    .padding(
+                        horizontal = if (isWideTabletBar) 6.dp else 5.dp,
+                        vertical = if (metrics.isSmallTablet) 4.dp else 6.dp,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(if (isWideTabletBar) 6.dp else 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -370,7 +455,7 @@ fun FnbGlassBottomBar(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = if (isWideTabletBar) 44.dp else 52.dp)
+                            .heightIn(min = metrics.bottomBarPillMinHeight)
                             .clip(pillShape)
                             .background(pillColor, pillShape)
                             .clickable(
@@ -378,15 +463,15 @@ fun FnbGlassBottomBar(
                                 indication = null,
                             ) { onSelect(item.key) }
                             .padding(
-                                horizontal = if (isWideTabletBar) 8.dp else 2.dp,
-                                vertical = if (isWideTabletBar) 8.dp else 6.dp,
+                                horizontal = if (isWideTabletBar) (if (metrics.isSmallTablet) 6.dp else 8.dp) else 2.dp,
+                                vertical = if (isWideTabletBar) (if (metrics.isSmallTablet) 6.dp else 8.dp) else 6.dp,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isWideTabletBar) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 4.dp else 6.dp),
                             ) {
                                 Box(contentAlignment = Alignment.TopEnd) {
                                     Icon(
@@ -394,7 +479,7 @@ fun FnbGlassBottomBar(
                                         contentDescription = item.label,
                                         tint = contentColor,
                                         modifier = Modifier
-                                            .size(18.dp)
+                                            .size(if (metrics.isSmallTablet) 16.dp else 18.dp)
                                             .scale(iconScale),
                                     )
                                     if (item.badgeCount > 0) {
@@ -406,7 +491,7 @@ fun FnbGlassBottomBar(
                                 }
                                 Text(
                                     text = item.label,
-                                    fontSize = 13.sp,
+                                    fontSize = if (metrics.isSmallTablet) 11.5.sp else 13.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = contentColor,
                                     maxLines = 1,
@@ -488,6 +573,7 @@ fun FnbThemeToggleButton(
     fullPillLabel: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
         shape = CircleShape,
         color = if (isDarkMode) FnbColors.SurfaceMuted else FnbColors.SurfaceWhite,
@@ -497,14 +583,14 @@ fun FnbThemeToggleButton(
         ),
         shadowElevation = if (isDarkMode) 0.dp else 1.dp,
         modifier = modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = if (metrics.isSmallTablet) 32.dp else 38.dp)
             .clip(CircleShape)
             .clickable(onClick = onToggle),
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (compact) 10.dp else 14.dp,
-                vertical = 8.dp,
+                horizontal = if (compact) 10.dp else (if (metrics.isSmallTablet) 11.dp else 14.dp),
+                vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -514,7 +600,7 @@ fun FnbThemeToggleButton(
                     imageVector = if (isDarkMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                     contentDescription = if (isDarkMode) "Mode terang" else "Mode gelap",
                     tint = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextPrimary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(if (metrics.isSmallTablet) 14.dp else 16.dp),
                 )
             }
             if (!compact) {
@@ -524,7 +610,7 @@ fun FnbThemeToggleButton(
                     } else {
                         if (isDarkMode) "Terang" else "Gelap"
                     },
-                    fontSize = 12.sp,
+                    fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = FnbColors.TextPrimary,
                 )
@@ -545,11 +631,14 @@ fun FnbGroupTopBar(
     onPrinterClick: () -> Unit,
     onAccountClick: () -> Unit,
     dateText: String = remember { formatWibFullIndoDate() },
+    onDateClick: (() -> Unit)? = null,
+    isDateFiltered: Boolean = false,
     outlets: List<OutletOption> = emptyList(),
     onSelectOutlet: ((OutletOption) -> Unit)? = null,
     isDarkMode: Boolean = FnbColors.isDark,
     onToggleTheme: (() -> Unit)? = null,
 ) {
+    val metrics = currentFnbMetrics()
     val displayOutlet = remember(outletName) { formatOutletDisplayName(outletName) }
     var outletMenuOpen by remember { mutableStateOf(false) }
     val canSwitchOutlet = outlets.size > 1 && onSelectOutlet != null
@@ -559,9 +648,12 @@ fun FnbGroupTopBar(
             .fillMaxWidth()
             .background(FnbColors.PageBackground)
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                horizontal = metrics.topBarHorizontalPadding,
+                vertical = metrics.topBarVerticalPadding,
+            ),
     ) {
-        val isTabletHeader = maxWidth >= 660.dp
+        val isTabletHeader = maxWidth >= 640.dp
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -577,60 +669,113 @@ fun FnbGroupTopBar(
                     contentDescription = "1621 Group",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .height(if (isTabletHeader) 32.dp else 28.dp)
-                        .width(if (isTabletHeader) 86.dp else 72.dp),
+                        .height(metrics.topBarLogoHeight)
+                        .width(metrics.topBarLogoWidth),
                 )
-                Spacer(modifier = Modifier.width(if (isTabletHeader) 12.dp else 8.dp))
+                Spacer(modifier = Modifier.width(if (isTabletHeader) (if (metrics.isSmallTablet) 8.dp else 12.dp) else 8.dp))
 
                 Box {
                     if (isTabletHeader) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .then(
-                                    if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
-                                    else Modifier,
-                                )
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 6.dp else 10.dp),
                         ) {
-                            Text(
-                                text = displayOutlet,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FnbColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (canSwitchOutlet) {
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Ganti Outlet",
-                                    tint = FnbColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(
+                                        if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
+                                        else Modifier,
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = displayOutlet,
+                                    fontSize = metrics.topBarTitleSp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = FnbColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (canSwitchOutlet) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Ganti Outlet",
+                                        tint = FnbColors.TextSecondary,
+                                        modifier = Modifier.size(if (metrics.isSmallTablet) 16.dp else 18.dp),
+                                    )
+                                }
+                            }
+
+                            if (onDateClick != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isDateFiltered) FnbColors.SoftBlueTint else FnbColors.SurfaceWhite,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isDateFiltered) FnbColors.PrimaryBlue.copy(alpha = 0.5f) else FnbColors.BorderSlate,
+                                    ),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onDateClick),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = if (metrics.isSmallTablet) 9.dp else 12.dp,
+                                            vertical = if (metrics.isSmallTablet) 5.dp else 6.dp,
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CalendarMonth,
+                                            contentDescription = "Filter Tanggal",
+                                            tint = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                            modifier = Modifier.size(if (metrics.isSmallTablet) 13.dp else 14.dp),
+                                        )
+                                        Text(
+                                            text = dateText,
+                                            fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
+                                            fontWeight = if (isDateFiltered) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            tint = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = dateText,
+                                    fontSize = if (metrics.isSmallTablet) 11.sp else 12.5.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = FnbColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(
-                                text = dateText,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = FnbColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     } else {
                         Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
-                                    else Modifier,
-                                )
-                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
+                                        else Modifier,
+                                    )
+                                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                            ) {
                                 Text(
                                     text = displayOutlet,
                                     fontSize = 15.sp,
@@ -648,13 +793,46 @@ fun FnbGroupTopBar(
                                     )
                                 }
                             }
-                            Text(
-                                text = dateText,
-                                fontSize = 10.5.sp,
-                                color = FnbColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (onDateClick != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onDateClick)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CalendarMonth,
+                                        contentDescription = "Filter Tanggal",
+                                        tint = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = dateText,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (isDateFiltered) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = if (isDateFiltered) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = dateText,
+                                    fontSize = 10.5.sp,
+                                    color = FnbColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 2.dp),
+                                )
+                            }
                         }
                     }
 
@@ -708,14 +886,14 @@ fun FnbGroupTopBar(
                     ),
                     shadowElevation = if (isDarkMode) 0.dp else 1.dp,
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = if (metrics.isSmallTablet) 32.dp else 38.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onPrinterClick),
                 ) {
                     Row(
                         modifier = Modifier.padding(
-                            horizontal = if (isTabletHeader) 14.dp else 10.dp,
-                            vertical = 8.dp,
+                            horizontal = if (isTabletHeader) (if (metrics.isSmallTablet) 11.dp else 14.dp) else 10.dp,
+                            vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
                         ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -729,13 +907,13 @@ fun FnbGroupTopBar(
                                 },
                                 contentDescription = "Printer",
                                 tint = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.TextPrimary,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(if (metrics.isSmallTablet) 14.dp else 16.dp),
                             )
                         }
                         if (isTabletHeader || isPrinterConnected) {
                             Text(
                                 text = if (isPrinterConnected) "BT Siap" else "Printer",
-                                fontSize = 12.sp,
+                                fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.TextPrimary,
                             )
@@ -748,14 +926,14 @@ fun FnbGroupTopBar(
                     color = FnbColors.HeroNavy,
                     shadowElevation = 2.dp,
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = if (metrics.isSmallTablet) 32.dp else 38.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onAccountClick),
                 ) {
                     Row(
                         modifier = Modifier.padding(
-                            horizontal = if (isTabletHeader) 16.dp else 12.dp,
-                            vertical = 8.dp,
+                            horizontal = if (isTabletHeader) (if (metrics.isSmallTablet) 12.dp else 16.dp) else 12.dp,
+                            vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
                         ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -770,7 +948,7 @@ fun FnbGroupTopBar(
                         }
                         Text(
                             text = staffName.split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "Akun",
-                            fontSize = 12.sp,
+                            fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,

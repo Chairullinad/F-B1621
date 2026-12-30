@@ -121,6 +121,7 @@ export async function POST(request: NextRequest) {
     outlets.find((o) => o.id === assignedOutletId) ?? outlets[0];
   const activeOutletId = defaultOutlet?.id ?? assignedOutletId;
   const activeOutletName = defaultOutlet?.name ?? "1621 GROUP";
+  const activeOutletLogoUrl = defaultOutlet?.logoUrl ?? null;
   const permissions = buildMobileModulePermissions({ role, customPermissions });
 
   await admin.from("audit_logs").insert({
@@ -159,6 +160,7 @@ export async function POST(request: NextRequest) {
     },
     activeOutletId,
     activeOutletName,
+    activeOutletLogoUrl,
     outlets,
     permissions,
   });

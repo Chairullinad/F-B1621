@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,11 +75,14 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
 import kmpl.fnb1621.pos.core.config.AppConfig
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
+import kmpl.fnb1621.pos.core.designsystem.FnbCompactTextField
 import kmpl.fnb1621.pos.core.designsystem.FnbMessageBanner
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
 import kmpl.fnb1621.pos.core.designsystem.FnbTopAppBar
+import kmpl.fnb1621.pos.core.designsystem.currentFnbMetrics
+import kmpl.fnb1621.pos.core.designsystem.resolveFnbAdaptiveMetrics
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.util.formatIsoToWibTime
 import kmpl.fnb1621.pos.core.util.formatRupiah
@@ -191,31 +195,35 @@ fun PosScreen(
         }
 
         uiState.appendTarget?.let { target ->
+            val metrics = currentFnbMetrics()
             Surface(
                 color = FnbColors.SoftBlueTint,
                 border = BorderStroke(1.dp, FnbColors.PrimaryBlue.copy(alpha = 0.45f)),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = metrics.pagePadding, vertical = if (metrics.isSmallTablet) 3.dp else 6.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = metrics.cardPadding,
+                            vertical = if (metrics.isSmallTablet) 6.dp else 10.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Tambah Item Open Bill #${target.orderNo}",
-                            fontSize = 13.sp,
+                            fontSize = metrics.bodySp,
                             fontWeight = FontWeight.Bold,
                             color = FnbColors.PrimaryBlueDark,
                         )
                         Text(
                             text = "${target.destinationLabel} · Total saat ini ${formatRupiah(target.existingTotal)}",
-                            fontSize = 11.5.sp,
+                            fontSize = metrics.captionSp,
                             color = FnbColors.TextSecondary,
                         )
                     }
@@ -231,31 +239,35 @@ fun PosScreen(
         }
 
         if (uiState.catalog != null && !uiState.catalog!!.outlet.isShiftOpen) {
+            val metrics = currentFnbMetrics()
             Surface(
                 color = FnbColors.SoftAmberBg,
                 border = BorderStroke(1.dp, FnbColors.WarningAmber.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = metrics.pagePadding, vertical = if (metrics.isSmallTablet) 3.dp else 6.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = metrics.cardPadding,
+                            vertical = if (metrics.isSmallTablet) 6.dp else 10.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Shift Kasir Ditutup",
-                            fontSize = 13.sp,
+                            fontSize = metrics.bodySp,
                             fontWeight = FontWeight.Bold,
                             color = FnbColors.TextPrimary,
                         )
                         Text(
                             text = "Input Kas Awal untuk membuka shift & mengaktifkan pesanan / Open Bill.",
-                            fontSize = 12.sp,
+                            fontSize = metrics.captionSp,
                             color = FnbColors.TextSecondary,
                         )
                     }
@@ -267,11 +279,14 @@ fun PosScreen(
                             contentColor = Color.White,
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(
+                            horizontal = if (metrics.isSmallTablet) 10.dp else 14.dp,
+                            vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
+                        ),
                     ) {
                         Text(
                             text = "Buka Shift",
-                            fontSize = 12.sp,
+                            fontSize = metrics.captionSp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -295,8 +310,16 @@ fun PosScreen(
             }
         } else {
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val isTablet = maxWidth >= 720.dp
+                val metrics = currentFnbMetrics().let { current ->
+                    if (current.screenWidthDp == 1024 && current.screenHeightDp == 720 && (maxWidth.value.toInt() != 1024 || maxHeight.value.toInt() != 720)) {
+                        resolveFnbAdaptiveMetrics(maxWidth.value, maxHeight.value)
+                    } else {
+                        current
+                    }
+                }
+                val isTablet = maxWidth >= 700.dp
                 val checkoutTarget = uiState.checkoutTarget
+                val effectiveBottomClearance = if (bottomBarClearance > 0.dp) bottomBarClearance else metrics.bottomBarClearance
 
                 if (checkoutTarget != null) {
                     CheckoutStepScreen(
@@ -304,7 +327,7 @@ fun PosScreen(
                         uiState = uiState,
                         target = checkoutTarget,
                         enteredAmount = viewModel.resolveEnteredAmountReceived(checkoutTarget.breakdown.total),
-                        bottomBarClearance = bottomBarClearance,
+                        bottomBarClearance = effectiveBottomClearance,
                         onOpenDiscount = { viewModel.setShowDiscountDialog(true) },
                         onSelectPreset = viewModel::selectQuickPayment,
                         onCustomCashChanged = viewModel::updateCustomCashInput,
@@ -313,19 +336,24 @@ fun PosScreen(
                         onProcessPayment = viewModel::processCheckoutPayment,
                     )
                 } else if (isTablet) {
-                    // Tablet Split-Screen ala Drive tablet-kasir/01.png (Kiri Grid Menu, Kanan Keranjang / Pesanan)
+                    // Tablet Split-Screen: 1 baris kontrol di panel kanan + seluruh keranjang & tombol aksi ikut scroll
                     var rightPanelMode by remember { mutableStateOf("cart") }
+                    val leftWeight = if (metrics.isSmallTablet) 0.53f else 0.58f
+                    val rightWeight = 1f - leftWeight
+                    val catalogPadding = if (metrics.isSmallTablet) 8.dp else 12.dp
+                    val gridGap = if (metrics.isSmallTablet) 7.dp else 10.dp
+
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Column(
                             modifier = Modifier
-                                .weight(0.58f)
+                                .weight(leftWeight)
                                 .fillMaxHeight()
                                 .background(FnbColors.SurfaceWhite)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(catalogPadding),
+                            verticalArrangement = Arrangement.spacedBy(gridGap),
                         ) {
                             CatalogFilterHeader(
                                 uiState = uiState,
@@ -333,10 +361,10 @@ fun PosScreen(
                                 onSelectCategory = viewModel::selectCategory,
                             )
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 126.dp),
-                                contentPadding = PaddingValues(bottom = bottomBarClearance),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                columns = GridCells.Adaptive(minSize = metrics.productGridMinSize),
+                                contentPadding = PaddingValues(bottom = effectiveBottomClearance),
+                                verticalArrangement = Arrangement.spacedBy(gridGap),
+                                horizontalArrangement = Arrangement.spacedBy(gridGap),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 items(filteredProducts, key = { it.id }) { prod ->
@@ -352,35 +380,68 @@ fun PosScreen(
                             color = FnbColors.SurfaceWhite,
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .weight(0.42f)
+                                .weight(rightWeight)
                                 .fillMaxHeight(),
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
+                                // 1 Baris Tunggal: Keranjang | Pesanan | Dine in | Takeaway
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        .padding(
+                                            horizontal = if (metrics.isSmallTablet) 6.dp else 8.dp,
+                                            vertical = if (metrics.isSmallTablet) 6.dp else 8.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 4.dp else 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     ModeSwitchChip(
                                         label = "Keranjang (${uiState.cartItems.sumOf { it.qty }})",
                                         selected = rightPanelMode == "cart",
                                         onClick = { rightPanelMode = "cart" },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.weight(1.12f),
                                     )
                                     ModeSwitchChip(
                                         label = "Pesanan (${uiState.pendingOrders.size})",
                                         selected = rightPanelMode == "orders",
                                         onClick = { rightPanelMode = "orders" },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.weight(1.02f),
                                     )
+                                    if (uiState.appendTarget == null) {
+                                        OrderTypePillChip(
+                                            label = if (uiState.orderType == OrderType.DINE_IN) {
+                                                uiState.selectedTable?.name ?: "Dine in"
+                                            } else {
+                                                "Dine in"
+                                            },
+                                            selected = uiState.orderType == OrderType.DINE_IN,
+                                            showDropdownArrow = true,
+                                            onClick = {
+                                                rightPanelMode = "cart"
+                                                viewModel.setOrderType(OrderType.DINE_IN)
+                                                viewModel.setShowTablePicker(true)
+                                            },
+                                            modifier = Modifier.weight(0.96f),
+                                        )
+                                        OrderTypePillChip(
+                                            label = "Takeaway",
+                                            selected = uiState.orderType == OrderType.TAKEAWAY,
+                                            showDropdownArrow = false,
+                                            onClick = {
+                                                rightPanelMode = "cart"
+                                                viewModel.setOrderType(OrderType.TAKEAWAY)
+                                            },
+                                            modifier = Modifier.weight(0.90f),
+                                        )
+                                    }
                                 }
                                 HorizontalDivider(color = FnbColors.DividerSlate)
 
                                 if (rightPanelMode == "cart") {
                                     CartPanelContent(
                                         uiState = uiState,
-                                        bottomBarClearance = bottomBarClearance,
+                                        bottomBarClearance = effectiveBottomClearance,
+                                        showInlineOrderTypeRow = false,
                                         onOrderTypeChange = viewModel::setOrderType,
                                         onOpenTablePicker = { viewModel.setShowTablePicker(true) },
                                         onCustomerNameChange = viewModel::updateCustomerName,
@@ -396,6 +457,7 @@ fun PosScreen(
                                     OrdersQueueListContent(
                                         pendingOrders = uiState.pendingOrders,
                                         recentOrders = uiState.recentOrders,
+                                        bottomBarClearance = effectiveBottomClearance,
                                         onPayOrder = viewModel::openCheckoutFromPendingOrder,
                                         onViewReceipt = viewModel::openOrderReceiptPreview,
                                     )
@@ -507,7 +569,8 @@ fun PosScreen(
                                 Surface(color = FnbColors.SurfaceWhite, modifier = Modifier.fillMaxSize()) {
                                     CartPanelContent(
                                         uiState = uiState,
-                                        bottomBarClearance = bottomBarClearance,
+                                        bottomBarClearance = effectiveBottomClearance,
+                                        showInlineOrderTypeRow = true,
                                         onOrderTypeChange = viewModel::setOrderType,
                                         onOpenTablePicker = { viewModel.setShowTablePicker(true) },
                                         onCustomerNameChange = viewModel::updateCustomerName,
@@ -526,6 +589,7 @@ fun PosScreen(
                                     OrdersQueueListContent(
                                         pendingOrders = uiState.pendingOrders,
                                         recentOrders = uiState.recentOrders,
+                                        bottomBarClearance = effectiveBottomClearance,
                                         onPayOrder = viewModel::openCheckoutFromPendingOrder,
                                         onViewReceipt = viewModel::openOrderReceiptPreview,
                                     )
@@ -619,23 +683,83 @@ private fun ModeSwitchChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 8.dp else 10.dp),
         color = if (selected) FnbColors.PrimaryBlue else FnbColors.SoftBlueTint,
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier
+            .heightIn(min = metrics.compactControlHeight)
+            .clip(RoundedCornerShape(if (metrics.isSmallTablet) 8.dp else 10.dp))
+            .clickable(onClick = onClick),
     ) {
         Box(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            modifier = Modifier.padding(
+                vertical = if (metrics.isSmallTablet) 6.dp else 9.dp,
+                horizontal = if (metrics.isSmallTablet) 5.dp else 8.dp,
+            ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = if (metrics.isSmallTablet) 10.5.sp else 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) Color.White else FnbColors.PrimaryBlue,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
+        }
+    }
+}
+
+@Composable
+private fun OrderTypePillChip(
+    label: String,
+    selected: Boolean,
+    showDropdownArrow: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val metrics = currentFnbMetrics()
+    val shape = RoundedCornerShape(if (metrics.isSmallTablet) 8.dp else 10.dp)
+    Surface(
+        shape = shape,
+        color = if (selected) FnbColors.SoftBlueTint else FnbColors.SurfaceMuted,
+        border = BorderStroke(
+            width = if (selected) 1.2.dp else 1.dp,
+            color = if (selected) FnbColors.PrimaryBlue else FnbColors.BorderSlate,
+        ),
+        modifier = modifier
+            .heightIn(min = metrics.compactControlHeight)
+            .clip(shape)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (metrics.isSmallTablet) 5.dp else 8.dp,
+                vertical = if (metrics.isSmallTablet) 6.dp else 9.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = label,
+                fontSize = if (metrics.isSmallTablet) 10.5.sp else 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) FnbColors.PrimaryBlue else FnbColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                modifier = if (showDropdownArrow) Modifier.weight(1f, fill = false) else Modifier,
+            )
+            if (showDropdownArrow) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = if (selected) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                    modifier = Modifier.size(if (metrics.isSmallTablet) 13.dp else 15.dp),
+                )
+            }
         }
     }
 }
@@ -646,43 +770,54 @@ private fun CatalogFilterHeader(
     onSearchChanged: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+    val metrics = currentFnbMetrics()
+    val chipTextSize = if (metrics.isSmallTablet) 11.sp else 12.5.sp
+    Column(verticalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 5.dp else 8.dp)) {
+        FnbCompactTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text("Cari nama menu...") },
-            leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null, tint = FnbColors.PrimaryBlue)
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = "Cari nama menu...",
+            leadingIcon = Icons.Default.Search,
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 6.dp else 8.dp),
         ) {
             FilterChip(
                 selected = uiState.selectedCategoryId == "all",
                 onClick = { onSelectCategory("all") },
-                label = { Text("Semua") },
+                label = {
+                    Text(
+                        text = "Semua",
+                        fontSize = chipTextSize,
+                        maxLines = 1,
+                    )
+                },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = FnbColors.PrimaryBlue,
                     selectedLabelColor = Color.White,
                 ),
+                modifier = Modifier.height(metrics.compactControlHeight),
             )
             uiState.catalog?.categories.orEmpty().forEach { cat ->
                 FilterChip(
                     selected = uiState.selectedCategoryId == cat.id,
                     onClick = { onSelectCategory(cat.id) },
-                    label = { Text(cat.name) },
+                    label = {
+                        Text(
+                            text = cat.name,
+                            fontSize = chipTextSize,
+                            maxLines = 1,
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = FnbColors.PrimaryBlue,
                         selectedLabelColor = Color.White,
                     ),
+                    modifier = Modifier.height(metrics.compactControlHeight),
                 )
             }
         }
@@ -740,8 +875,9 @@ private fun TabletProductCard(
     product: MenuProduct,
     onClick: () -> Unit,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 10.dp else 12.dp),
         color = FnbColors.SurfaceWhite,
         border = BorderStroke(1.dp, FnbColors.BorderSlate),
         modifier = Modifier.clickable(onClick = onClick),
@@ -752,12 +888,12 @@ private fun TabletProductCard(
                 name = product.name,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp),
+                    .height(metrics.productThumbHeight),
             )
-            Column(modifier = Modifier.padding(8.dp)) {
+            Column(modifier = Modifier.padding(if (metrics.isSmallTablet) 6.dp else 8.dp)) {
                 Text(
                     text = product.name,
-                    fontSize = 12.sp,
+                    fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (product.isAvailable) FnbColors.TextPrimary else FnbColors.TextMuted,
                     maxLines = 1,
@@ -765,7 +901,7 @@ private fun TabletProductCard(
                 )
                 Text(
                     text = if (product.isAvailable) formatRupiah(product.price) else "Habis",
-                    fontSize = 12.sp,
+                    fontSize = if (metrics.isSmallTablet) 11.sp else 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (product.isAvailable) FnbColors.PrimaryBlue else FnbColors.DangerRed,
                 )
@@ -780,16 +916,16 @@ private fun ProductThumbnail(
     name: String,
     modifier: Modifier = Modifier,
 ) {
-    val resolvedUrl = remember(imageUrl) { AppConfig.resolveMediaUrl(imageUrl) }
+    val resolvedModel = remember(imageUrl) { AppConfig.resolveImageModel(imageUrl) }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(FnbColors.SoftBlueTint),
         contentAlignment = Alignment.Center,
     ) {
-        if (resolvedUrl != null) {
+        if (resolvedModel != null) {
             SubcomposeAsyncImage(
-                model = resolvedUrl,
+                model = resolvedModel,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -817,6 +953,7 @@ private fun ProductThumbnail(
 private fun CartPanelContent(
     uiState: PosUiState,
     bottomBarClearance: Dp,
+    showInlineOrderTypeRow: Boolean = true,
     onOrderTypeChange: (OrderType) -> Unit,
     onOpenTablePicker: () -> Unit,
     onCustomerNameChange: (String) -> Unit,
@@ -828,150 +965,133 @@ private fun CartPanelContent(
     onCancelAppendOpenBill: () -> Unit,
     onClear: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp + bottomBarClearance),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val metrics = currentFnbMetrics()
+    val horizontalPad = if (metrics.isSmallTablet) 8.dp else 12.dp
+    val verticalGap = if (metrics.isSmallTablet) 6.dp else 8.dp
+    val stepperButtonSize = if (metrics.isSmallTablet) 30.dp else 36.dp
+    val stepperIconSize = if (metrics.isSmallTablet) 16.dp else 18.dp
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = horizontalPad,
+            end = horizontalPad,
+            top = if (metrics.isSmallTablet) 8.dp else 10.dp,
+            bottom = (if (metrics.isSmallTablet) 12.dp else 16.dp) + bottomBarClearance,
+        ),
+        verticalArrangement = Arrangement.spacedBy(verticalGap),
     ) {
         if (uiState.appendTarget == null) {
-            // Tipe Order & Pilihan Meja ala Drive 08.jpg / tablet-kasir/01.png
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (uiState.orderType == OrderType.DINE_IN) FnbColors.SoftBlueTint else FnbColors.SurfaceMuted,
-                border = BorderStroke(
-                    1.dp,
-                    if (uiState.orderType == OrderType.DINE_IN) FnbColors.PrimaryBlue else FnbColors.BorderSlate,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable {
-                        onOrderTypeChange(OrderType.DINE_IN)
-                        onOpenTablePicker()
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (uiState.orderType == OrderType.DINE_IN) {
-                            uiState.selectedTable?.name ?: "Pilih Meja"
-                        } else "Dine in",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FnbColors.PrimaryBlue,
-                    )
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = FnbColors.PrimaryBlue,
-                        modifier = Modifier.size(16.dp),
-                    )
+            if (showInlineOrderTypeRow) {
+                item(key = "order-type-inline") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OrderTypePillChip(
+                            label = if (uiState.orderType == OrderType.DINE_IN) {
+                                uiState.selectedTable?.name ?: "Pilih Meja"
+                            } else {
+                                "Dine in"
+                            },
+                            selected = uiState.orderType == OrderType.DINE_IN,
+                            showDropdownArrow = true,
+                            onClick = {
+                                onOrderTypeChange(OrderType.DINE_IN)
+                                onOpenTablePicker()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        OrderTypePillChip(
+                            label = "Takeaway / Walk-in",
+                            selected = uiState.orderType == OrderType.TAKEAWAY,
+                            showDropdownArrow = false,
+                            onClick = { onOrderTypeChange(OrderType.TAKEAWAY) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (uiState.orderType == OrderType.TAKEAWAY) FnbColors.SoftBlueTint else FnbColors.SurfaceMuted,
-                border = BorderStroke(
-                    1.dp,
-                    if (uiState.orderType == OrderType.TAKEAWAY) FnbColors.PrimaryBlue else FnbColors.BorderSlate,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onOrderTypeChange(OrderType.TAKEAWAY) },
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
+            item(key = "customer-name") {
+                FnbCompactTextField(
+                    value = uiState.customerName,
+                    onValueChange = onCustomerNameChange,
+                    placeholder = "Atas nama pelanggan (opsional)",
+                )
+            }
+        } else {
+            item(key = "append-info") {
+                Surface(
+                    color = FnbColors.SoftBlueTint,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Takeaway / Walk-in",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FnbColors.PrimaryBlue,
+                        text = "Item baru ditambahkan ke ${uiState.appendTarget.destinationLabel} (#${uiState.appendTarget.orderNo})",
+                        fontSize = metrics.captionSp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FnbColors.PrimaryBlueDark,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     )
                 }
-            }
-        }
-            OutlinedTextField(
-                value = uiState.customerName,
-                onValueChange = onCustomerNameChange,
-                placeholder = { Text("Atas nama pelanggan (opsional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            Surface(
-                color = FnbColors.SoftBlueTint,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "Item baru ditambahkan ke ${uiState.appendTarget.destinationLabel} (#${uiState.appendTarget.orderNo})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = FnbColors.PrimaryBlueDark,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
             }
         }
 
         if (uiState.cartItems.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Belum ada menu dipilih",
-                    fontSize = 13.sp,
-                    color = FnbColors.TextMuted,
-                )
+            item(key = "empty-cart") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = if (metrics.isSmallTablet) 24.dp else 44.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Belum ada menu dipilih",
+                        fontSize = metrics.bodySp,
+                        color = FnbColors.TextMuted,
+                    )
+                }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(uiState.cartItems, key = { it.cartKey }) { item ->
+            items(uiState.cartItems, key = { it.cartKey }) { item ->
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = if (metrics.isSmallTablet) 2.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.product.name,
-                                fontSize = 13.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FnbColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (item.selectedAddons.isNotEmpty()) {
                                 Text(
                                     text = item.selectedAddons.joinToString(", ") { it.optionName },
-                                    fontSize = 11.sp,
+                                    fontSize = metrics.captionSp,
                                     color = FnbColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (item.note.isNotBlank()) {
                                 Text(
                                     text = "Catatan: ${item.note}",
-                                    fontSize = 11.sp,
+                                    fontSize = metrics.captionSp,
                                     color = FnbColors.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Text(
                                 text = formatRupiah(item.lineTotal),
-                                fontSize = 12.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = FontWeight.Bold,
                                 color = FnbColors.PrimaryBlueDark,
                             )
@@ -979,30 +1099,31 @@ private fun CartPanelContent(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { onQtyDelta(item.cartKey, -1) },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(stepperButtonSize),
                             ) {
                                 Icon(
                                     if (item.qty <= 1) Icons.Default.Delete else Icons.Default.Remove,
                                     contentDescription = "Kurang",
                                     tint = if (item.qty <= 1) FnbColors.DangerRed else FnbColors.TextPrimary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(stepperIconSize),
                                 )
                             }
                             Text(
                                 text = "${item.qty}",
-                                fontSize = 14.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = FontWeight.Bold,
+                                color = FnbColors.TextPrimary,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                             IconButton(
                                 onClick = { onQtyDelta(item.cartKey, 1) },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(stepperButtonSize),
                             ) {
                                 Icon(
                                     Icons.Default.Add,
                                     contentDescription = "Tambah",
                                     tint = FnbColors.PrimaryBlue,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(stepperIconSize),
                                 )
                             }
                         }
@@ -1012,86 +1133,98 @@ private fun CartPanelContent(
             }
         }
 
-        HorizontalDivider(color = FnbColors.BorderSlate)
+        // Subtotal + Atur Diskon + Tombol Bayar / Batalkan / Open Bill ikut terscroll bersama menu
+        item(key = "cart-actions-footer") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (metrics.isSmallTablet) 4.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 6.dp else 8.dp),
+            ) {
+                HorizontalDivider(color = FnbColors.BorderSlate)
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (uiState.cartTotals.discount > 0L) {
-                    "Total (Disc -${formatRupiah(uiState.cartTotals.discount)})"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (uiState.cartTotals.discount > 0L) {
+                            "Total (Disc -${formatRupiah(uiState.cartTotals.discount)})"
+                        } else {
+                            "Subtotal"
+                        },
+                        fontSize = metrics.bodySp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FnbColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatRupiah(uiState.cartTotals.total),
+                        fontSize = metrics.titleSp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = FnbColors.TextPrimary,
+                    )
+                }
+
+                if (uiState.appendTarget == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Text(
+                            text = "Atur Diskon",
+                            fontSize = metrics.captionSp,
+                            fontWeight = FontWeight.Bold,
+                            color = FnbColors.PrimaryBlue,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenDiscount)
+                                .padding(vertical = 2.dp),
+                        )
+                    }
+
+                    FnbPrimaryButton(
+                        text = "Bayar",
+                        onClick = onPay,
+                        enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 6.dp else 8.dp),
+                    ) {
+                        FnbOutlinedButton(
+                            text = "Batalkan",
+                            onClick = onClear,
+                            enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                            accentColor = FnbColors.DangerRed,
+                            modifier = Modifier.weight(0.44f),
+                        )
+                        FnbOutlinedButton(
+                            text = "Open Bill",
+                            onClick = onOpenBill,
+                            enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                            modifier = Modifier.weight(0.56f),
+                        )
+                    }
                 } else {
-                    "Subtotal"
-                },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = formatRupiah(uiState.cartTotals.total),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = FnbColors.TextPrimary,
-            )
-        }
-
-        if (uiState.appendTarget == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Text(
-                    text = "Atur Diskon",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FnbColors.PrimaryBlue,
-                    modifier = Modifier
-                        .clickable(onClick = onOpenDiscount)
-                        .padding(vertical = 2.dp),
-                )
+                    FnbPrimaryButton(
+                        text = "Tambahkan ke Open Bill",
+                        onClick = onSubmitAppendOpenBill,
+                        loading = uiState.isSubmitting,
+                        enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FnbOutlinedButton(
+                        text = "Batal Tambah Open Bill",
+                        onClick = onCancelAppendOpenBill,
+                        enabled = !uiState.isSubmitting,
+                        accentColor = FnbColors.DangerRed,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-
-            FnbPrimaryButton(
-                text = "Bayar",
-                onClick = onPay,
-                enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FnbOutlinedButton(
-                    text = "Batalkan",
-                    onClick = onClear,
-                    enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-                    accentColor = FnbColors.DangerRed,
-                    modifier = Modifier.weight(0.42f),
-                )
-                FnbOutlinedButton(
-                    text = "Open Bill",
-                    onClick = onOpenBill,
-                    enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-                    modifier = Modifier.weight(0.58f),
-                )
-            }
-        } else {
-            FnbPrimaryButton(
-                text = "Tambahkan ke Open Bill",
-                onClick = onSubmitAppendOpenBill,
-                loading = uiState.isSubmitting,
-                enabled = uiState.cartItems.isNotEmpty() && !uiState.isSubmitting,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            FnbOutlinedButton(
-                text = "Batal Tambah Open Bill",
-                onClick = onCancelAppendOpenBill,
-                enabled = !uiState.isSubmitting,
-                accentColor = FnbColors.DangerRed,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
@@ -1100,19 +1233,25 @@ private fun CartPanelContent(
 private fun OrdersQueueListContent(
     pendingOrders: List<PendingOrder>,
     recentOrders: List<PendingOrder>,
+    bottomBarClearance: Dp,
     onPayOrder: (PendingOrder) -> Unit,
     onViewReceipt: (String) -> Unit,
 ) {
+    val metrics = currentFnbMetrics()
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = metrics.cardPadding,
+            end = metrics.cardPadding,
+            top = metrics.cardPadding,
+            bottom = metrics.cardPadding + bottomBarClearance,
+        ),
+        verticalArrangement = Arrangement.spacedBy(metrics.itemGap),
     ) {
         item {
             Text(
                 text = "Menunggu Bayar / Open Bill (${pendingOrders.size})",
-                fontSize = 13.sp,
+                fontSize = metrics.bodySp,
                 fontWeight = FontWeight.Bold,
                 color = FnbColors.TextPrimary,
             )
@@ -1121,7 +1260,7 @@ private fun OrdersQueueListContent(
             item {
                 Text(
                     text = "Tidak ada pesanan pending / Open Bill saat ini.",
-                    fontSize = 12.sp,
+                    fontSize = metrics.captionSp,
                     color = FnbColors.TextMuted,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
@@ -1135,7 +1274,7 @@ private fun OrdersQueueListContent(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(metrics.cardPadding),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
@@ -1144,13 +1283,13 @@ private fun OrdersQueueListContent(
                         ) {
                             Text(
                                 text = "${ord.tableName} • #${ord.orderNo}",
-                                fontSize = 13.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = FontWeight.Bold,
                                 color = FnbColors.TextPrimary,
                             )
                             Text(
                                 text = formatRupiah(ord.total),
-                                fontSize = 14.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = FnbColors.PrimaryBlue,
                             )
@@ -1159,7 +1298,7 @@ private fun OrdersQueueListContent(
                             text = "${ord.items.size} item • ${formatIsoToWibTime(ord.createdAt)} • ${
                                 if (ord.isOpenBill) "OPEN BILL" else ord.paymentChoice.label
                             }",
-                            fontSize = 11.sp,
+                            fontSize = metrics.captionSp,
                             color = FnbColors.TextSecondary,
                         )
                         FnbPrimaryButton(
@@ -1173,10 +1312,10 @@ private fun OrdersQueueListContent(
         }
 
         item {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Transaksi Hari Ini (${recentOrders.size})",
-                fontSize = 13.sp,
+                fontSize = metrics.bodySp,
                 fontWeight = FontWeight.Bold,
                 color = FnbColors.TextPrimary,
             )
@@ -1191,33 +1330,36 @@ private fun OrdersQueueListContent(
                     .clickable { onViewReceipt(ord.id) },
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(
+                        horizontal = metrics.cardPadding,
+                        vertical = if (metrics.isSmallTablet) 8.dp else 10.dp,
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "#${ord.orderNo} • ${ord.tableName}",
-                            fontSize = 13.sp,
+                            fontSize = metrics.bodySp,
                             fontWeight = FontWeight.SemiBold,
                             color = FnbColors.TextPrimary,
                         )
                         Text(
                             text = "${ord.status.uppercase()} • ${formatIsoToWibTime(ord.createdAt)}",
-                            fontSize = 11.sp,
+                            fontSize = metrics.captionSp,
                             color = FnbColors.TextSecondary,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = formatRupiah(ord.total),
-                            fontSize = 13.sp,
+                            fontSize = metrics.bodySp,
                             fontWeight = FontWeight.Bold,
                             color = FnbColors.PrimaryBlueDark,
                         )
                         Text(
                             text = "Lihat Struk",
-                            fontSize = 11.sp,
+                            fontSize = metrics.captionSp,
                             fontWeight = FontWeight.SemiBold,
                             color = FnbColors.PrimaryBlue,
                         )
@@ -1253,6 +1395,8 @@ private fun CheckoutStepScreen(
     }
 
     if (isTablet) {
+        val metrics = currentFnbMetrics()
+        val panePad = if (metrics.isSmallTablet) 12.dp else 18.dp
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -1262,12 +1406,13 @@ private fun CheckoutStepScreen(
                 modifier = Modifier
                     .weight(0.42f)
                     .fillMaxHeight()
-                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + bottomBarClearance),
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = panePad, end = panePad, top = panePad, bottom = panePad + bottomBarClearance),
             ) {
                 OrderDetailsSummaryColumn(
                     target = target,
                     onOpenDiscount = onOpenDiscount,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             Box(
@@ -1281,8 +1426,8 @@ private fun CheckoutStepScreen(
                     .weight(0.58f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 20.dp + bottomBarClearance),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(start = panePad, end = panePad, top = panePad, bottom = panePad + bottomBarClearance),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isSmallTablet) 10.dp else 14.dp),
             ) {
                 PaymentMethodSelectionColumn(
                     uiState = uiState,
@@ -1627,8 +1772,9 @@ private fun QuickPayButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(if (metrics.isSmallTablet) 8.dp else 10.dp),
         color = if (selected) FnbColors.PrimaryBlue else FnbColors.SurfaceWhite,
         border = BorderStroke(
             1.dp,
@@ -1637,12 +1783,15 @@ private fun QuickPayButton(
         modifier = modifier.clickable(onClick = onClick),
     ) {
         Box(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            modifier = Modifier.padding(
+                vertical = if (metrics.isSmallTablet) 9.dp else 12.dp,
+                horizontal = 8.dp,
+            ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = text,
-                fontSize = 13.sp,
+                fontSize = metrics.bodySp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) Color.White else FnbColors.PrimaryBlue,
             )

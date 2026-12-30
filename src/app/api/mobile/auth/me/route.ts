@@ -22,6 +22,7 @@ export async function GET(request: NextRequest) {
       },
       activeOutletId: activeOutlet?.id ?? staff.outletId,
       activeOutletName: activeOutlet?.name ?? "1621 GROUP",
+      activeOutletLogoUrl: activeOutlet?.logoUrl ?? null,
       outlets,
       permissions: buildMobileModulePermissions(staff),
     });

@@ -36,11 +36,21 @@ data class AttendanceFeedbackPopup(
     val detailLines: List<String> = emptyList(),
 )
 
+data class AttendanceClockVerifyPrompt(
+    val isClockOut: Boolean,
+    val location: LocationResult?,
+    val integrity: LocationIntegrityReport,
+    val nearestMatch: NearestLocationMatch?,
+    val openSessionLocationName: String? = null,
+    val openSessionClockInAt: String? = null,
+)
+
 data class AttendanceUiState(
     val workspace: AttendanceWorkspaceData? = null,
     val activeTab: AttendanceSubTab = AttendanceSubTab.PRESENSI,
     val isLoading: Boolean = false,
     val isSamplingGps: Boolean = false,
+    val isVerifyingPromptGps: Boolean = false,
     val isSubmittingClock: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val isLocationServiceEnabled: Boolean = true,
@@ -51,6 +61,7 @@ data class AttendanceUiState(
     val selectedRekapOutletId: String? = null,
     val bannerMessage: String? = null,
     val bannerIsError: Boolean = false,
+    val clockVerifyPrompt: AttendanceClockVerifyPrompt? = null,
     val feedbackPopup: AttendanceFeedbackPopup? = null,
     // Modal editor lokasi absensi (Owner)
     val showLocationDialog: Boolean = false,
@@ -233,16 +244,39 @@ class AttendanceViewModel(
     }
 
     fun submitClockIn() {
-        submitClockAction(isClockOut = false)
+        openClockVerificationPrompt(isClockOut = false)
     }
 
     fun submitClockOut() {
-        submitClockAction(isClockOut = true)
+        openClockVerificationPrompt(isClockOut = true)
     }
 
-    private fun submitClockAction(isClockOut: Boolean) {
+    fun dismissClockVerifyPrompt() {
+        _uiState.update { it.copy(clockVerifyPrompt = null) }
+    }
+
+    fun recheckPromptLocation() {
+        val currentPrompt = _uiState.value.clockVerifyPrompt ?: return
+        openClockVerificationPrompt(isClockOut = currentPrompt.isClockOut)
+    }
+
+    fun confirmPendingClockSubmission() {
+        val prompt = _uiState.value.clockVerifyPrompt ?: return
+        if (_uiState.value.isSubmittingClock) return
+        val freshLocation = prompt.location
+        if (freshLocation == null || !prompt.integrity.isTrusted || prompt.nearestMatch?.isWithinRadius != true) {
+            return
+        }
+        _uiState.update { it.copy(clockVerifyPrompt = null) }
+        executeClockSubmission(
+            isClockOut = prompt.isClockOut,
+            freshLocation = freshLocation,
+        )
+    }
+
+    private fun openClockVerificationPrompt(isClockOut: Boolean) {
         val current = _uiState.value
-        if (current.isSubmittingClock) return
+        if (current.isSubmittingClock || current.isVerifyingPromptGps) return
 
         viewModelScope.launch {
             syncPermissionState()
@@ -255,9 +289,26 @@ class AttendanceViewModel(
                 }
                 return@launch
             }
+            if (!locationService.isLocationEnabled()) {
+                _uiState.update {
+                    it.copy(
+                        clockVerifyPrompt = AttendanceClockVerifyPrompt(
+                            isClockOut = isClockOut,
+                            location = null,
+                            integrity = LocationIntegrityReport(
+                                isTrusted = false,
+                                blockingReason = "Layanan GPS perangkat mati. Aktifkan Lokasi/GPS di pengaturan perangkat lalu tekan Cek Ulang GPS.",
+                            ),
+                            nearestMatch = null,
+                            openSessionLocationName = current.workspace?.activeOpenSession?.clockInLocationName,
+                            openSessionClockInAt = current.workspace?.activeOpenSession?.clockInAt,
+                        ),
+                    )
+                }
+                return@launch
+            }
 
-            _uiState.update { it.copy(isSubmittingClock = true, bannerMessage = null) }
-            // Selalu ambil sample GPS baru tepat saat tombol Absen ditekan agar real-time & terdeteksi jika Mock aktif.
+            _uiState.update { it.copy(isVerifyingPromptGps = true, bannerMessage = null) }
             val freshLocation = locationService.getCurrentLocation()
             val report = LocationIntegrityEvaluator.evaluate(freshLocation)
             val activeLocs = _uiState.value.workspace?.activeLocations.orEmpty()
@@ -266,14 +317,49 @@ class AttendanceViewModel(
             } else {
                 emptyList()
             }
+
             _uiState.update {
                 it.copy(
+                    isVerifyingPromptGps = false,
                     currentLocation = freshLocation,
                     integrityReport = report,
                     nearestMatches = matches,
                 )
             }
 
+            // Jika Fake GPS / Spoofing terdeteksi pada sampel GPS, langsung kirim ke server untuk audit log & tampilkan blokir 403.
+            if (freshLocation != null && !report.isTrusted && report.isMockDetected) {
+                executeClockSubmission(
+                    isClockOut = isClockOut,
+                    freshLocation = freshLocation,
+                )
+                return@launch
+            }
+
+            val openSession = _uiState.value.workspace?.activeOpenSession
+            _uiState.update {
+                it.copy(
+                    clockVerifyPrompt = AttendanceClockVerifyPrompt(
+                        isClockOut = isClockOut,
+                        location = freshLocation,
+                        integrity = report,
+                        nearestMatch = matches.firstOrNull(),
+                        openSessionLocationName = openSession?.clockInLocationName,
+                        openSessionClockInAt = openSession?.clockInAt,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun executeClockSubmission(
+        isClockOut: Boolean,
+        freshLocation: LocationResult?,
+    ) {
+        if (_uiState.value.isSubmittingClock) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingClock = true, bannerMessage = null) }
             val notes = _uiState.value.clockNotes
             val outcome = if (isClockOut) {
                 clockOutAttendanceUseCase(freshLocation, notes)

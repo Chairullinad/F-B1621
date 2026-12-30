@@ -67,6 +67,7 @@ import kmpl.fnb1621.pos.core.designsystem.FnbActionFeedbackDialog
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbMessageBanner
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
+import kmpl.fnb1621.pos.core.designsystem.currentFnbMetrics
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.core.util.formatYmdToDisplayId
 import kmpl.fnb1621.pos.domain.model.OpenBillAppendTarget
@@ -270,6 +271,7 @@ private fun OrdersSubTabSwitcher(
     waitingCount: Int,
     onSelectTab: (OrdersSubTab) -> Unit,
 ) {
+    val metrics = currentFnbMetrics()
     Surface(
         color = FnbColors.SurfaceWhite,
         shadowElevation = 1.dp,
@@ -278,7 +280,10 @@ private fun OrdersSubTabSwitcher(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = metrics.pagePadding,
+                        vertical = if (metrics.isSmallTablet) 6.dp else 10.dp,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OrdersSubTab.entries.forEach { tab ->
@@ -286,11 +291,14 @@ private fun OrdersSubTabSwitcher(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = metrics.compactControlHeight)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) FnbColors.PrimaryBlue else Color.Transparent)
                             .clickable { onSelectTab(tab) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(
+                                horizontal = if (metrics.isSmallTablet) 10.dp else 12.dp,
+                                vertical = if (metrics.isSmallTablet) 6.dp else 10.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(
@@ -299,7 +307,7 @@ private fun OrdersSubTabSwitcher(
                         ) {
                             Text(
                                 text = tab.label,
-                                fontSize = 13.5.sp,
+                                fontSize = metrics.bodySp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                                 color = if (selected) Color.White else FnbColors.TextPrimary,
                                 maxLines = 1,

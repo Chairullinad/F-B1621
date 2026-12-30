@@ -46,11 +46,11 @@ export function extractRequestIpAndDevice(request: NextRequest): {
 
 export async function loadActiveMobileOutlets(
   staff: Pick<AuthenticatedStaff, "role" | "outletId">
-): Promise<Array<{ id: string; name: string }>> {
+): Promise<Array<{ id: string; name: string; logoUrl: string | null }>> {
   const admin = createSupabaseAdminClient();
   const query = admin
     .from("outlets")
-    .select("id, name")
+    .select("id, name, logo_url")
     .is("deleted_at", null)
     .order("created_at", { ascending: true });
 
@@ -62,6 +62,10 @@ export async function loadActiveMobileOutlets(
   return (res.data ?? []).map((row) => ({
     id: String(row.id),
     name: String(row.name),
+    logoUrl:
+      typeof row.logo_url === "string" && row.logo_url.trim().length > 0
+        ? row.logo_url.trim()
+        : null,
   }));
 }
 

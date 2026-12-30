@@ -30,6 +30,7 @@ export async function GET(request: NextRequest) {
       outlets.find((o) => o.id === staff.outletId) ?? outlets[0];
     const activeOutletId = activeOutlet?.id ?? staff.outletId;
     const activeOutletName = activeOutlet?.name ?? "1621 GROUP";
+    const activeOutletLogoUrl = activeOutlet?.logoUrl ?? null;
 
     const [ordersRes, draftRes, pendingOrdersRes] = await Promise.all([
       permissions.canDashboardSummary
@@ -118,6 +119,7 @@ export async function GET(request: NextRequest) {
       ok: true,
       activeOutletId,
       activeOutletName,
+      activeOutletLogoUrl,
       outlets,
       filter: {
         startDate: bounds.startDateWib,

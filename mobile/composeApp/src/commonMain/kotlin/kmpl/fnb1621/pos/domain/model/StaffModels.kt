@@ -11,6 +11,7 @@ data class StaffUser(
 data class OutletOption(
     val id: String,
     val name: String,
+    val logoUrl: String? = null,
 )
 
 data class ModulePermissions(
