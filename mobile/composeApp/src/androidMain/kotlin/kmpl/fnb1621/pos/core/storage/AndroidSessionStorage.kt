@@ -152,6 +152,14 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
         prefs.edit().remove(KEY_PRINTER).apply()
     }
 
+    override suspend fun readPaperSizeName(): String? = withContext(Dispatchers.IO) {
+        prefs.getString(KEY_PAPER_SIZE, null)
+    }
+
+    override suspend fun savePaperSizeName(name: String) = withContext(Dispatchers.IO) {
+        prefs.edit().putString(KEY_PAPER_SIZE, name).apply()
+    }
+
     override suspend fun readThemeMode(): AppThemeMode = withContext(Dispatchers.IO) {
         AppThemeMode.fromStorage(prefs.getString(KEY_THEME_MODE, null))
     }
@@ -163,6 +171,7 @@ class AndroidSessionStorage(context: Context) : SessionStorage {
     private companion object {
         const val KEY_SESSION = "staff_session_json"
         const val KEY_PRINTER = "saved_printer_json"
+        const val KEY_PAPER_SIZE = "printer_paper_size_name"
         const val KEY_THEME_MODE = "app_theme_mode"
     }
 }

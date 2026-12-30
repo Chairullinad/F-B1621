@@ -19,6 +19,10 @@ enum class PaperSize(val columnWidth: Int, val label: String) {
  */
 object EscPosReceiptBuilder {
     private val INIT = byteArrayOf(0x1B, 0x40)
+    private val FONT_A = byteArrayOf(0x1B, 0x4D, 0x00)
+    private val LEFT_MARGIN_ZERO = byteArrayOf(0x1D, 0x4C, 0x00, 0x00)
+    private val PRINT_AREA_WIDTH_58 = byteArrayOf(0x1D, 0x57, 0x80.toByte(), 0x01)
+    private val PRINT_AREA_WIDTH_80 = byteArrayOf(0x1D, 0x57, 0x40, 0x02)
     private val ALIGN_LEFT = byteArrayOf(0x1B, 0x61, 0x00)
     private val ALIGN_CENTER = byteArrayOf(0x1B, 0x61, 0x01)
     private val BOLD_ON = byteArrayOf(0x1B, 0x45, 0x01)
@@ -27,6 +31,19 @@ object EscPosReceiptBuilder {
     private val SIZE_DOUBLE_HEIGHT = byteArrayOf(0x1D, 0x21, 0x01)
     private val SIZE_DOUBLE_ALL = byteArrayOf(0x1D, 0x21, 0x11)
     private val CUT_PAPER = byteArrayOf(0x1D, 0x56, 0x42, 0x00)
+
+    fun printAreaWidthBytes(paperSize: PaperSize): ByteArray = when (paperSize) {
+        PaperSize.MM_58 -> PRINT_AREA_WIDTH_58
+        PaperSize.MM_80 -> PRINT_AREA_WIDTH_80
+    }
+
+    private fun appendLayoutInit(out: MutableList<Byte>, paperSize: PaperSize) {
+        INIT.forEach { out.add(it) }
+        FONT_A.forEach { out.add(it) }
+        LEFT_MARGIN_ZERO.forEach { out.add(it) }
+        printAreaWidthBytes(paperSize).forEach { out.add(it) }
+        SIZE_NORMAL.forEach { out.add(it) }
+    }
 
     fun sanitizeAscii(raw: String): String =
         raw.map { ch ->
@@ -74,7 +91,7 @@ object EscPosReceiptBuilder {
             out.add('\n'.code.toByte())
         }
 
-        writeRaw(INIT)
+        appendLayoutInit(out, paperSize)
         writeRaw(ALIGN_CENTER)
         writeRaw(BOLD_ON)
         writeRaw(SIZE_DOUBLE_HEIGHT)
@@ -165,7 +182,7 @@ object EscPosReceiptBuilder {
             out.add('\n'.code.toByte())
         }
 
-        writeRaw(INIT)
+        appendLayoutInit(out, paperSize)
         writeRaw(ALIGN_CENTER)
         writeRaw(BOLD_ON)
         writeRaw(SIZE_DOUBLE_ALL)
@@ -212,7 +229,7 @@ object EscPosReceiptBuilder {
             out.add('\n'.code.toByte())
         }
 
-        writeRaw(INIT)
+        appendLayoutInit(out, paperSize)
         writeRaw(ALIGN_CENTER)
         writeRaw(BOLD_ON)
         writeRaw(SIZE_DOUBLE_HEIGHT)
@@ -273,7 +290,7 @@ object EscPosReceiptBuilder {
             sanitizeAscii(text).encodeToByteArray().forEach { out.add(it) }
             out.add('\n'.code.toByte())
         }
-        writeRaw(INIT)
+        appendLayoutInit(out, paperSize)
         writeRaw(ALIGN_CENTER)
         writeRaw(BOLD_ON)
         writeLine("TES PRINTER BLUETOOTH")
@@ -281,7 +298,8 @@ object EscPosReceiptBuilder {
         writeLine(outletName)
         writeLine("-".repeat(w))
         writeLine("Koneksi Bluetooth Classic SPP OK")
-        writeLine("Lebar Kertas: ${paperSize.label}")
+        writeLine("Lebar Kertas: ${paperSize.label} (${paperSize.columnWidth} col)")
+        writeLine("123456789012345678901234567890123456789012345678".take(w))
         writeLine("")
         writeLine("")
         writeRaw(CUT_PAPER)

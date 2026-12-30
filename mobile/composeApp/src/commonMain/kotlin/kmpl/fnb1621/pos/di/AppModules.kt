@@ -151,7 +151,7 @@ val domainModule = module {
 }
 
 val presentationModule = module {
-    viewModel { PrinterViewModel(get()) }
+    viewModel { PrinterViewModel(get(), get()) }
     viewModel { LoginViewModel(get()) }
     viewModel { DashboardViewModel(get(), get(), get(), get()) }
     viewModel { OrdersViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }

@@ -7,6 +7,7 @@ import kmpl.fnb1621.pos.domain.model.StoredSession
 class IosSessionStorage : SessionStorage {
     private var cachedSession: StoredSession? = null
     private var cachedPrinter: SavedThermalPrinter? = null
+    private var cachedPaperSizeName: String? = null
     private var cachedThemeMode: AppThemeMode = AppThemeMode.LIGHT
 
     override suspend fun readSession(): StoredSession? = cachedSession
@@ -26,6 +27,10 @@ class IosSessionStorage : SessionStorage {
     }
     override suspend fun clearSavedPrinter() {
         cachedPrinter = null
+    }
+    override suspend fun readPaperSizeName(): String? = cachedPaperSizeName
+    override suspend fun savePaperSizeName(name: String) {
+        cachedPaperSizeName = name
     }
     override suspend fun readThemeMode(): AppThemeMode = cachedThemeMode
     override suspend fun saveThemeMode(mode: AppThemeMode) {

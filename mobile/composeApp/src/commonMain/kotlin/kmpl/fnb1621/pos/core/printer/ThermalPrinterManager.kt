@@ -19,6 +19,9 @@ expect class ThermalPrinterManager {
     val paperSize: StateFlow<PaperSize>
 
     fun setPaperSize(size: PaperSize)
+    suspend fun persistPaperSize(size: PaperSize)
+    suspend fun restoreSavedPaperSize()
+    suspend fun syncStationPaperSizeIfUnset(size: PaperSize)
     fun hasBluetoothPermissions(): Boolean
     fun getRequiredPermissions(): List<String>
     suspend fun listPairedPrinters(): Result<List<PairedThermalPrinter>>

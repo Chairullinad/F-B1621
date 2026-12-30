@@ -28,9 +28,14 @@ private class InMemoryThemeSessionStorage(
     override suspend fun saveSession(session: StoredSession) = Unit
     override suspend fun updateActiveOutlet(outletId: String, outletName: String) = Unit
     override suspend fun clearSession() = Unit
+    private var storedPaperSizeName: String? = null
     override suspend fun readSavedPrinter(): SavedThermalPrinter? = null
     override suspend fun savePrinter(printer: SavedThermalPrinter) = Unit
     override suspend fun clearSavedPrinter() = Unit
+    override suspend fun readPaperSizeName(): String? = storedPaperSizeName
+    override suspend fun savePaperSizeName(name: String) {
+        storedPaperSizeName = name
+    }
     override suspend fun readThemeMode(): AppThemeMode = storedTheme
     override suspend fun saveThemeMode(mode: AppThemeMode) {
         storedTheme = mode
@@ -95,5 +100,13 @@ class FnbThemeModeTest {
         assertEquals("Senin, 28 Desember 2026", formatted)
         assertEquals("Latte Space", formatOutletDisplayName("LATTE SPACE"))
         assertEquals("Kaiteki", formatOutletDisplayName("KAITEKI"))
+    }
+
+    @Test
+    fun sessionStorage_persists_paperSizeName_without_clobbering() = runBlocking {
+        val fakeStorage = InMemoryThemeSessionStorage()
+        assertEquals(null, fakeStorage.readPaperSizeName())
+        fakeStorage.savePaperSizeName("MM_80")
+        assertEquals("MM_80", fakeStorage.readPaperSizeName())
     }
 }

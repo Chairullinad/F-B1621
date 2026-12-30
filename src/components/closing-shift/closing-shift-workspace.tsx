@@ -65,6 +65,12 @@ import {
   type ReceiptPaperSize,
 } from "@/lib/escpos";
 import {
+  LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY,
+  loadCashierPrintPreferences,
+  resolvePreferredPaperSizeForStations,
+  syncLocalReceiptPaperPreference,
+} from "@/lib/print-preferences";
+import {
   BOOKKEEPING_CAPITAL_CATEGORIES,
   BOOKKEEPING_INCOME_CATEGORIES,
   groupBookkeepingEntriesByDate,
@@ -372,6 +378,29 @@ export function ClosingShiftWorkspace({
   const [btPaperSize, setBtPaperSize] = React.useState<ReceiptPaperSize>(
     () => cashierStation?.paperSize ?? "58mm"
   );
+
+  React.useEffect(() => {
+    const prefs = loadCashierPrintPreferences();
+    let legacySize: string | null = null;
+    try {
+      legacySize = window.localStorage.getItem(
+        LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY
+      );
+    } catch {
+      // Abaikan error storage
+    }
+    const resolved = resolvePreferredPaperSizeForStations({
+      stations: initialData.printerStations ?? [],
+      prefs,
+      legacyReceiptSize: legacySize,
+    });
+    setBtPaperSize(resolved);
+  }, [initialData.printerStations]);
+
+  function handleSelectBtPaperSize(nextSize: ReceiptPaperSize) {
+    setBtPaperSize(nextSize);
+    syncLocalReceiptPaperPreference(nextSize);
+  }
   const [btPrinterState, setBtPrinterState] =
     React.useState<BluetoothPrinterState>(() => getBluetoothPrinterState());
   const [stationBtStates, setStationBtStates] = React.useState<
@@ -3772,12 +3801,23 @@ export function ClosingShiftWorkspace({
             size: ${btPaperSize} auto;
             margin: 0;
           }
+          html,
+          body {
+            width: ${btPaperSize} !important;
+            min-width: 0 !important;
+            max-width: ${btPaperSize} !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+          }
           #shift-closing-printable {
             position: static !important;
-            width: ${btPaperSize} !important;
+            width: 100% !important;
             max-width: ${btPaperSize} !important;
-            margin: 0 auto !important;
-            padding: 2mm !important;
+            margin: 0 !important;
+            padding: ${btPaperSize === "80mm" ? "2mm 2.5mm" : "1.5mm"} !important;
+            box-sizing: border-box !important;
             border: none !important;
             box-shadow: none !important;
             background: #ffffff !important;
@@ -3831,7 +3871,7 @@ export function ClosingShiftWorkspace({
             <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
               <button
                 type="button"
-                onClick={() => setBtPaperSize("58mm")}
+                onClick={() => handleSelectBtPaperSize("58mm")}
                 className={`min-h-10 px-3 text-xs font-semibold ${
                   btPaperSize === "58mm"
                     ? "bg-slate-900 text-white dark:bg-sky-600"
@@ -3842,7 +3882,7 @@ export function ClosingShiftWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => setBtPaperSize("80mm")}
+                onClick={() => handleSelectBtPaperSize("80mm")}
                 className={`min-h-10 px-3 text-xs font-semibold ${
                   btPaperSize === "80mm"
                     ? "bg-slate-900 text-white dark:bg-sky-600"
@@ -4473,7 +4513,7 @@ export function ClosingShiftWorkspace({
                   <button
                     key={sz}
                     type="button"
-                    onClick={() => setBtPaperSize(sz)}
+                    onClick={() => handleSelectBtPaperSize(sz)}
                     className={`min-h-9 px-3 text-xs font-semibold cursor-pointer ${
                       btPaperSize === sz
                         ? "bg-slate-900 text-white dark:bg-sky-600"

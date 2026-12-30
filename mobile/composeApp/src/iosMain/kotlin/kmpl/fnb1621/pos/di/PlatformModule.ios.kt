@@ -9,6 +9,6 @@ import org.koin.dsl.module
 
 actual fun platformModule(): Module = module {
     single<SessionStorage> { IosSessionStorage() }
-    single { ThermalPrinterManager() }
+    single { ThermalPrinterManager(get()) }
     single { LocationService() }
 }

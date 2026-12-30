@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.printer.EscPosReceiptBuilder
+import kmpl.fnb1621.pos.core.printer.PaperSize
 import kmpl.fnb1621.pos.core.printer.ThermalPrinterManager
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.core.util.sanitizeIntegerInput
@@ -122,6 +123,14 @@ class PosViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PosUiState())
     val uiState: StateFlow<PosUiState> = _uiState.asStateFlow()
+    val paperSize: StateFlow<PaperSize> = printerManager.paperSize
+
+    fun selectPaperSize(size: PaperSize) {
+        printerManager.setPaperSize(size)
+        viewModelScope.launch {
+            printerManager.persistPaperSize(size)
+        }
+    }
 
     init {
         loadPosData()

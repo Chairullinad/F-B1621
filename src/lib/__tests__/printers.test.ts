@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 import {
   buildStationPrintJobsForOrder,
   DEFAULT_CASHIER_PRINT_PREFERENCES,
+  normalizeCashierPrintPreferences,
+  resolveAutoPrintPaperSizeOverride,
   resolveEffectiveStationRole,
+  resolvePreferredPaperSizeForStations,
   resolveTargetStationsForAutoPrint,
 } from "../print-preferences.ts";
 import {
@@ -469,6 +472,113 @@ describe("src/lib/printers.ts", () => {
     assert.deepEqual(
       failed.map((s) => s.id),
       ["st-dapur"]
+    );
+  });
+
+  it("menghormati paperSizeOverride 80mm untuk station 58mm dan memprioritaskan preferensi ukuran kertas dengan benar", () => {
+    const stations = [
+      mapPrinterStationRow(
+        {
+          id: "st-kasir-58",
+          outlet_id: "out-1",
+          station_name: "Kasir Depan",
+          station_role: "cashier",
+          print_template: "standard",
+          paper_size: "58mm",
+          bt_device_id: "dev-1",
+          bt_device_name: "Thermal-1",
+          is_active: true,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+          deleted_at: null,
+        },
+        new Map([["out-1", "Latte Space"]])
+      ),
+    ];
+
+    const sampleReceipt: OrderReceiptDetail = {
+      orderId: "ord-80",
+      orderNo: "KSR-80MM-01",
+      outletName: "Latte Space",
+      outletAddress: "Boyolali",
+      receiptFooter: "Terima kasih!",
+      orderType: "dine_in",
+      tableName: "Meja 1",
+      status: "paid",
+      cashierName: "Kasir",
+      paymentMethod: "qris",
+      subtotal: 20000,
+      discount: 0,
+      discountReason: null,
+      serviceRate: null,
+      serviceAmount: 0,
+      taxRate: null,
+      taxAmount: 0,
+      priceIncludesTax: false,
+      total: 20000,
+      amountReceived: 20000,
+      changeAmount: 0,
+      isEntertain: false,
+      entertainReason: null,
+      createdAt: "2026-12-30T10:00:00Z",
+      paidAt: "2026-12-30T10:01:00Z",
+      cancelledAt: null,
+      cancelReason: null,
+      refund: null,
+      items: [
+        {
+          id: "it-1",
+          productId: "p-1",
+          productName: "Latte",
+          unitPrice: 20000,
+          qty: 1,
+          note: null,
+          lineTotal: 20000,
+        },
+      ],
+    };
+
+    const overriddenJobs = buildStationPrintJobsForOrder({
+      receipt: sampleReceipt,
+      stations,
+      trigger: "cashier_paid",
+      paperSizeOverride: "80mm",
+    });
+    assert.equal(overriddenJobs.length, 1);
+    const overriddenAscii = Buffer.from(overriddenJobs[0]!.bytes).toString("ascii");
+    assert.ok(overriddenAscii.includes("-".repeat(48)));
+    assert.ok(overriddenAscii.includes("=".repeat(48)));
+    assert.ok(
+      Buffer.from(overriddenJobs[0]!.bytes).includes(
+        Buffer.from([0x1d, 0x57, 0x40, 0x02])
+      )
+    );
+
+    const legacyPrefs = normalizeCashierPrintPreferences({
+      autoPrintOnPaid: true,
+      defaultPaperSize: "58mm",
+    });
+    assert.equal(legacyPrefs.paperSizeMode, "station");
+    assert.equal(resolveAutoPrintPaperSizeOverride(legacyPrefs), undefined);
+
+    const explicit80Prefs = normalizeCashierPrintPreferences({
+      paperSizeMode: "80mm",
+      defaultPaperSize: "80mm",
+    });
+    assert.equal(resolveAutoPrintPaperSizeOverride(explicit80Prefs), "80mm");
+    assert.equal(
+      resolvePreferredPaperSizeForStations({
+        stations,
+        prefs: explicit80Prefs,
+      }),
+      "80mm"
+    );
+    assert.equal(
+      resolvePreferredPaperSizeForStations({
+        stations: [{ ...stations[0]!, paperSize: "80mm" }],
+        prefs: legacyPrefs,
+      }),
+      "80mm"
     );
   });
 });

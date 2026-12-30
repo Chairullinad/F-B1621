@@ -14,6 +14,9 @@ interface SessionStorage {
     suspend fun savePrinter(printer: SavedThermalPrinter)
     suspend fun clearSavedPrinter()
 
+    suspend fun readPaperSizeName(): String?
+    suspend fun savePaperSizeName(name: String)
+
     suspend fun readThemeMode(): AppThemeMode
     suspend fun saveThemeMode(mode: AppThemeMode)
 }

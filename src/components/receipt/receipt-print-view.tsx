@@ -49,7 +49,12 @@ import {
 import { formatRupiah } from "@/lib/money";
 import {
   buildStationPrintJobsForOrder,
+  LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY,
+  loadCashierPrintPreferences,
+  resolveAutoPrintPaperSizeOverride,
   resolveEffectiveStationRole,
+  resolvePreferredPaperSizeForStations,
+  syncLocalReceiptPaperPreference,
 } from "@/lib/print-preferences";
 import {
   PRINTER_STATION_ROLE_SHORT_LABELS,
@@ -63,7 +68,7 @@ import {
 import { recordKitchenTicketPrintAction } from "@/server/kitchen-waiter";
 import { bindPrinterBluetoothDeviceAction } from "@/server/printers";
 
-const PAPER_SIZE_STORAGE_KEY = "1621_receipt_paper_size";
+const PAPER_SIZE_STORAGE_KEY = LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY;
 const PRINT_MODE_STORAGE_KEY = "1621_receipt_print_mode";
 
 export function ReceiptPrintView({
@@ -113,17 +118,22 @@ export function ReceiptPrintView({
   const [printerSuccess, setPrinterSuccess] = useState<string | null>(null);
   const [showBluetoothPanel, setShowBluetoothPanel] = useState(false);
   const autoprintHandledRef = useRef(false);
+  const paperOverrideRef = useRef<ReceiptPaperSize | undefined>(undefined);
 
-  function buildPayloadForStation(station: PrinterStationView): Uint8Array {
+  function buildPayloadForStation(
+    station: PrinterStationView,
+    overridePaperSize: ReceiptPaperSize | undefined = paperOverrideRef.current
+  ): Uint8Array {
     const [job] = buildStationPrintJobsForOrder({
       receipt,
       stations: [station],
       onlyLatestKitchenBatch: kitchenOnly || Boolean(receipt.isOpenBill),
+      paperSizeOverride: overridePaperSize,
     });
     return (
       job?.bytes ??
       buildOrderReceiptEscPosBytes(receipt, {
-        paperSize: station.paperSize,
+        paperSize: overridePaperSize ?? station.paperSize,
         mode: station.stationRole === "cashier" ? "customer" : "kitchen",
         stationName: station.stationName,
         stationRole: resolveEffectiveStationRole(station),
@@ -152,11 +162,8 @@ export function ReceiptPrintView({
 
   function updatePaperSize(next: ReceiptPaperSize) {
     setPaperSize(next);
-    try {
-      window.localStorage.setItem(PAPER_SIZE_STORAGE_KEY, next);
-    } catch {
-      // Abaikan error storage
-    }
+    paperOverrideRef.current = next;
+    syncLocalReceiptPaperPreference(next);
   }
 
   function updatePrintMode(next: ReceiptPrintMode) {
@@ -174,15 +181,12 @@ export function ReceiptPrintView({
     const unsubscribeStations =
       subscribeAllStationPrinterStates(setStationBtStates);
 
-    let resolvedPaper: ReceiptPaperSize = "58mm";
+    const prefs = loadCashierPrintPreferences();
+    let savedPaper: string | null = null;
     let resolvedMode: ReceiptPrintMode = kitchenOnly ? "kitchen" : "both";
 
     try {
-      const savedPaper = window.localStorage.getItem(PAPER_SIZE_STORAGE_KEY);
-      if (savedPaper === "58mm" || savedPaper === "80mm") {
-        resolvedPaper = savedPaper;
-        setPaperSize(savedPaper);
-      }
+      savedPaper = window.localStorage.getItem(PAPER_SIZE_STORAGE_KEY);
       if (!kitchenOnly) {
         const savedMode = window.localStorage.getItem(PRINT_MODE_STORAGE_KEY);
         if (
@@ -216,10 +220,21 @@ export function ReceiptPrintView({
     }
 
     const sizeParam = params.get("size");
-    if (sizeParam === "58mm" || sizeParam === "80mm") {
-      resolvedPaper = sizeParam;
-      setPaperSize(sizeParam);
-    }
+    const resolvedPaper = resolvePreferredPaperSizeForStations({
+      stations: applicableStations,
+      prefs,
+      urlSizeParam: sizeParam,
+      legacyReceiptSize: savedPaper,
+    });
+    const explicitOverride: ReceiptPaperSize | undefined =
+      sizeParam === "58mm" || sizeParam === "80mm"
+        ? sizeParam
+        : resolveAutoPrintPaperSizeOverride(prefs) ??
+          (savedPaper === "58mm" || savedPaper === "80mm"
+            ? savedPaper
+            : undefined);
+    paperOverrideRef.current = explicitOverride;
+    setPaperSize(resolvedPaper);
 
     let cancelled = false;
     const isAutoprint = params.get("autoprint") === "1";
@@ -242,7 +257,7 @@ export function ReceiptPrintView({
           stationName: station.stationName,
           btDeviceId: station.btDeviceId,
           btDeviceName: station.btDeviceName,
-          bytes: buildPayloadForStation(station),
+          bytes: buildPayloadForStation(station, explicitOverride),
         }));
 
         const latestStates = getAllStationPrinterStates();
@@ -544,12 +559,31 @@ export function ReceiptPrintView({
             : "Hubungkan & Cetak Bluetooth";
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4 px-4 py-6 print:max-w-none print:p-0">
+    <div className="mx-auto max-w-2xl space-y-4 px-4 py-6 print:mx-0 print:w-full print:max-w-none print:p-0">
       <style>{`
+        @page {
+          size: ${paperSize} auto;
+          margin: 0;
+        }
         @media print {
-          @page {
-            size: ${paperSize} auto;
-            margin: 0;
+          html,
+          body {
+            width: ${paperSize} !important;
+            min-width: 0 !important;
+            max-width: ${paperSize} !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+          }
+          #receipt-printable-area {
+            width: 100% !important;
+            max-width: ${paperSize} !important;
+            margin: 0 !important;
+            padding: ${paperSize === "80mm" ? "2mm 2.5mm" : "1.5mm"} !important;
+            box-sizing: border-box !important;
+            font-size: ${paperSize === "80mm" ? "13px" : "11px"} !important;
+            line-height: 1.38 !important;
           }
         }
       `}</style>
@@ -964,8 +998,9 @@ export function ReceiptPrintView({
 
       {/* Kertas Struk Thermal 58mm / 80mm */}
       <div
-        className={`mx-auto rounded-xl border border-zinc-300 bg-white p-4 font-mono text-xs text-zinc-950 shadow-sm print:rounded-none print:border-none print:p-1 print:shadow-none ${
-          paperSize === "58mm" ? "w-[220px]" : "w-[302px]"
+        id="receipt-printable-area"
+        className={`mx-auto rounded-xl border border-zinc-300 bg-white p-4 font-mono text-xs text-zinc-950 shadow-sm print:rounded-none print:border-none print:shadow-none ${
+          paperSize === "58mm" ? "w-[228px]" : "w-full max-w-[380px] text-[13px]"
         }`}
       >
         {/* ================================================================ */}

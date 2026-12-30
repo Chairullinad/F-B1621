@@ -86,6 +86,7 @@ fun OrdersScreen(
     bottomBarClearance: Dp = 104.dp,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val paperSize by viewModel.paperSize.collectAsState()
 
     Column(
         modifier = Modifier
@@ -251,6 +252,8 @@ fun OrdersScreen(
             onPrintCustomer = { viewModel.printPreviewReceiptNow(receipt) },
             onPrintChecker = { viewModel.printPreviewCheckerNow(receipt) },
             onDismiss = viewModel::dismissPreviewReceipt,
+            paperSize = paperSize,
+            onSelectPaperSize = viewModel::selectPaperSize,
         )
     }
 

@@ -24,6 +24,12 @@ export const ESC_POS_COLUMN_WIDTHS: Record<ReceiptPaperSize, number> = {
 };
 
 const CMD_INIT = [0x1b, 0x40] as const;
+const CMD_FONT_A = [0x1b, 0x4d, 0x00] as const;
+const CMD_LEFT_MARGIN_ZERO = [0x1d, 0x4c, 0x00, 0x00] as const;
+const CMD_PRINT_AREA_WIDTH: Record<ReceiptPaperSize, readonly number[]> = {
+  "58mm": [0x1d, 0x57, 0x80, 0x01], // 384 dots (48mm printable / 32 kolom)
+  "80mm": [0x1d, 0x57, 0x40, 0x02], // 576 dots (72mm printable / 48 kolom)
+};
 const CMD_ALIGN_LEFT = [0x1b, 0x61, 0x00] as const;
 const CMD_ALIGN_CENTER = [0x1b, 0x61, 0x01] as const;
 const CMD_BOLD_ON = [0x1b, 0x45, 0x01] as const;
@@ -38,6 +44,12 @@ const CMD_NEWLINE = [0x0a] as const;
 
 export function getEscPosColumnWidth(paperSize: ReceiptPaperSize): number {
   return ESC_POS_COLUMN_WIDTHS[paperSize];
+}
+
+export function getEscPosPrintAreaWidthCommand(
+  paperSize: ReceiptPaperSize
+): readonly number[] {
+  return CMD_PRINT_AREA_WIDTH[paperSize];
 }
 
 /**
@@ -148,6 +160,14 @@ function centerText(text: string, width: number): string[] {
 
 class EscPosBufferBuilder {
   private readonly chunks: number[] = [];
+
+  initLayout(paperSize: ReceiptPaperSize): this {
+    return this.appendBytes(CMD_INIT)
+      .appendBytes(CMD_FONT_A)
+      .appendBytes(CMD_LEFT_MARGIN_ZERO)
+      .appendBytes(getEscPosPrintAreaWidthCommand(paperSize))
+      .appendBytes(CMD_SIZE_NORMAL);
+  }
 
   appendBytes(bytes: readonly number[]): this {
     for (const b of bytes) {
@@ -620,7 +640,7 @@ export function buildOrderReceiptEscPosBytes(
         : "TUNAI";
   const isCompact = options.printTemplate === "compact";
 
-  builder.appendBytes(CMD_INIT).appendBytes(CMD_SIZE_NORMAL);
+  builder.initLayout(options.paperSize);
 
   if (options.mode === "both" || options.mode === "customer") {
     builder
@@ -903,8 +923,7 @@ export function buildBluetoothTestPrintEscPosBytes(
   const builder = new EscPosBufferBuilder();
 
   builder
-    .appendBytes(CMD_INIT)
-    .appendBytes(CMD_SIZE_NORMAL)
+    .initLayout(paperSize)
     .appendWrappedLines("f&b1621 POS", width, { align: "center", bold: true })
     .appendWrappedLines("TES CETAK PRINTER BLUETOOTH", width, {
       align: "center",
@@ -991,8 +1010,7 @@ export function buildShiftClosingEscPosBytes(
   const builder = new EscPosBufferBuilder();
 
   builder
-    .appendBytes(CMD_INIT)
-    .appendBytes(CMD_SIZE_NORMAL)
+    .initLayout(input.paperSize)
     .appendWrappedLines(input.outletName.toUpperCase(), width, {
       align: "center",
       bold: true,
@@ -1251,8 +1269,7 @@ export function buildMenuSalesReportEscPosBytes(
   const builder = new EscPosBufferBuilder();
 
   builder
-    .appendBytes(CMD_INIT)
-    .appendBytes(CMD_SIZE_NORMAL)
+    .initLayout(input.paperSize)
     .appendWrappedLines(input.outletName.toUpperCase(), width, {
       align: "center",
       bold: true,

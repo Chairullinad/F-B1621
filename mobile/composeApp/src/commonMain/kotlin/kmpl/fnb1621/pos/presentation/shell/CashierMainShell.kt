@@ -145,12 +145,14 @@ fun CashierMainShell(
             opnameViewModel.loadData()
             wasteViewModel.loadData()
             attendanceViewModel.loadWorkspace()
+            printerViewModel.syncStationPaperSizeIfUnset()
         }
     }
 
     LaunchedEffect(Unit) {
         session = restoreSessionUseCase()
         session?.user?.role?.let(closingViewModel::setStaffRole)
+        printerViewModel.syncStationPaperSizeIfUnset()
     }
 
     LaunchedEffect(dashboardViewModel) {

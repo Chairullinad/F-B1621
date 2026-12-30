@@ -174,7 +174,12 @@ fun PrinterSettingsDialog(
                         FilterChip(
                             selected = paperSize == sizeOption,
                             onClick = { viewModel.selectPaperSize(sizeOption) },
-                            label = { Text(sizeOption.label, fontSize = 12.sp) },
+                            label = {
+                                Text(
+                                    "${sizeOption.label} (${sizeOption.columnWidth} kol)",
+                                    fontSize = 12.sp,
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = FnbColors.PrimaryBlue,
                                 selectedLabelColor = Color.White,

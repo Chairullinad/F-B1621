@@ -37,6 +37,7 @@ import {
   type BluetoothPrinterState,
 } from "@/lib/bluetooth-printer";
 import { buildBluetoothTestPrintEscPosBytes } from "@/lib/escpos";
+import { syncLocalReceiptPaperPreference } from "@/lib/print-preferences";
 import {
   buildSamplePrinterPreviewLines,
   filterPrinterStations,
@@ -360,6 +361,9 @@ export function PrinterSettingsManager({
           toast.error(res.message);
           return;
         }
+        if (stationRole === "cashier") {
+          syncLocalReceiptPaperPreference("station", paperSize);
+        }
         toast.success(res.message);
         closeForm();
         router.refresh();
@@ -379,6 +383,9 @@ export function PrinterSettingsManager({
       if (!res.ok) {
         toast.error(res.message);
         return;
+      }
+      if (stationRole === "cashier") {
+        syncLocalReceiptPaperPreference("station", paperSize);
       }
       if (res.stationId) {
         promoteStationConnectionSlot(DRAFT_STATION_SLOT, res.stationId);
@@ -738,8 +745,8 @@ export function PrinterSettingsManager({
                     </div>
                   </div>
                   <div
-                    className={`rounded-xl border border-slate-200 bg-white px-4 py-4 shadow-sm font-mono text-xs leading-relaxed text-slate-900 ${
-                      paperSize === "80mm" ? "w-full max-w-[300px]" : "w-[235px]"
+                    className={`rounded-xl border border-slate-200 bg-white px-4 py-4 shadow-sm font-mono text-xs leading-relaxed text-slate-900 overflow-x-auto ${
+                      paperSize === "80mm" ? "w-full max-w-[390px]" : "w-[235px]"
                     }`}
                   >
                     {previewLines.map((line, idx) => {

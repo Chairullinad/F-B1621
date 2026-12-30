@@ -105,6 +105,7 @@ fun PosScreen(
     onOrderCompleted: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val paperSize by viewModel.paperSize.collectAsState()
     val printerState by printerViewModel.connectionState.collectAsState()
     var showPrinterDialog by remember { mutableStateOf(false) }
 
@@ -664,6 +665,8 @@ fun PosScreen(
             onPrintCustomer = { viewModel.printCustomerReceipt(receipt) },
             onPrintChecker = { viewModel.printCheckerTicket(receipt) },
             onDismiss = { viewModel.setPreviewReceipt(null) },
+            paperSize = paperSize,
+            onSelectPaperSize = viewModel::selectPaperSize,
         )
     }
 

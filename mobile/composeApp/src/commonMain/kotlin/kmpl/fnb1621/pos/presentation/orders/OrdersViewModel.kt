@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.printer.EscPosReceiptBuilder
+import kmpl.fnb1621.pos.core.printer.PaperSize
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.printer.ThermalPrinterManager
 import kmpl.fnb1621.pos.core.util.formatRupiah
@@ -109,6 +110,14 @@ class OrdersViewModel(
 
     private val _uiState = MutableStateFlow(OrdersUiState())
     val uiState: StateFlow<OrdersUiState> = _uiState.asStateFlow()
+    val paperSize: StateFlow<PaperSize> = printerManager.paperSize
+
+    fun selectPaperSize(size: PaperSize) {
+        printerManager.setPaperSize(size)
+        viewModelScope.launch {
+            printerManager.persistPaperSize(size)
+        }
+    }
 
     init {
         loadInitial()

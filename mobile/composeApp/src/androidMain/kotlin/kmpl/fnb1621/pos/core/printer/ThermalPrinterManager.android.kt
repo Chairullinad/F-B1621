@@ -37,11 +37,46 @@ actual class ThermalPrinterManager(
     private val _paperSize = MutableStateFlow(PaperSize.MM_58)
     actual val paperSize: StateFlow<PaperSize> = _paperSize.asStateFlow()
 
+    @Volatile
+    private var hasExplicitPaperOverride = false
+
     private var activeSocket: BluetoothSocket? = null
     private var connectedPrinter: PairedThermalPrinter? = null
 
     actual fun setPaperSize(size: PaperSize) {
+        hasExplicitPaperOverride = true
         _paperSize.value = size
+    }
+
+    actual suspend fun persistPaperSize(size: PaperSize) {
+        hasExplicitPaperOverride = true
+        _paperSize.value = size
+        sessionStorage.savePaperSizeName(size.name)
+        val saved = sessionStorage.readSavedPrinter()
+        if (saved != null && saved.paperSizeName != size.name) {
+            sessionStorage.savePrinter(saved.copy(paperSizeName = size.name))
+        }
+    }
+
+    actual suspend fun restoreSavedPaperSize() {
+        if (hasExplicitPaperOverride) return
+        val savedName = sessionStorage.readPaperSizeName()
+            ?: sessionStorage.readSavedPrinter()?.paperSizeName
+            ?: return
+        runCatching { PaperSize.valueOf(savedName) }
+            .getOrNull()
+            ?.let { _paperSize.value = it }
+    }
+
+    actual suspend fun syncStationPaperSizeIfUnset(size: PaperSize) {
+        if (hasExplicitPaperOverride) return
+        if (sessionStorage.readPaperSizeName() != null) return
+        _paperSize.value = size
+        sessionStorage.savePaperSizeName(size.name)
+        val saved = sessionStorage.readSavedPrinter()
+        if (saved != null && saved.paperSizeName != size.name) {
+            sessionStorage.savePrinter(saved.copy(paperSizeName = size.name))
+        }
     }
 
     actual fun getRequiredPermissions(): List<String> =
@@ -140,10 +175,8 @@ actual class ThermalPrinterManager(
         }
 
     actual suspend fun reconnectSavedIfPossible(): Boolean {
+        restoreSavedPaperSize()
         val saved = sessionStorage.readSavedPrinter() ?: return false
-        runCatching {
-            _paperSize.value = PaperSize.valueOf(saved.paperSizeName)
-        }
         val current = activeSocket
         if (current != null && current.isConnected && connectedPrinter?.macAddress == saved.macAddress) {
             _state.value = PrinterConnectionState.Connected(

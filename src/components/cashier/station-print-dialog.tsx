@@ -50,13 +50,18 @@ import {
 import {
   buildStationPrintJobsForOrder,
   DEFAULT_CASHIER_PRINT_PREFERENCES,
+  LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY,
   loadCashierPrintPreferences,
+  resolveAutoPrintPaperSizeOverride,
   resolveEffectiveStationRole,
+  resolvePreferredPaperSizeForStations,
   resolveTargetStationsForAutoPrint,
   saveCashierPrintPreferences,
+  syncLocalReceiptPaperPreference,
   type AutoPrintScope,
   type AutoPrintTrigger,
   type CashierPrintPreferences,
+  type PaperSizeMode,
 } from "@/lib/print-preferences";
 import {
   PRINTER_STATION_ROLE_SHORT_LABELS,
@@ -332,11 +337,13 @@ export function useCashierPrintController(
       onlyLatestKitchenBatch?: boolean;
       failurePrefix: string;
     }): Promise<AutoPrintDispatchResult> => {
+      const currentPrefs = loadCashierPrintPreferences();
       const jobs = buildStationPrintJobsForOrder({
         receipt: params.receipt,
         stations: params.stations,
         onlyLatestKitchenBatch: params.onlyLatestKitchenBatch,
         trigger: params.trigger,
+        paperSizeOverride: resolveAutoPrintPaperSizeOverride(currentPrefs),
       });
 
       const res = await printOrderToStations(jobs);
@@ -689,6 +696,12 @@ export function CashierPrinterToolbar({
               Mencetak Otomatis...
             </span>
           )}
+
+          {(prefs.paperSizeMode === "58mm" || prefs.paperSizeMode === "80mm") && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+              Kertas: {prefs.paperSizeMode}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -812,6 +825,49 @@ export function CashierPrinterToolbar({
 
       {expanded && (
         <div className="mt-3 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+          {/* Ukuran Kertas Perangkat / Station */}
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Ukuran Kertas Printer Kasir
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { mode: "station" as PaperSizeMode, label: "Ikuti Pengaturan Station" },
+                  { mode: "58mm" as PaperSizeMode, label: "58mm (32 kolom)" },
+                  { mode: "80mm" as PaperSizeMode, label: "80mm (48 kolom)" },
+                ] as const
+              ).map((opt) => {
+                const currentMode: PaperSizeMode =
+                  prefs.paperSizeMode ?? "station";
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => {
+                      const fallbackPaper =
+                        activeStations.find(
+                          (s) => resolveEffectiveStationRole(s) === "cashier"
+                        )?.paperSize ?? activeStations[0]?.paperSize;
+                      const updated = syncLocalReceiptPaperPreference(
+                        opt.mode,
+                        fallbackPaper
+                      );
+                      updatePrefs(updated);
+                    }}
+                    className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      currentMode === opt.mode
+                        ? "border-[#1E88E5] bg-sky-50 text-[#1E88E5] dark:bg-sky-950/60 dark:text-sky-300"
+                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Tujuan Auto-Cetak */}
           <div className="space-y-1.5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1020,6 +1076,7 @@ export function StationPrintDialog({
     isOpenBill ? "kitchen" : "both"
   );
   const [paperSize, setPaperSize] = useState<ReceiptPaperSize>("58mm");
+  const [hasDialogPaperOverride, setHasDialogPaperOverride] = useState(false);
   const [onlyLatestBatch, setOnlyLatestBatch] = useState<boolean>(isOpenBill);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
@@ -1032,6 +1089,8 @@ export function StationPrintDialog({
     () => printerStations.filter((s) => s.deletedAt === null && s.isActive),
     [printerStations]
   );
+  const activeStationsRef = useRef(activeStations);
+  activeStationsRef.current = activeStations;
 
   useEffect(() => {
     if (!open || !orderId) return;
@@ -1044,7 +1103,20 @@ export function StationPrintDialog({
     setOnlyLatestBatch(Boolean(isOpenBill));
 
     const prefs = loadCashierPrintPreferences();
-    setPaperSize(prefs.defaultPaperSize);
+    const legacySize =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY)
+        : null;
+    setPaperSize(
+      resolvePreferredPaperSizeForStations({
+        stations: activeStationsRef.current,
+        prefs,
+        legacyReceiptSize: legacySize,
+      })
+    );
+    setHasDialogPaperOverride(
+      prefs.paperSizeMode === "58mm" || prefs.paperSizeMode === "80mm"
+    );
 
     void getOrderReceiptDetail(orderId)
       .then((res) => {
@@ -1091,6 +1163,19 @@ export function StationPrintDialog({
   const hasBatchHistory =
     Boolean(receipt?.isOpenBill) && (receipt?.currentKitchenBatch ?? 1) > 1;
 
+  const stationPaperOverride: ReceiptPaperSize | undefined =
+    hasDialogPaperOverride ||
+    resolveAutoPrintPaperSizeOverride(loadCashierPrintPreferences()) !==
+      undefined
+      ? paperSize
+      : undefined;
+
+  function handleSelectDialogPaperSize(nextSize: ReceiptPaperSize) {
+    setPaperSize(nextSize);
+    setHasDialogPaperOverride(true);
+    syncLocalReceiptPaperPreference(nextSize);
+  }
+
   async function handleAutoPrintAllStations(includeCashier: boolean) {
     if (!receipt) return;
     setBusyAction("auto-all");
@@ -1107,6 +1192,7 @@ export function StationPrintDialog({
           receipt,
           stations: targetStations,
           onlyLatestKitchenBatch: onlyLatestBatch,
+          paperSizeOverride: stationPaperOverride ?? paperSize,
         });
         const res = await printOrderToStations(jobs);
         setOutcomes(res.outcomes);
@@ -1168,8 +1254,9 @@ export function StationPrintDialog({
     setStatusMessage(null);
     try {
       const effectiveRole = resolveEffectiveStationRole(station);
+      const effectivePaper = stationPaperOverride ?? station.paperSize;
       const payload = buildOrderReceiptEscPosBytes(receipt, {
-        paperSize: station.paperSize,
+        paperSize: effectivePaper,
         mode: slipMode,
         stationName: station.stationName,
         stationRole: effectiveRole,
@@ -1213,6 +1300,7 @@ export function StationPrintDialog({
                 receipt,
                 stations: targetStationsForSlip,
                 onlyLatestKitchenBatch: onlyLatestBatch,
+                paperSizeOverride: stationPaperOverride,
               })
             : targetStationsForSlip.map((station) => ({
                 stationId: station.id,
@@ -1220,7 +1308,7 @@ export function StationPrintDialog({
                 btDeviceId: station.btDeviceId,
                 btDeviceName: station.btDeviceName,
                 bytes: buildOrderReceiptEscPosBytes(receipt, {
-                  paperSize: station.paperSize,
+                  paperSize: stationPaperOverride ?? station.paperSize,
                   mode: slipMode,
                   stationName: station.stationName,
                   stationRole: resolveEffectiveStationRole(station),
@@ -1417,7 +1505,7 @@ export function StationPrintDialog({
                         type="button"
                         size="sm"
                         variant={paperSize === sz ? "default" : "outline"}
-                        onClick={() => setPaperSize(sz)}
+                        onClick={() => handleSelectDialogPaperSize(sz)}
                         className="h-8 px-2.5 text-xs"
                       >
                         {sz}
@@ -1497,7 +1585,7 @@ export function StationPrintDialog({
                               </span>
                               <Badge variant="outline" className="text-[10px]">
                                 {PRINTER_STATION_ROLE_SHORT_LABELS[effectiveRole]} •{" "}
-                                {station.paperSize}
+                                {stationPaperOverride ?? station.paperSize}
                               </Badge>
                               {connected && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
@@ -1594,12 +1682,13 @@ export function StationPrintDialog({
               {/* Preview Teks Thermal Cepat */}
               <div className="space-y-1">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Pratinjau Isi Cetakan ({paperSize})
+                  Pratinjau Isi Cetakan ({paperSize} •{" "}
+                  {paperSize === "80mm" ? "48 kolom" : "32 kolom"})
                 </p>
                 <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-slate-900 dark:text-slate-100">
                   <div
                     className={`mx-auto space-y-0.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 font-mono ${
-                      paperSize === "80mm" ? "max-w-[340px]" : "max-w-[260px]"
+                      paperSize === "80mm" ? "max-w-[390px]" : "max-w-[270px]"
                     }`}
                   >
                     {previewLines.map((entry, idx) => {

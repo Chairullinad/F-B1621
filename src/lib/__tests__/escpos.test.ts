@@ -10,6 +10,7 @@ import {
   encodeEscPosBytesToBase64,
   formatEscPosColumns,
   getEscPosColumnWidth,
+  getEscPosPrintAreaWidthCommand,
   sanitizeEscPosText,
 } from "../escpos.ts";
 import type { OrderReceiptDetail } from "../../server/cashier.ts";
@@ -346,5 +347,46 @@ describe("src/lib/escpos.ts", () => {
     assert.ok(menuReportAscii.includes("PENJUALAN BERDASARKAN MENU"));
     assert.ok(menuReportAscii.includes("TOTAL PEMBAYARAN"));
     assert.ok(menuReportAscii.includes("Rp 60.000"));
+  });
+
+  it("mengirim perintah ESC/POS lebar area cetak penuh 576 dot (80mm / 48 kolom) vs 384 dot (58mm / 32 kolom)", () => {
+    assert.deepEqual(
+      getEscPosPrintAreaWidthCommand("58mm"),
+      [0x1d, 0x57, 0x80, 0x01]
+    );
+    assert.deepEqual(
+      getEscPosPrintAreaWidthCommand("80mm"),
+      [0x1d, 0x57, 0x40, 0x02]
+    );
+
+    const bytes80 = buildOrderReceiptEscPosBytes(SAMPLE_RECEIPT, {
+      paperSize: "80mm",
+      mode: "customer",
+    });
+    const buf80 = Buffer.from(bytes80);
+    assert.ok(buf80.includes(Buffer.from([0x1b, 0x4d, 0x00]))); // Font A
+    assert.ok(buf80.includes(Buffer.from([0x1d, 0x4c, 0x00, 0x00]))); // GS L 0 0
+    assert.ok(buf80.includes(Buffer.from([0x1d, 0x57, 0x40, 0x02]))); // GS W 576 dots
+
+    const ascii80 = buf80.toString("ascii");
+    assert.ok(ascii80.includes("=".repeat(48)));
+    assert.ok(ascii80.includes("-".repeat(48)));
+
+    const lines80 = buildOrderReceiptTextLines(SAMPLE_RECEIPT, {
+      paperSize: "80mm",
+      mode: "both",
+    });
+    assert.ok(lines80.some((line) => line.length === 48));
+
+    const test80 = Buffer.from(
+      buildBluetoothTestPrintEscPosBytes("80mm", "EPSON-TM82")
+    );
+    assert.ok(test80.includes(Buffer.from([0x1d, 0x57, 0x40, 0x02])));
+    assert.ok(test80.toString("ascii").includes("80mm (48 col)"));
+    assert.ok(
+      test80
+        .toString("ascii")
+        .includes("123456789012345678901234567890123456789012345678")
+    );
   });
 });

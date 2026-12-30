@@ -2,11 +2,13 @@ package kmpl.fnb1621.pos.presentation.printer
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kmpl.fnb1621.pos.core.network.ApiResult
 import kmpl.fnb1621.pos.core.printer.EscPosReceiptBuilder
 import kmpl.fnb1621.pos.core.printer.PairedThermalPrinter
 import kmpl.fnb1621.pos.core.printer.PaperSize
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
 import kmpl.fnb1621.pos.core.printer.ThermalPrinterManager
+import kmpl.fnb1621.pos.domain.usecase.GetPrinterStationsUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +28,7 @@ data class PrinterUiState(
 
 class PrinterViewModel(
     private val printerManager: ThermalPrinterManager,
+    private val getPrinterStationsUseCase: GetPrinterStationsUseCase? = null,
 ) : ViewModel() {
     val connectionState: StateFlow<PrinterConnectionState> = printerManager.state
     val paperSize: StateFlow<PaperSize> = printerManager.paperSize
@@ -34,6 +37,9 @@ class PrinterViewModel(
     val uiState: StateFlow<PrinterUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            printerManager.restoreSavedPaperSize()
+        }
         refreshStatusAndAutoReconnect()
     }
 
@@ -57,10 +63,35 @@ class PrinterViewModel(
     fun refreshStatusAndAutoReconnect() {
         val granted = printerManager.hasBluetoothPermissions()
         _uiState.update { it.copy(hasPermission = granted) }
-        if (granted) {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            printerManager.restoreSavedPaperSize()
+            if (granted) {
                 printerManager.reconnectSavedIfPossible()
                 loadPairedPrinters()
+            }
+        }
+    }
+
+    fun syncStationPaperSizeIfUnset() {
+        val useCase = getPrinterStationsUseCase ?: return
+        viewModelScope.launch {
+            printerManager.restoreSavedPaperSize()
+            when (val res = useCase()) {
+                is ApiResult.Success -> {
+                    val active = res.data.stations.filter { it.isActive }
+                    val cashierStation = active.firstOrNull {
+                        it.stationRole.equals("cashier", ignoreCase = true)
+                    } ?: active.firstOrNull()
+                    if (cashierStation != null) {
+                        val size = if (cashierStation.paperSize == "80mm") {
+                            PaperSize.MM_80
+                        } else {
+                            PaperSize.MM_58
+                        }
+                        printerManager.syncStationPaperSizeIfUnset(size)
+                    }
+                }
+                is ApiResult.Error -> Unit
             }
         }
     }
@@ -127,6 +158,9 @@ class PrinterViewModel(
 
     fun selectPaperSize(size: PaperSize) {
         printerManager.setPaperSize(size)
+        viewModelScope.launch {
+            printerManager.persistPaperSize(size)
+        }
     }
 
     fun toggleAutoPrintOnPay() {

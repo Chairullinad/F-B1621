@@ -121,4 +121,43 @@ class EscPosReceiptBuilderTest {
         assertTrue(ascii.contains("Rp 1.230.000"))
         assertTrue(ascii.contains("PAS (Rp 0)"))
     }
+
+    @Test
+    fun receipt80mmSetsFull576DotPrintAreaAnd48ColumnLayout() {
+        val bytes80 = EscPosReceiptBuilder.buildCustomerReceipt(sampleReceipt, PaperSize.MM_80)
+        val ascii80 = bytes80.decodeToString()
+        val gsW80 = byteArrayOf(0x1D, 0x57, 0x40, 0x02)
+        val gsLZero = byteArrayOf(0x1D, 0x4C, 0x00, 0x00)
+        val fontA = byteArrayOf(0x1B, 0x4D, 0x00)
+
+        assertTrue(containsSequence(bytes80, fontA))
+        assertTrue(containsSequence(bytes80, gsLZero))
+        assertTrue(containsSequence(bytes80, gsW80))
+        assertTrue(ascii80.contains("-".repeat(48)))
+
+        val bytes58 = EscPosReceiptBuilder.buildCustomerReceipt(sampleReceipt, PaperSize.MM_58)
+        val gsW58 = byteArrayOf(0x1D, 0x57, 0x80.toByte(), 0x01)
+        assertTrue(containsSequence(bytes58, gsW58))
+
+        val test80 = EscPosReceiptBuilder.buildTestPrint("LATTE SPACE", PaperSize.MM_80)
+        val testAscii = test80.decodeToString()
+        assertTrue(containsSequence(test80, gsW80))
+        assertTrue(testAscii.contains("80mm (48 col)"))
+        assertTrue(testAscii.contains("123456789012345678901234567890123456789012345678"))
+    }
+
+    private fun containsSequence(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty() || haystack.size < needle.size) return false
+        for (i in 0..haystack.size - needle.size) {
+            var match = true
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) {
+                    match = false
+                    break
+                }
+            }
+            if (match) return true
+        }
+        return false
+    }
 }

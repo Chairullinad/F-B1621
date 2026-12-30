@@ -8,6 +8,7 @@ import type { OrderReceiptDetail } from "../server/cashier.ts";
 
 export type AutoPrintScope = "front_and_kitchen" | "stations_only" | "custom";
 export type AutoPrintTrigger = "paid" | "cashier_paid" | "open_bill";
+export type PaperSizeMode = "station" | ReceiptPaperSize;
 
 export interface CashierPrintPreferences {
   autoPrintOnPaid: boolean;
@@ -15,10 +16,12 @@ export interface CashierPrintPreferences {
   autoPrintScope: AutoPrintScope;
   customStationIds: string[];
   defaultPaperSize: ReceiptPaperSize;
+  paperSizeMode?: PaperSizeMode;
   defaultManualSlipMode: ReceiptPrintMode;
 }
 
 const PRINT_PREFS_STORAGE_KEY = "1621_cashier_print_prefs_v1";
+export const LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY = "1621_receipt_paper_size";
 
 export const DEFAULT_CASHIER_PRINT_PREFERENCES: CashierPrintPreferences = {
   autoPrintOnPaid: true,
@@ -26,6 +29,7 @@ export const DEFAULT_CASHIER_PRINT_PREFERENCES: CashierPrintPreferences = {
   autoPrintScope: "front_and_kitchen",
   customStationIds: [],
   defaultPaperSize: "58mm",
+  paperSizeMode: "station",
   defaultManualSlipMode: "both",
 };
 
@@ -39,6 +43,15 @@ export function normalizeCashierPrintPreferences(
 
   const paperSize: ReceiptPaperSize =
     raw?.defaultPaperSize === "80mm" ? "80mm" : "58mm";
+
+  const paperSizeMode: PaperSizeMode =
+    raw?.paperSizeMode === "80mm" || raw?.paperSizeMode === "58mm"
+      ? raw.paperSizeMode
+      : raw?.paperSizeMode === "station"
+        ? "station"
+        : raw?.defaultPaperSize === "80mm"
+          ? "80mm"
+          : "station";
 
   const manualMode: ReceiptPrintMode =
     raw?.defaultManualSlipMode === "customer" ||
@@ -64,6 +77,7 @@ export function normalizeCashierPrintPreferences(
     autoPrintScope: scope,
     customStationIds: Array.from(new Set(customIds)),
     defaultPaperSize: paperSize,
+    paperSizeMode,
     defaultManualSlipMode: manualMode,
   };
 }
@@ -87,13 +101,118 @@ export function saveCashierPrintPreferences(
 ): void {
   if (typeof window === "undefined") return;
   try {
+    const normalized = normalizeCashierPrintPreferences(prefs);
     window.localStorage.setItem(
       PRINT_PREFS_STORAGE_KEY,
-      JSON.stringify(normalizeCashierPrintPreferences(prefs))
+      JSON.stringify(normalized)
     );
   } catch {
     // Abaikan jika localStorage terbatas
   }
+}
+
+/**
+ * Menyinkronkan pilihan ukuran kertas di seluruh preferensi kasir & halaman struk.
+ */
+export function syncLocalReceiptPaperPreference(
+  nextMode: PaperSizeMode,
+  fallbackPaperSize?: ReceiptPaperSize
+): CashierPrintPreferences {
+  const current = loadCashierPrintPreferences();
+  const nextPaper: ReceiptPaperSize =
+    nextMode === "station"
+      ? (fallbackPaperSize ?? current.defaultPaperSize)
+      : nextMode;
+
+  const updated: CashierPrintPreferences = normalizeCashierPrintPreferences({
+    ...current,
+    defaultPaperSize: nextPaper,
+    paperSizeMode: nextMode,
+  });
+
+  saveCashierPrintPreferences(updated);
+
+  if (typeof window !== "undefined") {
+    try {
+      if (nextMode === "station") {
+        if (fallbackPaperSize) {
+          window.localStorage.setItem(
+            LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY,
+            fallbackPaperSize
+          );
+        } else {
+          window.localStorage.removeItem(LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY);
+        }
+      } else {
+        window.localStorage.setItem(
+          LEGACY_RECEIPT_PAPER_SIZE_STORAGE_KEY,
+          nextMode
+        );
+      }
+    } catch {
+      // Abaikan jika localStorage terbatas
+    }
+  }
+
+  return updated;
+}
+
+/**
+ * Menentukan override ukuran kertas untuk auto-cetak station bila perangkat memilih ukuran eksplisit.
+ */
+export function resolveAutoPrintPaperSizeOverride(
+  prefs: CashierPrintPreferences
+): ReceiptPaperSize | undefined {
+  if (prefs.paperSizeMode === "80mm" || prefs.paperSizeMode === "58mm") {
+    return prefs.paperSizeMode;
+  }
+  return undefined;
+}
+
+/**
+ * Menentukan ukuran kertas aktif yang ditampilkan dan dicetak di UI berdasarkan prioritas:
+ * URL ?size= -> preferensi perangkat eksplisit -> penyimpanan legacy -> station kasir/aktif -> default.
+ */
+export function resolvePreferredPaperSizeForStations(params: {
+  stations: ReadonlyArray<
+    Pick<
+      PrinterStationView,
+      "paperSize" | "stationRole" | "stationName" | "isActive" | "deletedAt"
+    >
+  >;
+  prefs: CashierPrintPreferences;
+  urlSizeParam?: string | null;
+  legacyReceiptSize?: string | null;
+}): ReceiptPaperSize {
+  if (params.urlSizeParam === "80mm" || params.urlSizeParam === "58mm") {
+    return params.urlSizeParam;
+  }
+  if (
+    params.prefs.paperSizeMode === "80mm" ||
+    params.prefs.paperSizeMode === "58mm"
+  ) {
+    return params.prefs.paperSizeMode;
+  }
+  if (
+    params.legacyReceiptSize === "80mm" ||
+    params.legacyReceiptSize === "58mm"
+  ) {
+    return params.legacyReceiptSize;
+  }
+
+  const active = params.stations.filter(
+    (s) => s.deletedAt === null && s.isActive
+  );
+  const cashierStation = active.find(
+    (s) => resolveEffectiveStationRole(s) === "cashier"
+  );
+  if (cashierStation) {
+    return cashierStation.paperSize;
+  }
+  if (active[0]) {
+    return active[0].paperSize;
+  }
+  return params.prefs.defaultPaperSize;
 }
 
 /**
@@ -227,6 +346,7 @@ export function buildStationPrintJobsForOrder(params: {
   stations: ReadonlyArray<PrinterStationView>;
   onlyLatestKitchenBatch?: boolean;
   trigger?: AutoPrintTrigger;
+  paperSizeOverride?: ReceiptPaperSize;
 }): Array<{
   stationId: string;
   stationName: string;
@@ -237,6 +357,7 @@ export function buildStationPrintJobsForOrder(params: {
   return params.stations.map((station) => {
     const effectiveRole = resolveEffectiveStationRole(station);
     const spec = resolveStationSlipSpecForTrigger(effectiveRole, params.trigger);
+    const effectivePaperSize = params.paperSizeOverride ?? station.paperSize;
 
     return {
       stationId: station.id,
@@ -244,7 +365,7 @@ export function buildStationPrintJobsForOrder(params: {
       btDeviceId: station.btDeviceId,
       btDeviceName: station.btDeviceName,
       bytes: buildOrderReceiptEscPosBytes(params.receipt, {
-        paperSize: station.paperSize,
+        paperSize: effectivePaperSize,
         mode: spec.mode,
         stationName: station.stationName,
         stationRole: spec.ticketRole,

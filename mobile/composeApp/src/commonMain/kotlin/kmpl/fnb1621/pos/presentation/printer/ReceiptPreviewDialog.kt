@@ -6,14 +6,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -23,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
+import kmpl.fnb1621.pos.core.printer.PaperSize
 import kmpl.fnb1621.pos.core.util.formatIsoToWibDateTime
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.domain.model.PaymentMethod
@@ -34,6 +40,8 @@ fun ReceiptPreviewDialog(
     onPrintCustomer: () -> Unit,
     onPrintChecker: () -> Unit,
     onDismiss: () -> Unit,
+    paperSize: PaperSize = PaperSize.MM_58,
+    onSelectPaperSize: ((PaperSize) -> Unit)? = null,
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -41,7 +49,8 @@ fun ReceiptPreviewDialog(
             color = FnbColors.SurfaceWhite,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 620.dp),
+                .widthIn(max = if (paperSize == PaperSize.MM_80) 440.dp else 340.dp)
+                .heightIn(max = 640.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -158,9 +167,37 @@ fun ReceiptPreviewDialog(
                 }
 
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Kertas: ${paperSize.label} (${paperSize.columnWidth} kol)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FnbColors.TextSecondary,
+                    )
+                    if (onSelectPaperSize != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PaperSize.entries.forEach { sizeOption ->
+                                FilterChip(
+                                    selected = paperSize == sizeOption,
+                                    onClick = { onSelectPaperSize(sizeOption) },
+                                    label = { Text(sizeOption.label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = FnbColors.PrimaryBlue,
+                                        selectedLabelColor = Color.White,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FnbOutlinedButton(
