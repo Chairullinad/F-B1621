@@ -152,6 +152,7 @@ fun CashierMainShell(
     val activeTab = CashierShellTab.entries.firstOrNull { it.key == selectedTabKey }
         ?: CashierShellTab.DASHBOARD
 
+    val outlets = dashboardUiState.summary?.outlets ?: session?.outlets.orEmpty()
     val outletName = dashboardUiState.summary?.activeOutletName
         ?: dashboardUiState.session?.activeOutletName
         ?: ordersUiState.outletName.ifBlank { session?.activeOutletName ?: "1621 GROUP" }
@@ -211,13 +212,20 @@ fun CashierMainShell(
             .background(FnbColors.PageBackground),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header standar 1621 Group adaptif Terang/Gelap
+            // Header Warm Cream / Dark Slate dengan logo 1621 Group, cabang, tanggal WIB & pill menu
             FnbGroupTopBar(
                 outletName = outletName,
                 isPrinterConnected = printerConnState is PrinterConnectionState.Connected,
                 staffName = staffName,
                 onPrinterClick = { showPrinterDialog = true },
                 onAccountClick = { showAccountDialog = true },
+                outlets = outlets,
+                onSelectOutlet = { opt ->
+                    scope.launch {
+                        switchOutletUseCase(opt.id, opt.name)
+                        syncAllOutletViewModels()
+                    }
+                },
                 isDarkMode = FnbColors.isDark,
                 onToggleTheme = { themeController.toggleLightDark(FnbColors.isDark) },
             )

@@ -33,6 +33,9 @@ data class FnbPalette(
     val softBlueTint: Color,
     val softBlueBorder: Color,
     val darkNavy: Color,
+    val heroNavy: Color,
+    val heroNavyText: Color,
+    val warmCreamTile: Color,
     val pageBackground: Color,
     val surfaceWhite: Color,
     val surfaceMuted: Color,
@@ -55,19 +58,22 @@ data class FnbPalette(
 
 val FnbLightPalette = FnbPalette(
     isDark = false,
-    primaryBlue = Color(0xFF1E88E5),
-    primaryBlueDark = Color(0xFF1565C0),
-    accentSkyBlue = Color(0xFF0284C7),
-    softBlueTint = Color(0xFFEBF5FF),
-    softBlueBorder = Color(0xFFBAE6FD),
-    darkNavy = Color(0xFF0F172A),
-    pageBackground = Color(0xFFF4F6F9),
+    primaryBlue = Color(0xFF081E52),
+    primaryBlueDark = Color(0xFF05143B),
+    accentSkyBlue = Color(0xFF1E40AF),
+    softBlueTint = Color(0xFFEAF0FA),
+    softBlueBorder = Color(0xFFC7D7F2),
+    darkNavy = Color(0xFF081E52),
+    heroNavy = Color(0xFF081E52),
+    heroNavyText = Color(0xFFFFFFFF),
+    warmCreamTile = Color(0xFFFDF4E7),
+    pageBackground = Color(0xFFFDF4E7),
     surfaceWhite = Color(0xFFFFFFFF),
-    surfaceMuted = Color(0xFFF8FAFC),
-    borderSlate = Color(0xFFE2E8F0),
-    dividerSlate = Color(0xFFF1F5F9),
-    textPrimary = Color(0xFF0F172A),
-    textSecondary = Color(0xFF475569),
+    surfaceMuted = Color(0xFFFAF0E2),
+    borderSlate = Color(0xFFEFE4D4),
+    dividerSlate = Color(0xFFF3EADC),
+    textPrimary = Color(0xFF081E52),
+    textSecondary = Color(0xFF64748B),
     textMuted = Color(0xFF94A3B8),
     successGreen = Color(0xFF16A34A),
     softGreenBg = Color(0xFFDCFCE7),
@@ -83,17 +89,20 @@ val FnbLightPalette = FnbPalette(
 
 val FnbDarkPalette = FnbPalette(
     isDark = true,
-    primaryBlue = Color(0xFF3898F5),
-    primaryBlueDark = Color(0xFF60A5FA),
+    primaryBlue = Color(0xFF4F86F7),
+    primaryBlueDark = Color(0xFF93C5FD),
     accentSkyBlue = Color(0xFF38BDF8),
-    softBlueTint = Color(0xFF152947),
-    softBlueBorder = Color(0xFF1E40AF),
-    darkNavy = Color(0xFF0F172A),
-    pageBackground = Color(0xFF0B1120),
-    surfaceWhite = Color(0xFF131C2E),
-    surfaceMuted = Color(0xFF1B263B),
-    borderSlate = Color(0xFF2B3A55),
-    dividerSlate = Color(0xFF202D44),
+    softBlueTint = Color(0xFF172747),
+    softBlueBorder = Color(0xFF2B4478),
+    darkNavy = Color(0xFF091122),
+    heroNavy = Color(0xFF0D255B),
+    heroNavyText = Color(0xFFF8FAFC),
+    warmCreamTile = Color(0xFF1C2942),
+    pageBackground = Color(0xFF070D1A),
+    surfaceWhite = Color(0xFF111B2E),
+    surfaceMuted = Color(0xFF18253E),
+    borderSlate = Color(0xFF263552),
+    dividerSlate = Color(0xFF1D2940),
     textPrimary = Color(0xFFF8FAFC),
     textSecondary = Color(0xFFCBD5E1),
     textMuted = Color(0xFF94A3B8),
@@ -120,6 +129,9 @@ object FnbColors {
     val SoftBlueBorder: Color get() = activePalette.softBlueBorder
 
     val DarkNavy: Color get() = activePalette.darkNavy
+    val HeroNavy: Color get() = activePalette.heroNavy
+    val HeroNavyText: Color get() = activePalette.heroNavyText
+    val WarmCreamTile: Color get() = activePalette.warmCreamTile
     val PageBackground: Color get() = activePalette.pageBackground
     val SurfaceWhite: Color get() = activePalette.surfaceWhite
     val SurfaceMuted: Color get() = activePalette.surfaceMuted
@@ -195,9 +207,9 @@ private val FnbDarkColorScheme = darkColorScheme(
 )
 
 private val FnbShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
 )
 
 @Composable

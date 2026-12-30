@@ -1,6 +1,7 @@
 package kmpl.fnb1621.pos.core.util
 
 import kotlinx.datetime.Clock
+import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -79,6 +80,45 @@ private val SHORT_MONTHS_ID = listOf(
     "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
     "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
 )
+
+private val FULL_MONTHS_ID = listOf(
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+)
+
+private fun dayOfWeekToIndo(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
+    DayOfWeek.MONDAY -> "Senin"
+    DayOfWeek.TUESDAY -> "Selasa"
+    DayOfWeek.WEDNESDAY -> "Rabu"
+    DayOfWeek.THURSDAY -> "Kamis"
+    DayOfWeek.FRIDAY -> "Jumat"
+    DayOfWeek.SATURDAY -> "Sabtu"
+    DayOfWeek.SUNDAY -> "Minggu"
+}
+
+/**
+ * Format tanggal lengkap bahasa Indonesia dalam WIB, misalnya: "Senin, 28 Desember 2026".
+ */
+fun formatWibFullIndoDate(now: Instant = Clock.System.now()): String {
+    val local = now.toLocalDateTime(WIB_ZONE)
+    val dayName = dayOfWeekToIndo(local.dayOfWeek)
+    val monthName = FULL_MONTHS_ID.getOrElse(local.monthNumber - 1) { local.monthNumber.toString() }
+    return "$dayName, ${local.dayOfMonth} $monthName ${local.year}"
+}
+
+/**
+ * Mengubah nama cabang berhuruf kapital penuh (mis. "LATTE SPACE") menjadi Title Case rapi ("Latte Space").
+ */
+fun formatOutletDisplayName(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "1621 Group"
+    if (clean.none { it.isLowerCase() }) {
+        return clean.split(Regex("\\s+")).joinToString(" ") { word ->
+            word.lowercase().replaceFirstChar { ch -> ch.uppercase() }
+        }
+    }
+    return clean
+}
 
 fun todayWibYmd(now: Instant = Clock.System.now()): String {
     val local = now.toLocalDateTime(WIB_ZONE)

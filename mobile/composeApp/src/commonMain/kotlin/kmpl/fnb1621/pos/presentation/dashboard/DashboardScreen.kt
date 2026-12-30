@@ -1,44 +1,42 @@
 package kmpl.fnb1621.pos.presentation.dashboard
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.automirrored.filled.FactCheck
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.LockClock
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.LocalCafe
+import androidx.compose.material.icons.outlined.RamenDining
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ShoppingCart
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,39 +49,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kmpl.fnb1621.pos.core.designsystem.FnbColors
+import kmpl.fnb1621.pos.core.designsystem.FnbGroupTopBar
 import kmpl.fnb1621.pos.core.designsystem.FnbMessageBanner
 import kmpl.fnb1621.pos.core.designsystem.FnbOutlinedButton
 import kmpl.fnb1621.pos.core.designsystem.FnbPrimaryButton
 import kmpl.fnb1621.pos.core.designsystem.FnbStatusBadge
+import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.printer.PrinterConnectionState
+import kmpl.fnb1621.pos.core.util.formatOutletDisplayName
 import kmpl.fnb1621.pos.core.util.formatRupiah
 import kmpl.fnb1621.pos.core.util.formatYmdToDisplayId
 import kmpl.fnb1621.pos.core.util.todayWibYmd
-import kmpl.fnb1621.pos.domain.model.OutletOption
 import kmpl.fnb1621.pos.presentation.printer.PrinterSettingsDialog
 import kmpl.fnb1621.pos.presentation.printer.PrinterViewModel
-import kmpl.fnb1621.pos.resources.Res
-import kmpl.fnb1621.pos.resources.logo_1621_group
 import kotlinx.datetime.Clock
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
-import org.jetbrains.compose.resources.painterResource
+import org.koin.compose.koinInject
 
-private data class DashboardMenuAction(
+private data class BentoModuleItem(
     val id: String,
     val title: String,
     val subtitle: String,
@@ -93,9 +94,7 @@ private data class DashboardMenuAction(
 )
 
 /**
- * Dashboard Menu meniru layout Drive HP (04.jpg: Ringkasan Penjualan + 4-kolom grid ikon)
- * & Tablet (tablet-root/03.png: Split-Screen Ringkasan di kiri, Menu Horizontal di kanan)
- * dengan tema biru & aset brand web f&b1621.
+ * Dashboard Bento Warm Cream & Deep Midnight Navy (adaptif HP 390px & Tablet Landscape).
  */
 @Composable
 fun DashboardScreen(
@@ -113,6 +112,7 @@ fun DashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val printerConnState by printerViewModel.connectionState.collectAsState()
+    val themeController: ThemeController = koinInject()
     var showPrinterModal by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
@@ -125,61 +125,54 @@ fun DashboardScreen(
 
     val summary = uiState.summary
     val perms = summary?.permissions ?: uiState.session?.permissions
-    val outletName = summary?.activeOutletName ?: uiState.session?.activeOutletName ?: "1621 GROUP"
+    val rawOutletName = summary?.activeOutletName ?: uiState.session?.activeOutletName ?: "1621 Group"
+    val displayOutletName = remember(rawOutletName) { formatOutletDisplayName(rawOutletName) }
+    val outlets = summary?.outlets ?: uiState.session?.outlets.orEmpty()
     val pendingOrders = summary?.pendingOrdersCount ?: 0
 
-    val menuItems = remember(perms, pendingOrders) {
+    val bentoModules = remember(perms, pendingOrders) {
         buildList {
             if (perms?.canPos != false) {
                 add(
-                    DashboardMenuAction(
+                    BentoModuleItem(
                         id = "orders",
-                        title = "Pesanan",
-                        subtitle = "Antrean menunggu, klaim QRIS & riwayat struk",
-                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        title = "PESANAN",
+                        subtitle = "Antrean, klaim QRIS & riwayat struk",
+                        icon = Icons.AutoMirrored.Outlined.ReceiptLong,
                         badgeText = if (pendingOrders > 0) "$pendingOrders" else null,
                         onClick = onOpenOrders,
-                    ),
-                )
-                add(
-                    DashboardMenuAction(
-                        id = "pos",
-                        title = "POS Kasir",
-                        subtitle = "Pilih menu, Open Bill, bayar & cetak struk",
-                        icon = Icons.Default.PointOfSale,
-                        onClick = onOpenPos,
-                    ),
-                )
-            }
-            if (perms?.canClosing != false || perms?.canHandover != false) {
-                add(
-                    DashboardMenuAction(
-                        id = "closing",
-                        title = "Closing Shift",
-                        subtitle = "Kas & shift, riwayat, pembukuan & penjualan",
-                        icon = Icons.Default.LockClock,
-                        onClick = onOpenClosing,
                     ),
                 )
             }
             if (perms?.canPos != false || perms?.canOpname != false) {
                 add(
-                    DashboardMenuAction(
+                    BentoModuleItem(
                         id = "stock_menu",
-                        title = "Stok Menu & Kiriman",
-                        subtitle = "Ketersediaan menu, kiriman stok & request",
+                        title = "STOK & KIRIMAN",
+                        subtitle = "Ketersediaan menu, kiriman & request",
                         icon = Icons.Outlined.Inventory2,
                         onClick = onOpenStockMenu,
                     ),
                 )
             }
+            if (perms?.canClosing != false || perms?.canHandover != false) {
+                add(
+                    BentoModuleItem(
+                        id = "closing",
+                        title = "CLOSING SHIFT",
+                        subtitle = "Kas, riwayat & pembukuan",
+                        icon = Icons.Outlined.Schedule,
+                        onClick = onOpenClosing,
+                    ),
+                )
+            }
             if (perms?.canOpname != false) {
                 add(
-                    DashboardMenuAction(
+                    BentoModuleItem(
                         id = "stock_opname",
-                        title = "Stock Opname",
-                        subtitle = "Hitung fisik stok Blind Count & TTD digital",
-                        icon = Icons.AutoMirrored.Filled.FactCheck,
+                        title = "STOCK OPNAME",
+                        subtitle = "Blind count & TTD digital",
+                        icon = Icons.AutoMirrored.Outlined.FactCheck,
                         onClick = onOpenOpname,
                     ),
                 )
@@ -193,18 +186,21 @@ fun DashboardScreen(
             .background(FnbColors.PageBackground),
     ) {
         if (showTopBar) {
-            // Header Ala Drive (Soft Blue Gradient Header + Logo 1621 Group + Printer + Akun)
-            DashboardHeaderBar(
-                outletName = outletName,
-                printerState = printerConnState,
+            FnbGroupTopBar(
+                outletName = rawOutletName,
+                isPrinterConnected = printerConnState is PrinterConnectionState.Connected,
                 staffName = uiState.session?.user?.fullName ?: "Staf",
                 onPrinterClick = { showPrinterModal = true },
                 onAccountClick = { viewModel.setShowAccountDialog(true) },
+                outlets = outlets,
+                onSelectOutlet = { outlet -> viewModel.selectOutlet(outlet, onOutletSwitched) },
+                isDarkMode = FnbColors.isDark,
+                onToggleTheme = { themeController.toggleLightDark(FnbColors.isDark) },
             )
         }
 
         uiState.errorMessage?.let { err ->
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 FnbMessageBanner(message = err, isError = true)
             }
         }
@@ -212,96 +208,63 @@ fun DashboardScreen(
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val isTablet = maxWidth >= 720.dp
 
-            if (isTablet) {
-                // Layout Tablet Split-Screen ala Drive tablet-root/03.png
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Column(
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 6.dp,
+                        bottom = 16.dp + bottomBarClearance,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isTablet) 16.dp else 14.dp),
+            ) {
+                // Baris KPI Atas (4 Kartu di Tablet / 2x2 di HP)
+                DashboardKpiStrip(
+                    uiState = uiState,
+                    isTablet = isTablet,
+                    onOpenDateFilter = { viewModel.setShowDateFilterDialog(true) },
+                    onOpenShiftClosing = onOpenClosing,
+                )
+
+                // Area Bento Utama (Hero Navy + 4 Kartu Putih Modul)
+                if (isTablet) {
+                    Row(
                         modifier = Modifier
-                            .weight(0.37f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 16.dp, bottom = 16.dp + bottomBarClearance),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        SalesSummaryCard(
-                            uiState = uiState,
-                            onSelectOutlet = { outlet ->
-                                viewModel.selectOutlet(outlet, onOutletSwitched)
-                            },
-                            onOpenDatePicker = { viewModel.setShowDateFilterDialog(true) },
-                            onRefresh = viewModel::refreshSummary,
+                        HeroPosBentoCard(
+                            outletName = displayOutletName,
+                            canOpenPos = perms?.canPos != false,
+                            onOpenPos = onOpenPos,
+                            modifier = Modifier
+                                .weight(0.46f)
+                                .fillMaxHeight()
+                                .heightIn(min = 320.dp),
                         )
-                        ActiveShiftStatusCard(uiState = uiState)
-                    }
 
-                    Column(
+                        BentoModuleGrid(
+                            modules = bentoModules,
+                            modifier = Modifier.weight(0.54f),
+                        )
+                    }
+                } else {
+                    HeroPosBentoCard(
+                        outletName = displayOutletName,
+                        canOpenPos = perms?.canPos != false,
+                        onOpenPos = onOpenPos,
                         modifier = Modifier
-                            .weight(0.63f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                            .padding(top = 16.dp, bottom = 16.dp + bottomBarClearance),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Surface(
-                            color = FnbColors.SoftBlueTint,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, FnbColors.SoftBlueBorder),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Pilih Modul Operasional POS & Inventori",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = FnbColors.PrimaryBlueDark,
-                                )
-                                Text(
-                                    text = outletName,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = FnbColors.PrimaryBlue,
-                                )
-                            }
-                        }
-
-                        TabletMenuCardsGrid(menuItems = menuItems)
-                    }
-                }
-            } else {
-                // Layout Handphone Portrait ala Drive 04.jpg
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 16.dp,
-                            bottom = 16.dp + bottomBarClearance,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    SalesSummaryCard(
-                        uiState = uiState,
-                        onSelectOutlet = { outlet ->
-                            viewModel.selectOutlet(outlet, onOutletSwitched)
-                        },
-                        onOpenDatePicker = { viewModel.setShowDateFilterDialog(true) },
-                        onRefresh = viewModel::refreshSummary,
+                            .fillMaxWidth()
+                            .heightIn(min = 216.dp),
                     )
 
-                    PhoneMenuIconGrid(menuItems = menuItems)
-
-                    ActiveShiftStatusCard(uiState = uiState)
+                    BentoModuleGrid(
+                        modules = bentoModules,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -310,7 +273,7 @@ fun DashboardScreen(
     if (showPrinterModal) {
         PrinterSettingsDialog(
             viewModel = printerViewModel,
-            outletName = outletName,
+            outletName = rawOutletName,
             onDismiss = { showPrinterModal = false },
         )
     }
@@ -335,452 +298,339 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun DashboardHeaderBar(
-    outletName: String,
-    printerState: PrinterConnectionState,
-    staffName: String,
-    onPrinterClick: () -> Unit,
-    onAccountClick: () -> Unit,
+private fun DashboardKpiStrip(
+    uiState: DashboardUiState,
+    isTablet: Boolean,
+    onOpenDateFilter: () -> Unit,
+    onOpenShiftClosing: () -> Unit,
 ) {
-    val headerGradient = Brush.horizontalGradient(
-        colors = listOf(FnbColors.SoftBlueTint, FnbColors.SurfaceWhite, FnbColors.SoftBlueTint),
-    )
-    Surface(shadowElevation = 2.dp, color = FnbColors.SurfaceWhite) {
+    val summary = uiState.summary
+    val showKpi = summary?.permissions?.canDashboardSummary != false
+    val shift = summary?.activeShift
+    val salesLabel = if (uiState.startDateWib == uiState.endDateWib) {
+        "Penjualan hari ini"
+    } else {
+        "Penjualan (${formatYmdToDisplayId(uiState.startDateWib)}–${formatYmdToDisplayId(uiState.endDateWib)})"
+    }
+    val salesValue = if (showKpi) formatRupiah(summary?.totalSales ?: 0L) else "Terkunci"
+    val txValue = if (showKpi) "${summary?.totalTransactions ?: 0}" else "-"
+    val prodValue = if (showKpi) "${summary?.totalProductsSold ?: 0}" else "-"
+
+    if (isTablet) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(headerGradient)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            KpiMetricCard(
+                label = salesLabel,
+                value = salesValue,
+                onClick = onOpenDateFilter,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            KpiMetricCard(
+                label = "Transaksi",
+                value = txValue,
+                onClick = onOpenDateFilter,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            KpiMetricCard(
+                label = "Produk terjual",
+                value = prodValue,
+                onClick = onOpenDateFilter,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            ShiftStatusHeroStripCard(
+                hasDraft = shift?.hasDraft == true,
+                openingCash = shift?.openingCash ?: 0L,
+                cashierInName = shift?.shiftInCashierName ?: "-",
+                onClick = onOpenShiftClosing,
+                modifier = Modifier.weight(1.15f).fillMaxHeight(),
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Image(
-                    painter = painterResource(Res.drawable.logo_1621_group),
-                    contentDescription = "1621 Group",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.height(34.dp).width(92.dp),
+                KpiMetricCard(
+                    label = salesLabel,
+                    value = salesValue,
+                    onClick = onOpenDateFilter,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = outletName,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FnbColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                KpiMetricCard(
+                    label = "Transaksi",
+                    value = txValue,
+                    onClick = onOpenDateFilter,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
-
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                val printerConnected = printerState is PrinterConnectionState.Connected
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (printerConnected) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,
-                    border = BorderStroke(
-                        1.dp,
-                        if (printerConnected) FnbColors.SuccessGreen.copy(alpha = 0.4f) else FnbColors.SoftBlueBorder,
-                    ),
-                    modifier = Modifier.clickable(onClick = onPrinterClick),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (printerConnected) {
-                                Icons.Default.BluetoothConnected
-                            } else {
-                                Icons.Default.Bluetooth
-                            },
-                            contentDescription = "Printer",
-                            tint = if (printerConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (printerConnected) "BT Siap" else "Printer",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (printerConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = onAccountClick,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, FnbColors.PrimaryBlue),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = FnbColors.PrimaryBlue,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = staffName.split(" ").firstOrNull() ?: "Akun",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FnbColors.PrimaryBlue,
-                        maxLines = 1,
-                    )
-                }
+                KpiMetricCard(
+                    label = "Produk terjual",
+                    value = prodValue,
+                    onClick = onOpenDateFilter,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                ShiftStatusHeroStripCard(
+                    hasDraft = shift?.hasDraft == true,
+                    openingCash = shift?.openingCash ?: 0L,
+                    cashierInName = shift?.shiftInCashierName ?: "-",
+                    onClick = onOpenShiftClosing,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SalesSummaryCard(
-    uiState: DashboardUiState,
-    onSelectOutlet: (OutletOption) -> Unit,
-    onOpenDatePicker: () -> Unit,
-    onRefresh: () -> Unit,
+private fun KpiMetricCard(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val summary = uiState.summary
-    val outlets = summary?.outlets ?: uiState.session?.outlets.orEmpty()
-    val currentOutletName = summary?.activeOutletName ?: uiState.session?.activeOutletName ?: "1621 GROUP"
-    var outletDropdownOpen by remember { mutableStateOf(false) }
-
     Surface(
         color = FnbColors.SurfaceWhite,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, FnbColors.BorderSlate),
-        shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
+        shadowElevation = if (FnbColors.isDark) 0.dp else 1.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "Ringkasan Penjualan",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = FnbColors.TextPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+                text = label,
+                fontSize = 12.sp,
+                color = FnbColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            Text(
+                text = value,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = FnbColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
-            // Selector Outlet (meniru dropdown gerai di Drive 04.jpg)
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, FnbColors.BorderSlate),
-                    color = FnbColors.SurfaceMuted,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = outlets.size > 1) {
-                            outletDropdownOpen = true
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .background(FnbColors.SoftBlueTint, RoundedCornerShape(8.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Storefront,
-                                contentDescription = null,
-                                tint = FnbColors.PrimaryBlue,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentOutletName,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FnbColors.TextPrimary,
-                            )
-                            Text(
-                                text = summary?.periodLabel ?: "Hari Ini (WIB)",
-                                fontSize = 11.sp,
-                                color = FnbColors.TextSecondary,
-                            )
-                        }
-                        if (outlets.size > 1) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Pilih Outlet",
-                                tint = FnbColors.PrimaryBlue,
-                            )
-                        }
-                    }
-                }
+@Composable
+private fun ShiftStatusHeroStripCard(
+    hasDraft: Boolean,
+    openingCash: Long,
+    cashierInName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = FnbColors.HeroNavy,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = if (hasDraft) "Draft shift aktif" else "Shift baru",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = FnbColors.HeroNavyText,
+                maxLines = 1,
+            )
+            Text(
+                text = "Modal awal: ${formatRupiah(openingCash)}",
+                fontSize = 11.5.sp,
+                color = FnbColors.HeroNavyText.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Kasir in: $cashierInName",
+                fontSize = 11.5.sp,
+                color = FnbColors.HeroNavyText.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
-                DropdownMenu(
-                    expanded = outletDropdownOpen,
-                    onDismissRequest = { outletDropdownOpen = false },
+@Composable
+private fun HeroPosBentoCard(
+    outletName: String,
+    canOpenPos: Boolean,
+    onOpenPos: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val creamCircle = Color(0xFFFDF4E7)
+    val navyColor = Color(0xFF081E52)
+    val outletIcon = when {
+        outletName.contains("kaiteki", ignoreCase = true) -> Icons.Outlined.RamenDining
+        outletName.contains("seiko", ignoreCase = true) -> Icons.Outlined.Restaurant
+        else -> Icons.Outlined.LocalCafe
+    }
+
+    Surface(
+        color = FnbColors.HeroNavy,
+        shape = RoundedCornerShape(24.dp),
+        shadowElevation = 4.dp,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // Bagian Atas: Emblem Cabang + Nama Cabang + Sparkle Hias
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(72.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    outlets.forEach { outlet ->
-                        DropdownMenuItem(
-                            text = { Text(outlet.name, fontWeight = FontWeight.Medium) },
-                            onClick = {
-                                outletDropdownOpen = false
-                                onSelectOutlet(outlet)
-                            },
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val r = size.minDimension * 0.42f
+                        drawCircle(color = creamCircle, radius = r)
+                        drawArc(
+                            color = creamCircle.copy(alpha = 0.72f),
+                            startAngle = -28f,
+                            sweepAngle = 218f,
+                            useCenter = false,
+                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
+                    Icon(
+                        imageVector = outletIcon,
+                        contentDescription = outletName,
+                        tint = navyColor,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    val splitName = outletName.split(" ")
+                    val formattedDisplay = if (splitName.size >= 2) {
+                        "${splitName.first()}\n${splitName.drop(1).joinToString(" ")}"
+                    } else {
+                        outletName
+                    }
+                    Text(
+                        text = formattedDisplay,
+                        fontSize = 27.sp,
+                        lineHeight = 30.sp,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Medium,
+                        color = creamCircle,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Bintang Sparkle 4-sudut dekoratif seperti di mockup
+                Canvas(modifier = Modifier.size(32.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val cx = w / 2f
+                    val cy = h / 2f
+                    val star = Path().apply {
+                        moveTo(cx, 0f)
+                        quadraticTo(cx, cy, w, cy)
+                        quadraticTo(cx, cy, cx, h)
+                        quadraticTo(cx, cy, 0f, cy)
+                        quadraticTo(cx, cy, cx, 0f)
+                        close()
+                    }
+                    drawPath(path = star, color = creamCircle)
                 }
             }
 
-            // Date picker row + Refresh/Search icon button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, FnbColors.BorderSlate),
-                    color = FnbColors.SurfaceWhite,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onOpenDatePicker),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Bagian Bawah: Tagline + Tombol Pill Putih "Buka kasir"
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Text(
+                    text = "Pilih menu, open bill, bayar & cetak struk",
+                    fontSize = 14.sp,
+                    color = FnbColors.HeroNavyText.copy(alpha = 0.88f),
+                )
+
+                if (canOpenPos) {
+                    Button(
+                        onClick = onOpenPos,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = creamCircle,
+                            contentColor = navyColor,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CalendarMonth,
+                            imageVector = Icons.Outlined.ShoppingCart,
                             contentDescription = null,
-                            tint = FnbColors.PrimaryBlue,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        val rangeText = if (uiState.startDateWib == uiState.endDateWib) {
-                            "${formatYmdToDisplayId(uiState.startDateWib)} (Hari Ini)"
-                        } else {
-                            "${formatYmdToDisplayId(uiState.startDateWib)} - ${formatYmdToDisplayId(uiState.endDateWib)}"
-                        }
                         Text(
-                            text = rangeText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = FnbColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, FnbColors.BorderSlate),
-                    color = FnbColors.SurfaceWhite,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clickable(onClick = onRefresh),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Muat Data",
-                            tint = FnbColors.PrimaryBlue,
+                            text = "Buka kasir",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
-
-            // 3 Metric Rows (Penjualan, Transaksi, Produk Terjual) ala Drive 04.jpg
-            val showKpi = summary?.permissions?.canDashboardSummary != false
-            KpiSummaryRow(
-                label = "Penjualan",
-                value = if (showKpi) formatRupiah(summary?.totalSales ?: 0L) else "Terkunci",
-            )
-            KpiSummaryRow(
-                label = "Transaksi",
-                value = if (showKpi) "${summary?.totalTransactions ?: 0}" else "-",
-            )
-            KpiSummaryRow(
-                label = "Produk Terjual",
-                value = if (showKpi) "${summary?.totalProductsSold ?: 0}" else "-",
-            )
         }
     }
 }
 
 @Composable
-private fun KpiSummaryRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+private fun BentoModuleGrid(
+    modules: List<BentoModuleItem>,
+    modifier: Modifier = Modifier,
+) {
+    val rows = modules.chunked(2)
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            color = FnbColors.TextPrimary,
-        )
-        Box(
-            modifier = Modifier
-                .background(FnbColors.SoftBlueTint, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-            Text(
-                text = value,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = FnbColors.PrimaryBlueDark,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PhoneMenuIconGrid(menuItems: List<DashboardMenuAction>) {
-    val rows = menuItems.chunked(4)
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        rows.forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rowItems.forEach { item ->
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(onClick = item.onClick)
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = FnbColors.SoftBlueTint,
-                                border = BorderStroke(1.dp, FnbColors.SoftBlueBorder),
-                                modifier = Modifier.size(56.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = item.title,
-                                        tint = FnbColors.PrimaryBlue,
-                                        modifier = Modifier.size(28.dp),
-                                    )
-                                }
-                            }
-                            item.badgeText?.let { badge ->
-                                Surface(
-                                    color = FnbColors.DangerRed,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(2.dp),
-                                ) {
-                                    Text(
-                                        text = badge,
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = item.title,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = FnbColors.TextPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                repeat(4 - rowItems.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabletMenuCardsGrid(menuItems: List<DashboardMenuAction>) {
-    val rows = menuItems.chunked(2)
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         rows.forEach { pair ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 pair.forEach { item ->
-                    Surface(
-                        color = FnbColors.SurfaceWhite,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, FnbColors.BorderSlate),
-                        shadowElevation = 1.dp,
+                    BentoModuleCard(
+                        item = item,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(onClick = item.onClick),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = item.title,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = FnbColors.TextPrimary,
-                                    )
-                                    item.badgeText?.let { badge ->
-                                        FnbStatusBadge(
-                                            text = badge,
-                                            backgroundColor = FnbColors.DangerRed,
-                                            textColor = Color.White,
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = item.subtitle,
-                                    fontSize = 12.sp,
-                                    color = FnbColors.TextSecondary,
-                                    maxLines = 2,
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(FnbColors.SoftBlueTint, RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.title,
-                                    tint = FnbColors.PrimaryBlue,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                        }
-                    }
+                            .fillMaxHeight()
+                            .heightIn(min = 152.dp),
+                    )
                 }
                 if (pair.size == 1) {
                     Spacer(modifier = Modifier.weight(1f))
@@ -791,40 +641,74 @@ private fun TabletMenuCardsGrid(menuItems: List<DashboardMenuAction>) {
 }
 
 @Composable
-private fun ActiveShiftStatusCard(uiState: DashboardUiState) {
-    val shift = uiState.summary?.activeShift
+private fun BentoModuleCard(
+    item: BentoModuleItem,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         color = FnbColors.SurfaceWhite,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, FnbColors.BorderSlate),
-        modifier = Modifier.fillMaxWidth(),
+        shadowElevation = if (FnbColors.isDark) 0.dp else 1.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = item.onClick),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(FnbColors.WarmCreamTile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = item.title,
+                        tint = FnbColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                item.badgeText?.let { badge ->
+                    FnbStatusBadge(
+                        text = badge,
+                        backgroundColor = FnbColors.DangerRed,
+                        textColor = Color.White,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Status Shift Kasir",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = item.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.4.sp,
                     color = FnbColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                FnbStatusBadge(
-                    text = if (shift?.hasDraft == true) "Draft Shift Aktif" else "Shift Baru",
-                    backgroundColor = FnbColors.SoftBlueTint,
-                    textColor = FnbColors.PrimaryBlue,
+                Text(
+                    text = item.subtitle,
+                    fontSize = 12.sp,
+                    color = FnbColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = "Modal Awal: ${formatRupiah(shift?.openingCash ?: 0L)} • Kasir In: ${shift?.shiftInCashierName ?: "-"}",
-                fontSize = 12.sp,
-                color = FnbColors.TextSecondary,
-            )
         }
     }
 }
@@ -838,7 +722,7 @@ private fun AccountInfoDialog(
     val user = uiState.session?.user
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = FnbColors.SurfaceWhite,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -853,7 +737,7 @@ private fun AccountInfoDialog(
                     color = FnbColors.TextPrimary,
                 )
                 HorizontalDivider(color = FnbColors.DividerSlate)
-                Text(text = "Nama: ${user?.fullName ?: "-"}", fontSize = 14.sp)
+                Text(text = "Nama: ${user?.fullName ?: "-"}", fontSize = 14.sp, color = FnbColors.TextPrimary)
                 Text(text = "Email: ${user?.email ?: "-"}", fontSize = 13.sp, color = FnbColors.TextSecondary)
                 Text(
                     text = "Role: ${user?.role?.uppercase() ?: "-"}",
@@ -908,7 +792,7 @@ private fun DashboardDateFilterDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = FnbColors.SurfaceWhite,
             modifier = Modifier.fillMaxWidth(),
         ) {

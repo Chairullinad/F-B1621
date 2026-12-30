@@ -7,10 +7,13 @@ import kmpl.fnb1621.pos.core.designsystem.FnbLightPalette
 import kmpl.fnb1621.pos.core.designsystem.ThemeController
 import kmpl.fnb1621.pos.core.designsystem.resolveIsDarkTheme
 import kmpl.fnb1621.pos.core.storage.SessionStorage
+import kmpl.fnb1621.pos.core.util.formatOutletDisplayName
+import kmpl.fnb1621.pos.core.util.formatWibFullIndoDate
 import kmpl.fnb1621.pos.domain.model.SavedThermalPrinter
 import kmpl.fnb1621.pos.domain.model.StoredSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.Instant
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -83,5 +86,14 @@ class FnbThemeModeTest {
         controller.setThemeMode(AppThemeMode.SYSTEM)
         assertEquals(AppThemeMode.SYSTEM, controller.themeMode.value)
         assertEquals(AppThemeMode.SYSTEM, fakeStorage.storedTheme)
+    }
+
+    @Test
+    fun formatWibFullIndoDate_and_outletDisplayName_match_design_formatting() {
+        // 2026-12-28T05:00:00Z = 2026-12-28 12:00 WIB (Senin)
+        val formatted = formatWibFullIndoDate(Instant.parse("2026-12-28T05:00:00Z"))
+        assertEquals("Senin, 28 Desember 2026", formatted)
+        assertEquals("Latte Space", formatOutletDisplayName("LATTE SPACE"))
+        assertEquals("Kaiteki", formatOutletDisplayName("KAITEKI"))
     }
 }

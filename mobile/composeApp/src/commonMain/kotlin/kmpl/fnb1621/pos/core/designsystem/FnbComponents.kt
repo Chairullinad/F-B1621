@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
@@ -42,6 +44,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,7 +54,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kmpl.fnb1621.pos.core.util.formatOutletDisplayName
+import kmpl.fnb1621.pos.core.util.formatWibFullIndoDate
+import kmpl.fnb1621.pos.domain.model.OutletOption
 import kmpl.fnb1621.pos.resources.Res
 import kmpl.fnb1621.pos.resources.logo_1621_group
 import org.jetbrains.compose.resources.painterResource
@@ -285,9 +294,8 @@ data class FnbGlassNavItem(
 )
 
 /**
- * Floating frosted-glass bottom navigation bar dengan kapsul melayang,
- * border specular halus, bayangan lembut, indikator pill aktif beranimasi,
- * serta badge notifikasi jumlah pesanan menunggu.
+ * Floating Navy Stadium-Pill bottom navigation bar (adaptif HP & Tablet):
+ * kapsul Navy melayang penuh dengan pill putih/cream aktif serta badge jumlah pesanan.
  */
 @Composable
 fun FnbGlassBottomBar(
@@ -296,193 +304,145 @@ fun FnbGlassBottomBar(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val capsuleShape = RoundedCornerShape(28.dp)
+    val capsuleShape = RoundedCornerShape(999.dp)
     val isDark = FnbColors.isDark
-    val glassBgColors = if (isDark) {
-        listOf(
-            Color(0xFF162238).copy(alpha = 0.94f),
-            Color(0xFF0F172A).copy(alpha = 0.90f),
-        )
-    } else {
-        listOf(
-            Color.White.copy(alpha = 0.92f),
-            Color(0xFFF1F7FF).copy(alpha = 0.86f),
-        )
-    }
-    val glassBorderColors = if (isDark) {
-        listOf(
-            Color.White.copy(alpha = 0.16f),
-            FnbColors.SoftBlueBorder.copy(alpha = 0.55f),
-            FnbColors.BorderSlate.copy(alpha = 0.85f),
-        )
-    } else {
-        listOf(
-            Color.White.copy(alpha = 0.96f),
-            FnbColors.SoftBlueBorder.copy(alpha = 0.70f),
-            FnbColors.BorderSlate.copy(alpha = 0.65f),
-        )
-    }
-    val specularAlpha = if (isDark) 0.20f else 0.95f
+    val barBg = if (isDark) Color(0xFF13203B) else FnbColors.HeroNavy
+    val activePillBg = if (isDark) Color(0xFFFDF4E7) else Color.White
+    val activeContentColor = FnbColors.DarkNavy
+    val inactiveContentColor = Color.White.copy(alpha = 0.86f)
+    val barBorderColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.10f)
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        FnbColors.PageBackground.copy(alpha = 0.72f),
+                        FnbColors.PageBackground.copy(alpha = 0.78f),
                         FnbColors.PageBackground.copy(alpha = 0.96f),
                     ),
                 ),
             )
             .navigationBarsPadding()
-            .padding(
-                horizontal = if (items.size >= 5) 10.dp else 14.dp,
-                vertical = 10.dp,
-            ),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = 20.dp,
-                    shape = capsuleShape,
-                    ambientColor = FnbColors.PrimaryBlue.copy(alpha = 0.22f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f),
-                )
-                .clip(capsuleShape)
-                .background(brush = Brush.verticalGradient(colors = glassBgColors))
-                .border(
-                    width = 1.2.dp,
-                    brush = Brush.verticalGradient(colors = glassBorderColors),
-                    shape = capsuleShape,
-                ),
-        ) {
-            // Highlight specular tipis di sisi atas kapsul kaca
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .padding(horizontal = 24.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = specularAlpha),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
+        val isWideTabletBar = maxWidth >= 560.dp
 
+        Surface(
+            color = barBg,
+            shape = capsuleShape,
+            border = BorderStroke(1.dp, barBorderColor),
+            shadowElevation = 14.dp,
+            modifier = Modifier.then(
+                if (isWideTabletBar) Modifier.widthIn(max = 680.dp).fillMaxWidth()
+                else Modifier.fillMaxWidth(),
+            ),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 5.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = if (isWideTabletBar) 8.dp else 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isWideTabletBar) 6.dp else 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEach { item ->
                     val selected = item.key == selectedKey
                     val pillColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            FnbColors.PrimaryBlue.copy(alpha = 0.13f)
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = tween(durationMillis = 220),
-                        label = "glassPillBg",
-                    )
-                    val pillBorderColor by animateColorAsState(
-                        targetValue = if (selected) {
-                            FnbColors.PrimaryBlue.copy(alpha = 0.24f)
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = tween(durationMillis = 220),
-                        label = "glassPillBorder",
+                        targetValue = if (selected) activePillBg else Color.Transparent,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "navPillBg",
                     )
                     val contentColor by animateColorAsState(
-                        targetValue = if (selected) FnbColors.PrimaryBlue else FnbColors.TextSecondary,
+                        targetValue = if (selected) activeContentColor else inactiveContentColor,
                         animationSpec = tween(durationMillis = 180),
-                        label = "glassNavContent",
+                        label = "navContentColor",
                     )
                     val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 1.0f,
+                        targetValue = if (selected) 1.05f else 1.0f,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "glassNavScale",
+                        label = "navIconScale",
                     )
-                    val pillShape = RoundedCornerShape(22.dp)
+                    val pillShape = RoundedCornerShape(999.dp)
                     val interactionSource = remember { MutableInteractionSource() }
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 56.dp)
+                            .heightIn(min = if (isWideTabletBar) 44.dp else 52.dp)
                             .clip(pillShape)
                             .background(pillColor, pillShape)
-                            .border(1.dp, pillBorderColor, pillShape)
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
                             ) { onSelect(item.key) }
-                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                            .padding(
+                                horizontal = if (isWideTabletBar) 8.dp else 2.dp,
+                                vertical = if (isWideTabletBar) 8.dp else 6.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.icon,
-                                    contentDescription = item.label,
-                                    tint = contentColor,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .scale(iconScale),
-                                )
-                                if (item.badgeCount > 0) {
-                                    Box(
+                        if (isWideTabletBar) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.icon,
+                                        contentDescription = item.label,
+                                        tint = contentColor,
                                         modifier = Modifier
-                                            .offset(x = 8.dp, y = (-4).dp)
-                                            .widthIn(min = 17.dp)
-                                            .height(17.dp)
-                                            .clip(CircleShape)
-                                            .background(FnbColors.DangerRed)
-                                            .border(1.5.dp, Color.White, CircleShape)
-                                            .padding(horizontal = 4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color.White,
-                                            maxLines = 1,
+                                            .size(18.dp)
+                                            .scale(iconScale),
+                                    )
+                                    if (item.badgeCount > 0) {
+                                        NavBadgeDot(
+                                            count = item.badgeCount,
+                                            borderColor = if (selected) activePillBg else barBg,
                                         )
                                     }
                                 }
+                                Text(
+                                    text = item.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Text(
-                                text = item.label,
-                                fontSize = if (items.size >= 5) 10.5.sp else 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = contentColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selected) 16.dp else 0.dp)
-                                    .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) FnbColors.PrimaryBlue else Color.Transparent,
-                                    ),
-                            )
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Icon(
+                                        imageVector = if (selected) item.selectedIcon else item.icon,
+                                        contentDescription = item.label,
+                                        tint = contentColor,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .scale(iconScale),
+                                    )
+                                    if (item.badgeCount > 0) {
+                                        NavBadgeDot(
+                                            count = item.badgeCount,
+                                            borderColor = if (selected) activePillBg else barBg,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = item.label,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -491,44 +451,82 @@ fun FnbGlassBottomBar(
     }
 }
 
+@Composable
+private fun NavBadgeDot(
+    count: Int,
+    borderColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .offset(x = 7.dp, y = (-5).dp)
+            .widthIn(min = 16.dp)
+            .height(16.dp)
+            .clip(CircleShape)
+            .background(FnbColors.DangerRed)
+            .border(1.5.dp, borderColor, CircleShape)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (count > 99) "99+" else count.toString(),
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
 /**
- * Tombol ringkas pengubah tampilan Dark/Light Mode.
+ * Tombol pill ringkas pengubah tampilan Dark/Light Mode.
  */
 @Composable
 fun FnbThemeToggleButton(
     isDarkMode: Boolean,
     onToggle: () -> Unit,
     compact: Boolean = false,
+    fullPillLabel: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (isDarkMode) FnbColors.SoftAmberBg else FnbColors.SurfaceMuted,
+        shape = CircleShape,
+        color = if (isDarkMode) FnbColors.SurfaceMuted else FnbColors.SurfaceWhite,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isDarkMode) FnbColors.WarningAmber.copy(alpha = 0.45f) else FnbColors.BorderSlate,
+            color = if (isDarkMode) FnbColors.BorderSlate else FnbColors.BorderSlate,
         ),
+        shadowElevation = if (isDarkMode) 0.dp else 1.dp,
         modifier = modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 38.dp)
+            .clip(CircleShape)
             .clickable(onClick = onToggle),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 9.dp else 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 10.dp else 14.dp,
+                vertical = 8.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(
-                imageVector = if (isDarkMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                contentDescription = if (isDarkMode) "Beralih ke Mode Terang" else "Beralih ke Mode Gelap",
-                tint = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextSecondary,
-                modifier = Modifier.size(16.dp),
-            )
+            if (compact || !fullPillLabel) {
+                Icon(
+                    imageVector = if (isDarkMode) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                    contentDescription = if (isDarkMode) "Mode terang" else "Mode gelap",
+                    tint = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             if (!compact) {
                 Text(
-                    text = if (isDarkMode) "Terang" else "Gelap",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isDarkMode) FnbColors.WarningAmber else FnbColors.TextPrimary,
+                    text = if (fullPillLabel) {
+                        if (isDarkMode) "Mode terang" else "Mode gelap"
+                    } else {
+                        if (isDarkMode) "Terang" else "Gelap"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = FnbColors.TextPrimary,
                 )
             }
         }
@@ -536,8 +534,8 @@ fun FnbThemeToggleButton(
 }
 
 /**
- * Header gradasi biru halus ala 1621 Group (adaptif Light & Dark Mode):
- * logo 1621 Group + nama outlet aktif, tombol Tema, tombol Printer Bluetooth, serta tombol akun staf.
+ * Header Warm Cream / Dark Slate dengan logo 1621 Group, nama cabang, tanggal WIB lengkap,
+ * serta 3 pill capsule di kanan (Mode gelap, Printer, dan Akun Staf Navy).
  */
 @Composable
 fun FnbGroupTopBar(
@@ -546,19 +544,27 @@ fun FnbGroupTopBar(
     staffName: String,
     onPrinterClick: () -> Unit,
     onAccountClick: () -> Unit,
+    dateText: String = remember { formatWibFullIndoDate() },
+    outlets: List<OutletOption> = emptyList(),
+    onSelectOutlet: ((OutletOption) -> Unit)? = null,
     isDarkMode: Boolean = FnbColors.isDark,
     onToggleTheme: (() -> Unit)? = null,
 ) {
-    val headerGradient = Brush.horizontalGradient(
-        colors = listOf(FnbColors.SoftBlueTint, FnbColors.SurfaceWhite, FnbColors.SoftBlueTint),
-    )
-    Surface(shadowElevation = 2.dp, color = FnbColors.SurfaceWhite) {
+    val displayOutlet = remember(outletName) { formatOutletDisplayName(outletName) }
+    var outletMenuOpen by remember { mutableStateOf(false) }
+    val canSwitchOutlet = outlets.size > 1 && onSelectOutlet != null
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(FnbColors.PageBackground)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        val isTabletHeader = maxWidth >= 660.dp
+
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerGradient)
-                .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -571,90 +577,205 @@ fun FnbGroupTopBar(
                     contentDescription = "1621 Group",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .height(34.dp)
-                        .width(92.dp),
+                        .height(if (isTabletHeader) 32.dp else 28.dp)
+                        .width(if (isTabletHeader) 86.dp else 72.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = outletName,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FnbColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Spacer(modifier = Modifier.width(if (isTabletHeader) 12.dp else 8.dp))
+
+                Box {
+                    if (isTabletHeader) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(
+                                    if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
+                                    else Modifier,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = displayOutlet,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = FnbColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (canSwitchOutlet) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Ganti Outlet",
+                                    tint = FnbColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = dateText,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = FnbColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (canSwitchOutlet) Modifier.clickable { outletMenuOpen = true }
+                                    else Modifier,
+                                )
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = displayOutlet,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = FnbColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (canSwitchOutlet) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Ganti Outlet",
+                                        tint = FnbColors.TextSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = dateText,
+                                fontSize = 10.5.sp,
+                                color = FnbColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = outletMenuOpen,
+                        onDismissRequest = { outletMenuOpen = false },
+                    ) {
+                        outlets.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = formatOutletDisplayName(option.name),
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                onClick = {
+                                    outletMenuOpen = false
+                                    onSelectOutlet?.invoke(option)
+                                },
+                            )
+                        }
+                    }
+                }
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isTabletHeader) 8.dp else 6.dp),
             ) {
                 if (onToggleTheme != null) {
                     FnbThemeToggleButton(
                         isDarkMode = isDarkMode,
                         onToggle = onToggleTheme,
-                        compact = true,
+                        compact = !isTabletHeader,
+                        fullPillLabel = true,
                     )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isPrinterConnected) FnbColors.SoftGreenBg else FnbColors.SoftBlueTint,
+                    shape = CircleShape,
+                    color = if (isPrinterConnected) FnbColors.SoftGreenBg else FnbColors.SurfaceWhite,
                     border = BorderStroke(
                         1.dp,
                         if (isPrinterConnected) {
-                            FnbColors.SuccessGreen.copy(alpha = 0.4f)
+                            FnbColors.SuccessGreen.copy(alpha = 0.45f)
                         } else {
-                            FnbColors.SoftBlueBorder
+                            FnbColors.BorderSlate
                         },
                     ),
-                    modifier = Modifier.clickable(onClick = onPrinterClick),
+                    shadowElevation = if (isDarkMode) 0.dp else 1.dp,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onPrinterClick),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (isTabletHeader) 14.dp else 10.dp,
+                            vertical = 8.dp,
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isPrinterConnected) {
-                                Icons.Default.BluetoothConnected
-                            } else {
-                                Icons.Default.Bluetooth
-                            },
-                            contentDescription = "Printer",
-                            tint = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isPrinterConnected) "BT Siap" else "Printer",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.PrimaryBlue,
-                        )
+                        if (!isTabletHeader || isPrinterConnected) {
+                            Icon(
+                                imageVector = if (isPrinterConnected) {
+                                    Icons.Default.BluetoothConnected
+                                } else {
+                                    Icons.Default.Bluetooth
+                                },
+                                contentDescription = "Printer",
+                                tint = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.TextPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        if (isTabletHeader || isPrinterConnected) {
+                            Text(
+                                text = if (isPrinterConnected) "BT Siap" else "Printer",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isPrinterConnected) FnbColors.SuccessGreen else FnbColors.TextPrimary,
+                            )
+                        }
                     }
                 }
 
-                OutlinedButton(
-                    onClick = onAccountClick,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, FnbColors.PrimaryBlue),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 36.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = FnbColors.HeroNavy,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onAccountClick),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = FnbColors.PrimaryBlue,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = staffName.split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "Akun",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = FnbColors.PrimaryBlue,
-                        maxLines = 1,
-                    )
+                    Row(
+                        modifier = Modifier.padding(
+                            horizontal = if (isTabletHeader) 16.dp else 12.dp,
+                            vertical = 8.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!isTabletHeader) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = staffName.split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "Akun",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

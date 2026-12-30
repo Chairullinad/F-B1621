@@ -224,6 +224,7 @@ fun LoginScreen(
         FnbThemeToggleButton(
             isDarkMode = FnbColors.isDark,
             onToggle = { themeController.toggleLightDark(FnbColors.isDark) },
+            fullPillLabel = true,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(16.dp),
